@@ -8,6 +8,9 @@ class FolderListEditor extends EditableListEditor {
       ...options,
     });
     this.blocked = false;
+    // 正在编辑的路径与输入草稿；重新渲染（例如自动保存回包）时保留未提交的修改。
+    this._editingPath = null;
+    this._editingDraft = null;
   }
 
   setValues(value, disabledPaths) {
@@ -21,6 +24,12 @@ class FolderListEditor extends EditableListEditor {
     if (!this.input.value) this.report(this.root.id === "queue-targets-editor"
       ? "队列草稿自动记住；加入队列后清空，不修改主目录列表。"
       : "目录与开关自动记住；关闭后不扫描，关闭的子目录也会从父目录中排除。");
+    // 外部更新把正在编辑的路径删掉时，结束编辑，避免留下无处保存的输入框。
+    if (this._editingPath && !this._values.includes(this._editingPath)) {
+      this._editingPath = null;
+      this._editingDraft = null;
+      this.render();
+    }
   }
 
   get disabledValues() {
@@ -160,18 +169,21 @@ class FolderListEditor extends EditableListEditor {
     super.updateControls();
     const blocked = !this.loaded || this.blocked;
     for (const node of this.root.querySelectorAll("input, textarea, button")) node.disabled = node.classList.contains("folder-path-copy") ? !this.loaded : blocked;
+    // 编辑过程中固定开关，避免同一行的路径与启用状态同时变化。
+    for (const toggle of this.list.querySelectorAll(".folder-path-item.is-editing .folder-path-toggle input")) toggle.disabled = true;
     this.input.setAttribute("aria-disabled", String(Boolean(blocked)));
   }
 
   render() {
     super.render();
     this.count.textContent = `启用 ${this.activeValues.length} / ${this._values.length} · 最多 50 个`;
+    const editing = this._editingPath;
     for (const row of this.list.querySelectorAll(".extension-item")) {
       row.classList.add("folder-path-item");
       const name = row.querySelector("code");
-      name.title = name.textContent;
       const button = row.querySelector("button");
       const path = name.textContent;
+      name.title = path;
       const enabled = !this._disabledKeys?.has(FolderListEditor.key(path));
       const inherited = enabled && this.disabledValues.some((parent) => FolderListEditor.contains(parent, path));
       row.classList.toggle("is-disabled", !enabled || inherited);
@@ -183,24 +195,137 @@ class FolderListEditor extends EditableListEditor {
       toggle.setAttribute("aria-label", `启用路径 ${path}`);
       toggle.dataset.path = path;
       toggle.checked = enabled;
-      toggle.disabled = !this.loaded || this.blocked;
+      toggle.disabled = !this.loaded || this.blocked || path === editing;
       toggle.addEventListener("change", () => this.setEnabled(path, toggle.checked));
       const status = document.createElement("span");
       status.textContent = inherited ? "上级已关闭" : enabled ? "启用" : "关闭";
       label.title = inherited ? "此路径自身已启用，但不会扫描关闭的上级目录及其子目录" : "关闭后保留路径，不参与后续扫描或处理";
       label.append(toggle, status);
-      row.insertBefore(label, button);
-      const copy = document.createElement("button");
-      copy.type = "button";
-      copy.className = "folder-path-copy";
-      copy.textContent = "复制";
+      row.insertBefore(label, name);
+
+      if (path === editing) {
+        row.classList.add("is-editing");
+        const input = document.createElement("input");
+        input.type = "text";
+        input.className = "folder-path-input";
+        input.value = this._editingDraft ?? path;
+        input.maxLength = 32768;
+        input.dataset.path = path;
+        input.setAttribute("aria-label", `编辑路径 ${path}`);
+        input.addEventListener("input", () => { this._editingDraft = input.value; });
+        input.addEventListener("keydown", (event) => {
+          if (event.isComposing) return;
+          if (event.key === "Enter") {
+            event.preventDefault();
+            this.commitEdit();
+          } else if (event.key === "Escape") {
+            event.preventDefault();
+            this.cancelEdit();
+          }
+        });
+        name.replaceWith(input);
+        button.remove();
+        row.append(
+          this.createPathButton("保存", "folder-path-save", "保存路径修改", () => this.commitEdit()),
+          this.createPathButton("取消", "folder-path-cancel", "取消编辑，保留原路径", () => this.cancelEdit()),
+        );
+        requestAnimationFrame(() => {
+          if (!input.isConnected) return;
+          input.focus();
+          input.select();
+        });
+        continue;
+      }
+
+      const copy = this.createPathButton("复制", "folder-path-copy", `复制路径 ${path}`, () => this.root.dispatchEvent(new CustomEvent("folder-path-copy", { bubbles: true, detail: { path } })));
       copy.title = "复制完整路径，不改变目录或开关";
-      copy.setAttribute("aria-label", `复制路径 ${path}`);
-      copy.addEventListener("click", () => this.root.dispatchEvent(new CustomEvent("folder-path-copy", { bubbles: true, detail: { path } })));
       row.insertBefore(copy, button);
+      const edit = this.createPathButton("编辑", "folder-path-edit", `编辑路径 ${path}`, () => this.beginEdit(path));
+      edit.title = "编辑此路径，仅修改列表中的路径";
+      row.insertBefore(edit, button);
       button.textContent = "移除";
       button.title = "仅从列表移除，不删除文件夹";
-      button.setAttribute("aria-label", `移除路径 ${name.textContent}`);
+      button.setAttribute("aria-label", `移除路径 ${path}`);
     }
+  }
+
+  createPathButton(text, className, label, onClick) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = className;
+    button.textContent = text;
+    button.setAttribute("aria-label", label);
+    button.addEventListener("click", onClick);
+    return button;
+  }
+
+  rowFor(path) {
+    return [...this.list.querySelectorAll(".folder-path-item")].find((row) => {
+      const code = row.querySelector("code");
+      return code ? code.textContent === path : row.querySelector(".folder-path-input")?.dataset.path === path;
+    });
+  }
+
+  beginEdit(path) {
+    if (!this.loaded || this.blocked || !this._values.includes(path)) return;
+    this._editingPath = path;
+    this._editingDraft = path;
+    this.render();
+    this.report("正在编辑路径；回车保存，Esc 取消。");
+  }
+
+  commitEdit() {
+    const original = this._editingPath;
+    if (!original) return;
+    const input = this.list.querySelector(".folder-path-input");
+    if (!input) return;
+    let candidate;
+    try {
+      const normalized = this.normalize([input.value]);
+      if (!normalized.length) {
+        this.report("路径不能为空；如需删除请使用“移除”。", "error");
+        input.focus();
+        return;
+      }
+      candidate = normalized[0];
+    } catch (error) {
+      this.report(error.message, "error");
+      input.focus();
+      return;
+    }
+    const index = this._values.indexOf(original);
+    if (index < 0) {
+      this.cancelEdit();
+      return;
+    }
+    if (candidate === original) {
+      this.cancelEdit(true);
+      return;
+    }
+    const candidateKey = FolderListEditor.key(candidate);
+    if (this._values.some((value, position) => position !== index && FolderListEditor.key(value) === candidateKey)) {
+      this.report("该路径已在列表中，请修改后再保存。", "error");
+      input.focus();
+      return;
+    }
+    const disabled = this.disabledValues.map((value) => (value === original ? candidate : value));
+    const next = [...this._values];
+    next[index] = candidate;
+    this._editingPath = null;
+    this._editingDraft = null;
+    this.setValues(next, disabled);
+    this.report("路径已修改，正在自动保存。", "success");
+    this.notifyChange();
+    this.rowFor(candidate)?.querySelector(".folder-path-edit")?.focus();
+  }
+
+  cancelEdit(silent = false) {
+    if (!this._editingPath) return;
+    const path = this._editingPath;
+    this._editingPath = null;
+    this._editingDraft = null;
+    this.render();
+    if (!silent) this.report("已取消编辑，路径保持不变。");
+    this.rowFor(path)?.querySelector(".folder-path-edit")?.focus();
   }
 }

@@ -1,6 +1,7 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.idea/
 junk_library.sqlite3
 junk_library.sqlite3-*
 netdisk_history.sqlite3

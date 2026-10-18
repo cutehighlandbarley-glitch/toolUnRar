@@ -353,7 +353,7 @@
                 <button class="button button-secondary extension-add-button" type="button">添加路径</button>
                 <button class="button button-secondary picker-button" data-kind="target" data-target="target-path" data-append-lines="true" type="button">浏览添加</button>
               </div>
-              <p id="target-path-state" class="extension-state" role="status">添加或移除后自动记住；仅从列表移除，不删除文件夹。</p>
+              <p id="target-path-state" class="extension-state" role="status">添加、编辑或移除后自动记住；仅修改任务列表，不删除文件夹。</p>
             </div>
           </section>
 
@@ -618,7 +618,7 @@
                 <div class="extension-heading"><label for="cleanup-target-paths-add-input">待清理文件夹列表</label><span id="cleanup-target-paths-hint" class="extension-count">0 个路径 · 最多 50 个</span></div>
                 <ul id="cleanup-target-paths" class="extension-list folder-path-list" aria-label="待清理文件夹列表"></ul>
                 <div class="folder-path-add-action"><textarea id="cleanup-target-paths-add-input" class="extension-add-input" rows="2" spellcheck="false" maxlength="65536" placeholder="输入或粘贴文件夹路径，回车添加" aria-describedby="cleanup-target-paths-state"></textarea><button class="button button-secondary extension-add-button" type="button">添加路径</button><button class="button button-secondary picker-button" data-kind="target" data-target="cleanup-target-paths" data-append-lines="true" type="button">浏览添加</button></div>
-                <p id="cleanup-target-paths-state" class="extension-state" role="status">添加或移除后自动保存，不会立即扫描或清理。</p>
+                <p id="cleanup-target-paths-state" class="extension-state" role="status">添加、编辑或移除后自动保存，不会立即扫描或清理。</p>
                 <button id="use-extract-target-button" class="inline-action" type="button">添加批量解压中的路径</button>
               </div>
 
@@ -1276,7 +1276,7 @@
                 <div class="extension-heading"><label for="folder-tool-targets-add-input">待整理文件夹</label><span id="folder-tool-targets-hint" class="extension-count">0 个路径 · 最多 50 个</span></div>
                 <ul id="folder-tool-targets" class="extension-list folder-path-list" aria-label="待整理文件夹列表"></ul>
                 <div class="folder-path-add-action"><textarea id="folder-tool-targets-add-input" class="extension-add-input" rows="2" spellcheck="false" maxlength="65536" placeholder="输入或粘贴文件夹路径，回车添加" aria-describedby="folder-tool-targets-state"></textarea><button class="button button-secondary extension-add-button" type="button">添加路径</button><button class="button button-secondary picker-button" data-kind="target" data-target="folder-tool-targets" data-append-lines="true" type="button">浏览添加</button></div>
-                <p id="folder-tool-targets-state" class="extension-state" role="status">自动记住整理目录；移除条目不会移动或删除文件。</p>
+                <p id="folder-tool-targets-state" class="extension-state" role="status">自动记住整理目录；编辑或移除条目不会移动或删除文件。</p>
                 <button id="folder-tool-use-extract-targets" class="inline-action" type="button">使用批量解压中的路径</button>
               </div>
 

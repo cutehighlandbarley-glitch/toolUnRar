@@ -1195,7 +1195,9 @@ h1 span {
 /* 文件夹用完整路径行展示，不与后缀或通配规则混成短标签。 */
 .folder-list-editor { min-width: 0; }
 .folder-list-editor .folder-path-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; max-height: 300px; counter-reset: folder-path; }
-.folder-list-editor .folder-path-item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 9px; padding: 9px; width: 100%; min-width: 0; background: #f5f9ff; }
+.folder-list-editor .folder-path-item { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto auto auto; gap: 9px; padding: 9px; width: 100%; min-width: 0; background: #f5f9ff; }
+.folder-path-input { min-width: 0; width: 100%; min-height: 32px; padding: 4px 8px; border: 1px solid var(--line-strong); border-radius: 7px; color: var(--ink); background: #fff; font: inherit; }
+.folder-path-input:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 .folder-path-item.is-disabled { background: #f7f9fc; border-color: var(--line); }
 .folder-list-editor .folder-path-item.is-disabled code { color: var(--muted); }
 .folder-path-toggle { display: inline-flex; align-items: center; gap: 6px; margin: 0; min-height: 32px; cursor: pointer; color: var(--muted); font-size: var(--text-caption); white-space: nowrap; }
@@ -1215,8 +1217,8 @@ h1 span {
   .folder-path-add-action { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .folder-path-add-action textarea { grid-column: 1 / -1; }
   .folder-list-editor .folder-path-item { gap: 6px; padding: 7px; }
-  .folder-list-editor .folder-path-item { grid-template-columns: auto minmax(0, 1fr) auto; }
-  .folder-path-item code { grid-column: 2 / -1; }
+  .folder-list-editor .folder-path-item { grid-template-columns: auto minmax(0, 1fr) auto auto auto; }
+  .folder-path-item code, .folder-path-item .folder-path-input { grid-column: 2 / -1; }
   .folder-path-toggle { grid-column: 2; }
 }
 .extension-help { margin: -10px 0 20px; color: var(--muted); font-size: var(--text-caption); line-height: 1.7; text-align: left; }
