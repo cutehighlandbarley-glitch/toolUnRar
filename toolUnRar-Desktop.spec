@@ -8,9 +8,22 @@ from PyInstaller.utils.hooks import collect_data_files, copy_metadata
 
 project_directory = Path(SPECPATH)
 runtime_directory = Path(sys.prefix) / "Library" / "bin"
+# conda 把 expat、bz2、lzma、OpenSSL 的 DLL 放在 Library\bin，默认不在 PATH 中；
+# 在这里显式列出，避免 PyInstaller 依赖分析漏收后运行时报 DLL 加载失败。
+runtime_binary_names = (
+    "ffi.dll",
+    "sqlite3.dll",
+    "tcl86t.dll",
+    "tk86t.dll",
+    "libexpat.dll",
+    "LIBBZ2.dll",
+    "liblzma.dll",
+    "libcrypto-3-x64.dll",
+    "libssl-3-x64.dll",
+)
 runtime_binaries = [
     (str(runtime_directory / name), ".")
-    for name in ("ffi.dll", "sqlite3.dll", "tcl86t.dll", "tk86t.dll")
+    for name in runtime_binary_names
     if (runtime_directory / name).is_file()
 ]
 

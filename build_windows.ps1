@@ -1,4 +1,4 @@
-$ErrorActionPreference = "Stop"
+﻿$ErrorActionPreference = "Stop"
 $projectDirectory = Split-Path -Parent $MyInvocation.MyCommand.Path
 $distDirectory = Join-Path $projectDirectory "dist"
 $backupDirectory = Join-Path (

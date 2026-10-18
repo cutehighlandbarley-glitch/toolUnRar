@@ -11,6 +11,13 @@ runtime_binary_names = (
     "sqlite3.dll",
     "tcl86t.dll",
     "tk86t.dll",
+    # conda 的 expat、bz2、lzma、OpenSSL DLL 位于 Library\bin，默认不在 PATH 中，
+    # 显式列出以免单文件 EXE 漏收后在导入 pyexpat、bz2、lzma 或 ssl 时报错。
+    "libexpat.dll",
+    "LIBBZ2.dll",
+    "liblzma.dll",
+    "libcrypto-3-x64.dll",
+    "libssl-3-x64.dll",
 )
 runtime_binaries = [
     (str(runtime_binary_directory / name), ".")

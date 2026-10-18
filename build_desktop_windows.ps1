@@ -1,4 +1,4 @@
-# 先在构建目录生成便携包，再只更新 EXE 和专用运行目录，保留本地业务数据。
+﻿# 先在构建目录生成便携包，再只更新 EXE 和专用运行目录，保留本地业务数据。
 $ErrorActionPreference = "Stop"
 $projectDirectory = Split-Path -Parent $MyInvocation.MyCommand.Path
 
