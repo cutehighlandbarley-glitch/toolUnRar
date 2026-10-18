@@ -198,9 +198,11 @@ class JunkLibraryTests(unittest.TestCase):
             self.assertFalse(source.exists())
             self.assertEqual(destination.read_bytes(), payload)
             logs = library.recent_logs()
-            self.assertEqual(logs[0]["status"], "success")
-            self.assertEqual(logs[0]["action"], "duplicate_deleted")
-            self.assertFalse(logs[0]["overwritten"])
+            move_log = next(
+                item for item in logs if item["action"] == "duplicate_deleted"
+            )
+            self.assertEqual(move_log["status"], "success")
+            self.assertFalse(move_log["overwritten"])
             self.assertEqual(
                 library.list_signatures()[0].match_count,
                 1,
@@ -277,6 +279,24 @@ class JunkLibraryTests(unittest.TestCase):
             self.assertEqual(summary.failed, 1)
             self.assertTrue(source.exists())
             self.assertEqual(library.recent_logs()[0]["status"], "failed")
+
+    def test_empty_directory_removal_is_recorded_in_logs(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            library = JunkLibrary(
+                root / "junk_library.sqlite3", root / "quarantine"
+            )
+            directory = root / "nested" / "deep"
+
+            library.record_directory_removal(directory)
+
+            log = library.recent_logs()[0]
+            self.assertEqual(log["status"], "success")
+            self.assertEqual(log["action"], "directory_removed")
+            self.assertEqual(log["source_path"], str(directory))
+            self.assertEqual(log["destination_path"], "")
+            self.assertEqual(log["matched_rule"], "空目录")
+            self.assertIn("目录为空", log["message"])
 
     def test_existing_database_is_migrated_without_losing_legacy_logs(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:

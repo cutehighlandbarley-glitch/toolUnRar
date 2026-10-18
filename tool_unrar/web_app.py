@@ -1509,6 +1509,7 @@ class CleanupWebController:
         duplicates_deleted = 0
         renamed = 0
         errors: List[str] = []
+        removed_empty_directories: List[str] = []
         selected_set = set(unique_ids)
         for scan in batch.scans:
             scan_ids = [
@@ -1532,6 +1533,7 @@ class CleanupWebController:
             overwritten += summary.overwritten
             duplicates_deleted += summary.duplicates_deleted
             renamed += summary.renamed
+            removed_empty_directories.extend(summary.removed_empty_directories)
             errors.extend(
                 "{0}：{1}".format(scan.target, error)
                 for error in summary.errors
@@ -1547,6 +1549,7 @@ class CleanupWebController:
             "duplicates_deleted": duplicates_deleted,
             "renamed": renamed,
             "destination_directory": str(quarantine),
+            "removed_empty_directories": removed_empty_directories,
         }
 
 

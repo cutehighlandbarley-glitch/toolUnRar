@@ -234,6 +234,9 @@ class CleanupJournal(Protocol):
     ) -> None:
         """把待处理日志更新为成功或失败。"""
 
+    def record_directory_removal(self, directory: Path, message: str) -> None:
+        """记录清理后产生的空目录删除，供清理记录回溯。"""
+
 
 @dataclass(frozen=True)
 class CleanupCandidate:
@@ -305,6 +308,7 @@ class CleanupSummary:
     duplicates_deleted: int = 0
     renamed: int = 0
     destination_directory: str = ""
+    removed_empty_directories: Tuple[str, ...] = ()
 
     def to_mapping(self) -> Dict[str, Any]:
         return {
@@ -317,6 +321,7 @@ class CleanupSummary:
             "duplicates_deleted": self.duplicates_deleted,
             "renamed": self.renamed,
             "destination_directory": self.destination_directory,
+            "removed_empty_directories": list(self.removed_empty_directories),
         }
 
 
@@ -850,6 +855,48 @@ class CleanupService:
                                  download_protected_count=protected_by_root[root]))
         return tuple(scans)
 
+    def _record_directory_removal(
+        self, journal: Optional[CleanupJournal], directory: Path
+    ) -> None:
+        recorder = getattr(journal, "record_directory_removal", None)
+        if recorder is None:
+            return
+        try:
+            recorder(directory, "清理后目录为空，已删除")
+        except CleanupError:
+            # 目录已经删除；记录失败不应把清理结果改成失败。
+            pass
+
+    def _prune_empty_directories(
+        self,
+        start: Path,
+        root: Path,
+        journal: Optional[CleanupJournal],
+        removed: List[str],
+        seen: set,
+    ) -> None:
+        """从清理项的父目录向上删除空目录，扫描根目录和符号链接保持不变。"""
+
+        directory = start
+        while directory != root and root in directory.parents:
+            try:
+                if directory.is_symlink() or not directory.is_dir():
+                    return
+                if any(directory.iterdir()):
+                    return
+                directory.rmdir()
+            except OSError:
+                return
+            try:
+                relative = str(directory.relative_to(root))
+            except ValueError:
+                return
+            if relative not in seen:
+                seen.add(relative)
+                removed.append(relative)
+            self._record_directory_removal(journal, directory)
+            directory = directory.parent
+
     def clean(
         self,
         scan: CleanupScan,
@@ -897,6 +944,8 @@ class CleanupService:
         duplicates_deleted = 0
         renamed = 0
         errors: List[str] = []
+        removed_directories: List[str] = []
+        removed_seen: set = set()
 
         for index, candidate in enumerate(selected):
             report_progress("清理选中项目", index, len(selected), candidate.path,
@@ -974,6 +1023,13 @@ class CleanupService:
                 moved_size += candidate.size
                 duplicates_deleted += int(action == "duplicate_deleted")
                 renamed += int(action == "renamed")
+                self._prune_empty_directories(
+                    candidate.path.parent,
+                    scan.target,
+                    journal,
+                    removed_directories,
+                    removed_seen,
+                )
             except (CleanupError, OSError, ValueError) as error:
                 if journal is not None and log_id is not None:
                     try:
@@ -1000,4 +1056,5 @@ class CleanupService:
             duplicates_deleted=duplicates_deleted,
             renamed=renamed,
             destination_directory=str(quarantine) if quarantine else "",
+            removed_empty_directories=tuple(removed_directories),
         )

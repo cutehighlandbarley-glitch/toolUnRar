@@ -964,6 +964,30 @@ class JunkLibrary:
         except sqlite3.Error as error:
             raise JunkLibraryError("无法完成垃圾清理日志") from error
 
+    def record_directory_removal(
+        self, directory: Path, message: str = "清理后目录为空，已删除"
+    ) -> None:
+        """把清理产生的空目录删除写入清理日志，目标路径留空表示直接删除。"""
+
+        now = _utc_now()
+        try:
+            with self._session() as connection:
+                connection.execute(
+                    """
+                    INSERT INTO junk_move_logs (
+                        source_path, destination_path, file_size, matched_rule,
+                        signature_id, status, message, action, item_state,
+                        created_at, completed_at
+                    ) VALUES (
+                        ?, '', 0, '空目录', NULL, 'success', ?,
+                        'directory_removed', 'none', ?, ?
+                    )
+                    """,
+                    (str(directory), message, now, now),
+                )
+        except sqlite3.Error as error:
+            raise JunkLibraryError("无法记录空目录删除") from error
+
     def recent_logs(self, limit: int = 50) -> Tuple[Dict[str, object], ...]:
         """读取最近的持久化清理日志。"""
 

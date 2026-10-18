@@ -35,6 +35,16 @@ class TemporaryRecycleBin(RecycleBin):
             path.unlink()
 
 
+class RecordingJournal:
+    """记录空目录删除日志的替身。"""
+
+    def __init__(self) -> None:
+        self.directories = []
+
+    def record_directory_removal(self, directory: Path, message: str) -> None:
+        self.directories.append((directory, message))
+
+
 class CleanupRuleTests(unittest.TestCase):
     def test_pattern_normalization_and_deduplication(self) -> None:
         self.assertEqual(
@@ -151,6 +161,57 @@ class CleanupServiceTests(unittest.TestCase):
             self.assertEqual(summary.moved, 0)
             self.assertEqual(summary.failed, 1)
             self.assertTrue(candidate_path.exists())
+
+    def test_empty_directories_are_removed_and_recorded(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            deep = root / "nested" / "deep"
+            deep.mkdir(parents=True)
+            (deep / "junk.tmp").write_bytes(b"junk")
+            kept = root / "nested" / "keep"
+            kept.mkdir()
+            (kept / "keep.txt").write_bytes(b"keep")
+            journal = RecordingJournal()
+            service = CleanupService(recycle_bin=TemporaryRecycleBin(root))
+            scan = service.scan(root, CleanupRules(("*.tmp",), (), True))
+
+            summary = service.clean(
+                scan, [scan.candidates[0].candidate_id], journal=journal
+            )
+
+            self.assertEqual(summary.moved, 1)
+            self.assertFalse(deep.exists())
+            self.assertTrue(kept.exists())
+            self.assertTrue((kept / "keep.txt").exists())
+            self.assertTrue(root.exists())
+            self.assertEqual(
+                summary.removed_empty_directories,
+                (
+                    str(Path("nested") / "deep"),
+                ),
+            )
+            self.assertEqual(
+                [Path(directory).name for directory, _ in journal.directories],
+                ["deep"],
+            )
+
+    def test_scan_root_and_non_empty_directories_are_kept(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            (root / "junk.tmp").write_bytes(b"junk")
+            (root / "keep.txt").write_bytes(b"keep")
+            journal = RecordingJournal()
+            service = CleanupService(recycle_bin=TemporaryRecycleBin(root))
+            scan = service.scan(root, CleanupRules(("*.tmp",), (), True))
+
+            summary = service.clean(
+                scan, [scan.candidates[0].candidate_id], journal=journal
+            )
+
+            self.assertEqual(summary.moved, 1)
+            self.assertTrue(root.exists())
+            self.assertEqual(summary.removed_empty_directories, ())
+            self.assertEqual(journal.directories, [])
 
 
 if __name__ == "__main__":

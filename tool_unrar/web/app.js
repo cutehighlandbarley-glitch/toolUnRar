@@ -1895,6 +1895,7 @@ function renderJunkLogs(logs) {
       moved: "移动成功",
       duplicate_deleted: "重复项已删除",
       renamed: "同名项目已改名",
+      directory_removed: "空目录已删除",
       legacy_overwritten: "旧版记录：曾覆盖同名项目",
     }[log.action] || (log.overwritten ? "旧版记录：曾覆盖同名项目" : "移动成功");
     const statusText = {
@@ -1933,11 +1934,22 @@ function renderJunkLogs(logs) {
     arrow.className = "junk-log-arrow";
     arrow.setAttribute("aria-hidden", "true");
     arrow.textContent = "→";
-    route.append(
-      createPath("来源", log.source_path),
-      arrow,
-      createPath("目标", log.destination_path),
-    );
+    if (log.action === "directory_removed") {
+      const removed = document.createElement("span");
+      removed.className = "junk-log-path";
+      const label = document.createElement("small");
+      label.textContent = "结果";
+      const code = document.createElement("code");
+      code.textContent = "空目录已删除（清理后为空）";
+      removed.append(label, code);
+      route.append(createPath("目录", log.source_path), arrow, removed);
+    } else {
+      route.append(
+        createPath("来源", log.source_path),
+        arrow,
+        createPath("目标", log.destination_path),
+      );
+    }
 
     row.append(header, meta, route);
     if (log.message) {
@@ -2805,14 +2817,20 @@ function renderCleanupResult(summary) {
   cleanupResults.reset();
   const duplicatesDeleted = Number(summary.duplicates_deleted) || 0;
   const renamed = Number(summary.renamed) || 0;
+  const removedDirectories = Array.isArray(summary.removed_empty_directories)
+    ? summary.removed_empty_directories.length
+    : 0;
+  const emptyDirectoryNote = removedDirectories
+    ? `同时删除空目录 ${removedDirectories} 个。`
+    : "";
   const result = document.createElement("div");
   result.className = "candidate-empty";
   const title = document.createElement("strong");
   title.textContent = `已成功清理 ${summary.moved} 项`;
   const detail = document.createElement("span");
   detail.textContent = summary.failed > 0
-    ? `有 ${summary.failed} 项未处理；删除重复来源 ${duplicatesDeleted} 项，同名改名 ${renamed} 项。`
-    : `已释放原位置 ${formatBytes(summary.moved_size)}；删除重复来源 ${duplicatesDeleted} 项，同名改名 ${renamed} 项。`;
+    ? `有 ${summary.failed} 项未处理；删除重复来源 ${duplicatesDeleted} 项，同名改名 ${renamed} 项。${emptyDirectoryNote}`
+    : `已释放原位置 ${formatBytes(summary.moved_size)}；删除重复来源 ${duplicatesDeleted} 项，同名改名 ${renamed} 项。${emptyDirectoryNote}`;
   result.append(title, detail);
   if (summary.destination_directory) {
     const destination = document.createElement("span");
@@ -4806,7 +4824,11 @@ elements.cleanSelectedButton.addEventListener("click", async () => {
       toast(`已清理 ${summary.moved} 项，失败 ${summary.failed} 项。`, "error");
     } else {
       setCleanupState("清理完成", "success");
-      toast(`已清理 ${summary.moved} 项；删除重复来源 ${Number(summary.duplicates_deleted) || 0} 项，同名改名 ${Number(summary.renamed) || 0} 项。`);
+      const removedDirectories = Array.isArray(summary.removed_empty_directories)
+        ? summary.removed_empty_directories.length
+        : 0;
+      const emptyDirectoryNote = removedDirectories ? `；删除空目录 ${removedDirectories} 个` : "";
+      toast(`已清理 ${summary.moved} 项；删除重复来源 ${Number(summary.duplicates_deleted) || 0} 项，同名改名 ${Number(summary.renamed) || 0} 项${emptyDirectoryNote}。`);
     }
   } catch (error) {
     resetCleanupSnapshot();

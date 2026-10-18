@@ -1453,12 +1453,16 @@ class LocalWebServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(library["signature_count"], 1)
         self.assertEqual(library["signatures"][0]["match_count"], 1)
-        self.assertEqual(library["logs"][0]["status"], "success")
+        move_log = next(
+            item for item in library["logs"] if item["destination_path"]
+        )
+        self.assertEqual(move_log["status"], "success")
         self.assertEqual(
-            Path(library["logs"][0]["destination_path"]).resolve(),
+            Path(move_log["destination_path"]).resolve(),
             (quarantine / learned_file.name).resolve(),
         )
 
+        learned_file.parent.mkdir(parents=True, exist_ok=True)
         learned_file.write_bytes(payload)
         status, _, duplicate_scan = self.request(
             "/api/cleanup/scan", method="POST", payload=scan_payload
@@ -1482,9 +1486,11 @@ class LocalWebServerTests(unittest.TestCase):
         )
         status, _, refreshed_library = self.request("/api/cleanup/library")
         self.assertEqual(status, 200)
-        self.assertEqual(
-            refreshed_library["logs"][0]["action"],
-            "duplicate_deleted",
+        self.assertTrue(
+            any(
+                item["action"] == "duplicate_deleted"
+                for item in refreshed_library["logs"]
+            )
         )
 
     def test_local_picker_learns_multiple_files_for_future_scans(self) -> None:
