@@ -1,0 +1,27 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+junk_library.sqlite3
+junk_library.sqlite3-*
+netdisk_history.sqlite3
+netdisk_history.sqlite3-*
+netdisk_settings.json
+website_accounts.json
+website_credentials.json
+junk_files/
+build/
+dist/
+_desktop_runtime/
+desktop_profile/
+# 仅保存在本机的数据：密码本与运行历史不纳入版本管理
+passwords.txt
+password_stats.sqlite3
+password_stats.sqlite3-*
+extraction_history.sqlite3
+extraction_history.sqlite3-*
+folder_monitor.sqlite3
+folder_monitor.sqlite3-*
+task_queue.sqlite3
+task_queue.sqlite3-*
+file_operations.sqlite3
+file_operations.sqlite3-*

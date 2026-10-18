@@ -1,0 +1,702 @@
+"""协调扫描、密码测试和实际解压的应用服务层。"""
+
+from __future__ import annotations
+
+import os
+import re
+from collections import deque
+from dataclasses import replace
+from pathlib import Path
+from typing import Callable, Deque, Dict, List, Optional, Sequence, Tuple
+
+from .backend import ArchiveBackend
+from .models import (
+    AppSettings,
+    BatchSummary,
+    CancellationToken,
+    EventKind,
+    ExtractionEvent,
+    ExtractionResult,
+    PasswordCandidate,
+    PasswordCheckStatus,
+    ResultStatus,
+)
+from .passwords import PasswordBook
+from .password_stats import PasswordRanking, PasswordStatistics, PasswordStatisticsError
+from .scanner import ArchiveScanner, ScanResult, archive_base_name
+from .local_tools import file_snapshot
+from .path_selection import PathExclusions
+
+
+EventCallback = Callable[[ExtractionEvent], None]
+ArchiveFingerprint = Tuple[int, int, int, int]
+ArchiveSnapshot = Dict[str, Tuple[Path, ArchiveFingerprint]]
+MAX_GENERATED_ARCHIVE_DEPTH = 8
+MAX_GENERATED_ARCHIVES = 1000
+
+
+def _normalized_path_key(path: Path) -> str:
+    """生成用于跨平台去重的绝对路径键。"""
+
+    try:
+        resolved = Path(path).resolve(strict=False)
+    except (OSError, RuntimeError):
+        resolved = Path(os.path.abspath(str(path)))
+    return os.path.normcase(str(resolved))
+
+
+def scan_configured_targets(
+    settings: AppSettings,
+    scanner: Optional[ArchiveScanner] = None,
+    cancellation: Optional[CancellationToken] = None,
+) -> ScanResult:
+    """按配置顺序扫描多个路径，并对重复压缩包和警告去重。"""
+
+    targets = settings.scan_targets
+    if not targets:
+        raise ValueError("请至少添加并启用一个待扫描路径")
+
+    active_scanner = scanner or ArchiveScanner()
+    archives: List[Path] = []
+    warnings: List[str] = []
+    archive_keys = set()
+    warning_keys = set()
+    target_keys = set()
+
+    for target in targets:
+        if cancellation is not None and cancellation.is_cancelled:
+            return ScanResult(tuple(archives), tuple(warnings), cancelled=True)
+        target_key = _normalized_path_key(target)
+        if target_key in target_keys:
+            continue
+        target_keys.add(target_key)
+        result = active_scanner.scan(
+            target=target,
+            extensions=settings.extensions,
+            recursive=settings.recursive,
+            follow_symlinks=settings.follow_symlinks,
+            cancellation=cancellation,
+            excluded_extensions=settings.excluded_extensions,
+            include_extensionless_files=settings.include_extensionless_files,
+            excluded_paths=settings.disabled_target_paths,
+        )
+        for warning in result.warnings:
+            if warning not in warning_keys:
+                warning_keys.add(warning)
+                warnings.append(warning)
+        for archive in result.archives:
+            archive_key = _normalized_path_key(archive)
+            if archive_key not in archive_keys:
+                archive_keys.add(archive_key)
+                archives.append(archive)
+        if result.cancelled:
+            return ScanResult(tuple(archives), tuple(warnings), cancelled=True)
+
+    return ScanResult(tuple(archives), tuple(warnings))
+
+
+class BatchExtractionService:
+    """不依赖命令行或图形界面的批量解压服务。"""
+
+    def __init__(
+        self,
+        backend: ArchiveBackend,
+        scanner: Optional[ArchiveScanner] = None,
+        password_statistics: Optional[PasswordStatistics] = None,
+    ) -> None:
+        self._backend = backend
+        self._scanner = scanner or ArchiveScanner()
+        self._password_statistics = password_statistics
+
+    def scan(
+        self,
+        settings: AppSettings,
+        cancellation: Optional[CancellationToken] = None,
+    ) -> ScanResult:
+        return scan_configured_targets(
+            settings=settings,
+            scanner=self._scanner,
+            cancellation=cancellation,
+        )
+
+    def run(
+        self,
+        settings: AppSettings,
+        password_book: PasswordBook,
+        cancellation: Optional[CancellationToken] = None,
+        callback: Optional[EventCallback] = None,
+        initial_queue: Optional[Sequence[Tuple[Path, int]]] = None,
+        before_archive: Optional[Callable[[], bool]] = None,
+        checkpoint: Optional[Callable[..., None]] = None,
+        restored_generated_count: int = 0,
+    ) -> BatchSummary:
+        token = cancellation or CancellationToken()
+        excluded = PathExclusions(settings.disabled_target_paths)
+        if initial_queue is not None:
+            initial_queue = tuple((path, depth) for path, depth in initial_queue if not excluded.contains(path))
+        self._emit(callback, ExtractionEvent(EventKind.SCAN_STARTED))
+        scan_result = self.scan(settings, token) if initial_queue is None else ScanResult(tuple(path for path, _ in initial_queue), ())
+        for warning in scan_result.warnings:
+            self._emit(
+                callback,
+                ExtractionEvent(EventKind.SCAN_WARNING, message=warning),
+            )
+
+        total = len(scan_result.archives)
+        self._emit(
+            callback,
+            ExtractionEvent(
+                EventKind.SCAN_COMPLETED,
+                message="找到 {0} 个压缩包".format(total),
+                total=total,
+            ),
+        )
+
+        if scan_result.cancelled or token.is_cancelled:
+            summary = BatchSummary(
+                results=(),
+                scan_warnings=scan_result.warnings,
+                interrupted=True,
+            )
+            self._emit(
+                callback,
+                ExtractionEvent(EventKind.BATCH_COMPLETED, summary=summary),
+            )
+            return summary
+
+        results: List[ExtractionResult] = []
+        scan_warnings = list(scan_result.warnings)
+        warning_keys = set(scan_warnings)
+        interrupted = False
+        queue: Deque[Tuple[Path, int]] = deque(initial_queue if initial_queue is not None else ((archive, 0) for archive in scan_result.archives))
+        pending_keys = {
+            self._archive_path_key(archive) for archive in scan_result.archives
+        }
+        seen_versions = set()
+        generated_count = restored_generated_count
+        generated_limit_warned = False
+        depth_limit_warned = False
+        current = 0
+
+        def record_warning(message: str) -> None:
+            """记录一次去重警告并同步给调用界面。"""
+
+            if not message or message in warning_keys:
+                return
+            warning_keys.add(message)
+            scan_warnings.append(message)
+            self._emit(
+                callback,
+                ExtractionEvent(EventKind.SCAN_WARNING, message=message),
+            )
+
+        statistics = self._password_statistics
+        ranking = PasswordRanking()
+        if queue:
+            try:
+                statistics = statistics or PasswordStatistics.for_password_file(settings.password_file)
+                ranking = statistics.snapshot()
+            except PasswordStatisticsError as error:
+                statistics = None
+                record_warning("{0}；本次按密码本顺序尝试，不影响解压".format(error))
+        candidates = tuple(password_book)
+        ordered_candidates = ranking.ordered(candidates)
+
+        while queue:
+            if token.is_cancelled or (before_archive is not None and not before_archive()):
+                interrupted = True
+                break
+            if checkpoint is not None:
+                checkpoint(tuple(queue), None, None, generated_count)
+            archive, depth = queue.popleft()
+            if excluded.contains(archive):
+                pending_keys.discard(self._archive_path_key(archive))
+                continue
+            archive_fingerprint = None
+            if checkpoint is not None:
+                try:
+                    archive_fingerprint = file_snapshot(archive)
+                except (OSError, ValueError) as error:
+                    record_warning("无法建立文件检查点：{0}".format(error))
+            current += 1
+            archive_key = self._archive_path_key(archive)
+            pending_keys.discard(archive_key)
+            current_version = self._archive_version(archive)
+            if current_version is not None:
+                seen_versions.add(current_version)
+            total = current + len(queue)
+            self._emit(
+                callback,
+                ExtractionEvent(
+                    EventKind.ARCHIVE_STARTED,
+                    message=str(archive),
+                    current=current,
+                    total=total,
+                ),
+            )
+            generated_baseline: ArchiveSnapshot = {}
+            generated_destination = self._destination_for(archive, settings)
+            if (
+                settings.extract_generated_archives
+                and depth < MAX_GENERATED_ARCHIVE_DEPTH
+            ):
+                generated_baseline, warnings = self._archive_snapshot(
+                    generated_destination,
+                    settings,
+                    token,
+                )
+                for warning in warnings:
+                    record_warning(warning)
+            archive_candidates = ordered_candidates
+            if statistics is not None:
+                try:
+                    archive_candidates = statistics.context_order(archive.parent, settings.password_origin_url, ordered_candidates)
+                except PasswordStatisticsError as error:
+                    record_warning("目录密码优先级读取失败：{0}；继续使用全局排序".format(error))
+            result, matched_candidate = self._extract_one(
+                archive=archive,
+                settings=settings,
+                candidates=archive_candidates,
+                cancellation=token,
+                callback=callback,
+                current=current,
+                total=total,
+            )
+            results.append(result)
+            if matched_candidate is not None and result.status is ResultStatus.SUCCESS:
+                if statistics is not None:
+                    try:
+                        updated = statistics.record_success(matched_candidate.value, str(archive.parent))
+                        # 一次任务内固定权重；用户的新设置从下一次任务开始使用。
+                        ranking = replace(updated, weights=ranking.weights)
+                    except PasswordStatisticsError as error:
+                        statistics = None
+                        record_warning("{0}；后续统计仅在内存中学习，解压结果不受影响".format(error))
+                if statistics is None:
+                    ranking = ranking.learned(matched_candidate.value)
+                ordered_candidates = ranking.ordered(candidates)
+            if result.status is ResultStatus.CANCELLED:
+                interrupted = True
+
+            if (
+                result.status is ResultStatus.SUCCESS
+                and settings.extract_generated_archives
+            ):
+                if depth >= MAX_GENERATED_ARCHIVE_DEPTH:
+                    if not depth_limit_warned:
+                        record_warning(
+                            "已达到嵌套解压 {0} 层安全上限，未继续扫描更深层输出".format(
+                                MAX_GENERATED_ARCHIVE_DEPTH
+                            )
+                        )
+                        depth_limit_warned = True
+                elif result.output_directory is not None:
+                    generated_after, warnings = self._archive_snapshot(
+                        result.output_directory,
+                        settings,
+                        token,
+                    )
+                    for warning in warnings:
+                        record_warning(warning)
+                    discovered = []
+                    for key, (path, fingerprint) in generated_after.items():
+                        baseline_item = generated_baseline.get(key)
+                        if (
+                            baseline_item is not None
+                            and baseline_item[1] == fingerprint
+                        ):
+                            continue
+                        version = (key,) + fingerprint
+                        if key in pending_keys or version in seen_versions:
+                            continue
+                        discovered.append((key, path, version))
+                    discovered.sort(
+                        key=lambda item: str(item[1]).casefold()
+                    )
+                    remaining = max(
+                        0, MAX_GENERATED_ARCHIVES - generated_count
+                    )
+                    accepted = discovered[:remaining]
+                    for key, path, _ in accepted:
+                        queue.append((path, depth + 1))
+                        pending_keys.add(key)
+                    generated_count += len(accepted)
+                    if accepted:
+                        total = current + len(queue)
+                        self._emit(
+                            callback,
+                            ExtractionEvent(
+                                EventKind.ARCHIVES_DISCOVERED,
+                                message="发现 {0} 个新生成的压缩包，已加入队列".format(
+                                    len(accepted)
+                                ),
+                                current=current,
+                                total=total,
+                            ),
+                        )
+                    if len(discovered) > len(accepted) and not generated_limit_warned:
+                        record_warning(
+                            "新生成压缩包已达到 {0} 个任务安全上限，其余项目未加入队列".format(
+                                MAX_GENERATED_ARCHIVES
+                            )
+                        )
+                        generated_limit_warned = True
+            total = current + len(queue)
+            if checkpoint is not None:
+                remaining = ((archive, depth), *queue) if result.status is ResultStatus.CANCELLED else tuple(queue)
+                checkpoint(remaining, result, archive_fingerprint, generated_count)
+            self._emit(
+                callback,
+                ExtractionEvent(
+                    EventKind.ARCHIVE_COMPLETED,
+                    message=result.message,
+                    current=current,
+                    total=total,
+                    result=result,
+                ),
+            )
+            if interrupted:
+                break
+
+        summary = BatchSummary(
+            results=tuple(results),
+            scan_warnings=tuple(scan_warnings),
+            interrupted=interrupted,
+        )
+        self._emit(
+            callback,
+            ExtractionEvent(EventKind.BATCH_COMPLETED, summary=summary),
+        )
+        return summary
+
+    @staticmethod
+    def _archive_path_key(path: Path) -> str:
+        """生成用于跨平台去重的压缩包绝对路径键。"""
+
+        return _normalized_path_key(path)
+
+    @classmethod
+    def _archive_version(
+        cls, path: Path
+    ) -> Optional[Tuple[str, int, int, int, int]]:
+        """读取路径和文件元数据组成的版本标识。"""
+
+        try:
+            file_stat = Path(path).stat()
+        except OSError:
+            return None
+        return (
+            cls._archive_path_key(path),
+            int(file_stat.st_dev),
+            int(file_stat.st_ino),
+            int(file_stat.st_size),
+            int(file_stat.st_mtime_ns),
+        )
+
+    def _archive_snapshot(
+        self,
+        directory: Path,
+        settings: AppSettings,
+        cancellation: CancellationToken,
+    ) -> Tuple[ArchiveSnapshot, Tuple[str, ...]]:
+        """扫描一个输出目录中的普通压缩文件并记录稳定版本。"""
+
+        root = Path(directory)
+        if not root.is_dir():
+            return {}, ()
+        scan = self._scanner.scan(
+            target=root,
+            extensions=settings.extensions,
+            recursive=True,
+            follow_symlinks=False,
+            cancellation=cancellation,
+            excluded_extensions=settings.excluded_extensions,
+            include_extensionless_files=settings.include_extensionless_files,
+            excluded_paths=settings.disabled_target_paths,
+        )
+        snapshot: ArchiveSnapshot = {}
+        warnings = list(scan.warnings)
+        try:
+            resolved_root = root.resolve(strict=True)
+        except OSError as error:
+            return {}, tuple(warnings + ["无法读取解压输出目录：{0}".format(error)])
+        for archive in scan.archives:
+            try:
+                if archive.is_symlink():
+                    continue
+                resolved = archive.resolve(strict=True)
+                resolved.relative_to(resolved_root)
+                file_stat = resolved.stat()
+                fingerprint = (
+                    int(file_stat.st_dev),
+                    int(file_stat.st_ino),
+                    int(file_stat.st_size),
+                    int(file_stat.st_mtime_ns),
+                )
+                snapshot[self._archive_path_key(resolved)] = (
+                    resolved,
+                    fingerprint,
+                )
+            except (OSError, ValueError) as error:
+                warnings.append(
+                    "忽略不安全或无法读取的新压缩包 {0}：{1}".format(
+                        archive, error
+                    )
+                )
+        return snapshot, tuple(warnings)
+
+    def _extract_one(
+        self,
+        archive: Path,
+        settings: AppSettings,
+        candidates: Sequence[PasswordCandidate],
+        cancellation: CancellationToken,
+        callback: Optional[EventCallback],
+        current: int,
+        total: int,
+    ) -> Tuple[ExtractionResult, Optional[PasswordCandidate]]:
+        destination = self._destination_for(archive, settings)
+        excluded = PathExclusions(settings.disabled_target_paths)
+        if excluded.contains(archive) or excluded.contains(destination):
+            return ExtractionResult(archive=archive, status=ResultStatus.FAILED, attempts=0,
+                                    message="源路径或解压输出路径已关闭，未执行解压"), None
+        if not candidates:
+            return (
+                ExtractionResult(
+                    archive=archive,
+                    status=ResultStatus.FAILED,
+                    attempts=0,
+                    message="密码本为空，且没有启用无密码尝试",
+                ),
+                None,
+            )
+
+        matched: Optional[PasswordCandidate] = None
+        fatal_message = ""
+        attempts = 0
+        for attempts, candidate in enumerate(candidates, start=1):
+            if cancellation.is_cancelled:
+                return (
+                    ExtractionResult(
+                        archive=archive,
+                        status=ResultStatus.CANCELLED,
+                        attempts=attempts - 1,
+                        message="操作已取消",
+                    ),
+                    None,
+                )
+            self._emit(
+                callback,
+                ExtractionEvent(
+                    EventKind.PASSWORD_ATTEMPT,
+                    message=candidate.description,
+                    current=current,
+                    total=total,
+                    attempt=attempts,
+                ),
+            )
+            check = self._backend.test_password(archive, candidate, cancellation)
+            if check.status is PasswordCheckStatus.MATCH:
+                matched = candidate
+                break
+            if check.status is PasswordCheckStatus.CANCELLED:
+                return (
+                    ExtractionResult(
+                        archive=archive,
+                        status=ResultStatus.CANCELLED,
+                        attempts=attempts,
+                        message="操作已取消",
+                    ),
+                    None,
+                )
+            if check.status is PasswordCheckStatus.FATAL:
+                fatal_message = check.message
+                break
+
+        if matched is None:
+            message = fatal_message or "已尝试全部 {0} 个候选密码，均未通过测试；压缩包也可能已损坏".format(
+                attempts
+            )
+            return (
+                ExtractionResult(
+                    archive=archive,
+                    status=ResultStatus.FAILED,
+                    attempts=attempts,
+                    message=message,
+                ),
+                None,
+            )
+
+        command_result = self._backend.extract(
+            archive=archive,
+            destination=destination,
+            candidate=matched,
+            overwrite_mode=settings.overwrite_mode,
+            cancellation=cancellation,
+        )
+        if command_result.cancelled:
+            return (
+                ExtractionResult(
+                    archive=archive,
+                    status=ResultStatus.CANCELLED,
+                    attempts=attempts,
+                    output_directory=destination,
+                    message="操作已取消",
+                ),
+                matched,
+            )
+        if not command_result.succeeded:
+            message = self._concise_message(command_result.output)
+            return (
+                ExtractionResult(
+                    archive=archive,
+                    status=ResultStatus.FAILED,
+                    attempts=attempts,
+                    output_directory=destination,
+                    password_source_line=matched.source_line,
+                    used_password=bool(matched.value),
+                    message=message
+                    or "密码测试通过，但解压失败（7-Zip 退出码 {0}）".format(
+                        command_result.return_code
+                    ),
+                ),
+                matched,
+            )
+
+        deleted: Tuple[Path, ...] = ()
+        warnings: List[str] = []
+        if command_result.return_code == 1:
+            warnings.append("7-Zip 返回警告")
+        if settings.delete_after_success:
+            deleted, delete_warnings = self._delete_archive_sources(archive, settings.disabled_target_paths)
+            warnings.extend(delete_warnings)
+
+        message = "解压成功（{0}）".format(matched.description)
+        if warnings:
+            message += "；" + "；".join(warnings)
+        return (
+            ExtractionResult(
+                archive=archive,
+                status=ResultStatus.SUCCESS,
+                attempts=attempts,
+                output_directory=destination,
+                password_source_line=matched.source_line,
+                used_password=bool(matched.value),
+                message=message,
+                deleted_sources=deleted,
+            ),
+            matched,
+        )
+
+    @staticmethod
+    def _destination_for(archive: Path, settings: AppSettings) -> Path:
+        if settings.output_directory is None:
+            parent = archive.parent
+        else:
+            output_root = settings.output_directory.resolve(strict=False)
+            archive_parent = archive.parent.resolve(strict=False)
+            try:
+                archive_parent.relative_to(output_root)
+            except ValueError:
+                relative_parent = Path()
+                for target in settings.scan_targets:
+                    if not target.is_dir():
+                        continue
+                    try:
+                        relative_parent = archive_parent.relative_to(
+                            target.resolve(strict=False)
+                        )
+                    except ValueError:
+                        continue
+                    break
+                parent = output_root / relative_parent
+            else:
+                parent = archive_parent
+
+        if settings.extract_to_subdirectory:
+            base_name = archive_base_name(archive, settings.extensions)
+            if ArchiveScanner.is_extensionless(archive):
+                base_name = archive.name + "_extracted"
+            return parent / base_name
+        return parent
+
+    @classmethod
+    def _delete_archive_sources(
+        cls, archive: Path, excluded_paths: Sequence[Path] = (),
+    ) -> Tuple[Tuple[Path, ...], Tuple[str, ...]]:
+        deleted: List[Path] = []
+        warnings: List[str] = []
+        try:
+            sources = cls._volume_sources(archive)
+        except OSError as error:
+            return (), ("无法枚举源压缩包分卷：{0}".format(error),)
+        for source in sources:
+            if PathExclusions(excluded_paths).contains(source):
+                warnings.append("保留已关闭的源分卷：{0}".format(source.name))
+                continue
+            try:
+                source.unlink()
+                deleted.append(source)
+            except OSError as error:
+                warnings.append("无法删除 {0}：{1}".format(source.name, error))
+        return tuple(deleted), tuple(warnings)
+
+    @staticmethod
+    def _volume_sources(archive: Path) -> Tuple[Path, ...]:
+        """返回与当前文件属于同一分卷压缩包的准确同级文件集合。"""
+
+        name = archive.name
+        escaped = re.escape
+        patterns = []
+        part_match = re.search(r"(?i)\.part\d+\.rar$", name)
+        numbered_match = re.search(r"(?i)\.\d{3}$", name)
+        if part_match:
+            prefix = name[: part_match.start()]
+            patterns.append(re.compile(r"(?i)^" + escaped(prefix) + r"\.part\d+\.rar$"))
+        elif numbered_match:
+            prefix = name[: numbered_match.start()]
+            patterns.append(re.compile(r"(?i)^" + escaped(prefix) + r"\.\d{3}$"))
+        elif name.casefold().endswith(".zip"):
+            stem = name[:-4]
+            patterns.extend(
+                (
+                    re.compile(r"(?i)^" + escaped(stem) + r"\.zip$"),
+                    re.compile(r"(?i)^" + escaped(stem) + r"\.z\d{2,}$"),
+                )
+            )
+        elif name.casefold().endswith(".rar"):
+            stem = name[:-4]
+            patterns.extend(
+                (
+                    re.compile(r"(?i)^" + escaped(stem) + r"\.rar$"),
+                    re.compile(r"(?i)^" + escaped(stem) + r"\.r\d{2,}$"),
+                )
+            )
+
+        if not patterns:
+            return (archive,)
+        sources = [
+            child
+            for child in archive.parent.iterdir()
+            if child.is_file()
+            and any(pattern.match(child.name) for pattern in patterns)
+        ]
+        if archive not in sources and archive.exists():
+            sources.append(archive)
+        sources.sort(key=lambda item: str(item).casefold())
+        return tuple(sources)
+
+    @staticmethod
+    def _concise_message(output: str) -> str:
+        lines = [line.strip() for line in output.splitlines() if line.strip()]
+        if not lines:
+            return ""
+        result = " | ".join(lines[-3:])
+        return result if len(result) <= 500 else result[:497] + "..."
+
+    @staticmethod
+    def _emit(
+        callback: Optional[EventCallback], event: ExtractionEvent
+    ) -> None:
+        if callback is not None:
+            callback(event)

@@ -1,0 +1,82 @@
+"""统一目录开关的路径解析与递归排除规则。"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Iterable, Optional, Tuple
+
+
+def absolute_path(path: Path) -> Path:
+    """只规范化路径文本，不要求离线或已关闭的目录存在。"""
+
+    return Path(os.path.abspath(str(Path(path).expanduser())))
+
+
+def disabled_paths_from_data(value: object, base_directory: Optional[Path] = None) -> Tuple[Path, ...]:
+    """解析关闭列表，缺省空列表表示兼容旧版的全部启用。"""
+
+    if not isinstance(value, (list, tuple)) or len(value) > 50:
+        raise ValueError("关闭的路径必须是列表，最多 50 项")
+    paths = []
+    for item in value:
+        if not isinstance(item, (str, os.PathLike)):
+            raise ValueError("关闭路径列表中的每一项必须是路径文本")
+        text = str(item).strip()
+        if not text or len(text) > 32768 or any(ord(character) < 32 or ord(character) == 127 for character in text):
+            raise ValueError("关闭路径为空、包含控制字符或长度过长")
+        path = Path(text).expanduser()
+        if base_directory is not None and not path.is_absolute():
+            path = base_directory / path
+        path = absolute_path(path)
+        if path not in paths:
+            paths.append(path)
+    return tuple(paths)
+
+
+class PathExclusions:
+    """关闭优先于开启，同时保护关闭子树及指向该子树的链接。"""
+
+    def __init__(self, paths: Iterable[Path] = ()) -> None:
+        self.paths = tuple(dict.fromkeys(absolute_path(path) for path in paths))
+        resolved = []
+        for path in self.paths:
+            try:
+                resolved.append(path.resolve(strict=False))
+            except (OSError, RuntimeError):
+                resolved.append(path)
+        self._boundaries = tuple(dict.fromkeys((*self.paths, *resolved)))
+        # 边界和祖先关系只构建一次，查询时不再逐个展开所有管理路径的父目录。
+        self._boundary_keys = frozenset(self._key(path) for path in self._boundaries)
+        self._ancestor_keys = frozenset(key[:index] for key in self._boundary_keys
+                                        for index in range(1, len(key) + 1))
+
+    @staticmethod
+    def _key(path: Path) -> Tuple[str, ...]:
+        """按当前系统规范化路径组件，保留完整目录边界。"""
+
+        return tuple(os.path.normcase(part) for part in path.parts)
+
+    def _variants(self, path: Path) -> Tuple[Path, ...]:
+        lexical = absolute_path(path)
+        try:
+            resolved = lexical.resolve(strict=False)
+            return (lexical,) if resolved == lexical else (lexical, resolved)
+        except (OSError, RuntimeError):
+            return (lexical,)
+
+    def contains(self, path: Path) -> bool:
+        if not self.paths:
+            return False
+        for candidate in self._variants(path):
+            key = self._key(candidate)
+            if any(key[:index] in self._boundary_keys for index in range(1, len(key) + 1)):
+                return True
+        return False
+
+    def protects_descendant(self, path: Path) -> bool:
+        """父目录不能整体移动，否则会间接处理其中已关闭的目录。"""
+
+        if not self.paths:
+            return False
+        return any(self._key(candidate) in self._ancestor_keys for candidate in self._variants(path))

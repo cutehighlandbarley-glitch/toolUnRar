@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="toolUnRar 文件工具箱">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#3c9bff"/>
+      <stop offset="1" stop-color="#1555c5"/>
+    </linearGradient>
+    <linearGradient id="box" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset="1" stop-color="#e8f3ff"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="29" fill="url(#tile)"/>
+  <path d="M48 43V35a8 8 0 0 1 8-8h16a8 8 0 0 1 8 8v8" fill="none" stroke="#fff" stroke-width="8"/>
+  <rect x="26" y="49" width="76" height="51" rx="12" fill="url(#box)"/>
+  <rect x="22" y="42" width="84" height="20" rx="7" fill="#d8eaff"/>
+  <path d="M58 67h12v11h11L64 94 47 78h11z" fill="#2165d4"/>
+  <path d="M31 14h48" fill="none" stroke="#fff" stroke-opacity=".22" stroke-width="3" stroke-linecap="round"/>
+</svg>

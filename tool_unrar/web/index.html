@@ -1,0 +1,1389 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <title>toolUnRar · 文件处理工作台</title>
+    <link rel="icon" href="/app-icon.svg" type="image/svg+xml">
+    <link rel="alternate icon" href="/app-icon.ico" type="image/vnd.microsoft.icon">
+    <link rel="apple-touch-icon" href="/app-icon.png">
+    <link rel="stylesheet" href="/app.css">
+    <link rel="stylesheet" href="/ui-theme.css">
+    <script src="/extension-lists.js" defer></script>
+    <script src="/folder-lists.js" defer></script>
+    <script src="/workspace-layout.js" defer></script>
+    <script src="/report-export.js" defer></script>
+    <script src="/cleanup-results.js" defer></script>
+    <script src="/app.js" defer></script>
+    <script src="/workbench.js" defer></script>
+    <script src="/file-analysis.js" defer></script>
+  </head>
+  <body>
+    <div class="page-shell">
+      <aside id="connection-banner" class="connection-banner" role="status" aria-live="polite" hidden>
+        <span class="connection-banner-indicator" aria-hidden="true"></span>
+        <span class="connection-banner-copy">
+          <strong id="connection-banner-title">本机服务连接中断</strong>
+          <small id="connection-banner-detail">正在尝试重新连接，不会清空当前页面内容。</small>
+        </span>
+        <button id="connection-retry-button" class="button button-secondary" type="button">立即重连</button>
+      </aside>
+      <header class="hero">
+        <div class="hero-copy">
+          <div class="brand-lockup" aria-label="toolUnRar 本机文件工作台">
+            <span class="brand-mark" aria-hidden="true">
+              <img src="/app-icon.svg" width="44" height="44" alt="">
+            </span>
+            <span>
+              <strong>toolUnRar</strong>
+              <small>本机文件工作台</small>
+            </span>
+            <button id="compact-mode-button" class="compact-mode-button" type="button" aria-pressed="false">紧凑模式</button>
+          </div>
+          <div class="eyebrow"><span class="status-dot"></span> 本机服务 · 外部访问由你主动触发</div>
+          <h1><span class="hero-title-lead">批量处理，</span><span class="hero-title-rest">文件井然有序。</span></h1>
+          <p>递归解压加密压缩包，识别并隔离垃圾文件，也可以从公开网页提取百度网盘分享链接并安全转存。</p>
+          <div class="hero-features" aria-label="核心能力">
+            <span><i>01</i> 多密码轮询</span>
+            <span><i>02</i> 递归批处理</span>
+            <span><i>03</i> 本地样本库</span>
+          </div>
+        </div>
+        <aside class="system-card" aria-label="本机服务状态">
+          <div class="system-status">
+            <span class="status-pulse" aria-hidden="true"></span>
+            <span><small>本机服务</small><strong>连接正常</strong></span>
+            <b>v5.16.0</b>
+          </div>
+          <div class="archive-visual" aria-hidden="true">
+            <span class="archive-sheet archive-sheet-back"></span>
+            <span class="archive-sheet archive-sheet-middle"></span>
+            <span class="archive-sheet archive-sheet-front">
+              <i class="archive-fold"></i>
+              <i class="archive-line archive-line-one"></i>
+              <i class="archive-line archive-line-two"></i>
+              <i class="archive-zipper"></i>
+            </span>
+          </div>
+          <dl class="system-facts">
+            <div><dt>通信范围</dt><dd>仅限 127.0.0.1</dd></div>
+            <div><dt>网络访问</dt><dd>仅在网盘转存时</dd></div>
+          </dl>
+        </aside>
+      </header>
+
+      <section class="mode-selector" aria-labelledby="mode-selector-title">
+        <div class="mode-selector-copy">
+          <strong id="mode-selector-title">选择工作模式</strong>
+          <small>随时切换，配置互不影响</small>
+        </div>
+        <nav class="feature-tabs" role="tablist" aria-label="功能选择">
+          <button title="快捷键 Alt+1"
+            class="feature-tab is-active" data-view="extract" type="button"
+            role="tab" aria-selected="true" aria-controls="extract-view"
+          >
+            <span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 9h16v11H4zM3 5h18v4H3zM12 11v6m-3-3 3 3 3-3"/></svg></span>
+            <span><strong>批量解压</strong><small>递归扫描并尝试密码本</small></span>
+          </button>
+          <button title="快捷键 Alt+2"
+            class="feature-tab" data-view="cleanup" type="button"
+            role="tab" aria-selected="false" aria-controls="cleanup-view"
+          >
+            <span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg></span>
+            <span><strong>垃圾清理</strong><small>规则与样本识别后统一隔离</small></span>
+          </button>
+          <button title="快捷键 Alt+3"
+            class="feature-tab" data-view="netdisk" type="button"
+            role="tab" aria-selected="false" aria-controls="netdisk-view"
+          >
+            <span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 18a4 4 0 0 1-1-8 7 7 0 0 1 13-2 5 5 0 0 1 1 10M12 12v9m-3-3 3 3 3-3"/></svg></span>
+            <span><strong>网盘转存</strong><small>网页链接识别与 OAuth 转存</small></span>
+          </button>
+          <button title="快捷键 Alt+4"
+            class="feature-tab" data-view="tools" type="button"
+            role="tab" aria-selected="false" aria-controls="tools-view"
+          >
+            <span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M10 7 8 4H3v16h18V7H10zM12 17v-6m-3 3 3-3 3 3"/></svg></span>
+            <span><strong>文件工具</strong><small>常用目录整理与批量移动</small></span>
+          </button>
+        </nav>
+        <div class="mode-safety-note">
+          <span aria-hidden="true">✓</span>
+          <span><strong>单击执行</strong><small>运行中自动防止重复提交</small></span>
+        </div>
+      </section>
+
+      <div
+        id="toast-region" class="toast-region" role="status"
+        aria-live="polite" aria-atomic="true"
+      ></div>
+
+      <div id="global-file-drop-overlay" class="global-file-drop-overlay" hidden>
+        <div class="global-file-drop-card" role="status" aria-live="polite">
+          <span class="global-file-drop-icon" aria-hidden="true">＋</span>
+          <strong>松开鼠标，保存样本并学习特征</strong>
+          <small id="global-file-drop-state">文件将复制到 junk_files，原文件不会移动或删除</small>
+        </div>
+      </div>
+
+      <nav id="quick-navigation" class="quick-navigation" aria-label="页面快捷导航">
+        <span class="quick-navigation-label">快捷定位</span>
+        <button data-feature="extract" data-scroll-target="task-title" type="button">执行</button>
+        <button data-feature="extract" data-scroll-target="configuration-title" type="button">密码与设置</button>
+        <button data-feature="extract" data-scroll-target="monitor-title" type="button">监控</button>
+        <button data-feature="cleanup" data-scroll-target="cleanup-rules-title" type="button" hidden>规则</button>
+        <button data-feature="cleanup" data-scroll-target="cleanup-results-title" type="button" hidden>结果</button>
+        <button data-feature="cleanup" data-scroll-target="cleanup-library-title" type="button" hidden>样本库</button>
+        <button data-feature="netdisk" data-scroll-target="netdisk-scan-title" type="button" hidden>提取</button>
+        <button data-feature="netdisk" data-scroll-target="netdisk-connector-title" type="button" hidden>连接</button>
+        <button data-feature="netdisk" data-scroll-target="netdisk-task-title" type="button" hidden>记录</button>
+        <button data-feature="tools" data-scroll-target="folder-tool-title" type="button" hidden>单文件夹提取</button>
+        <button data-feature="tools" data-scroll-target="folder-tool-results-title" type="button" hidden>预览结果</button>
+        <button data-scroll-top type="button" aria-label="返回页面顶部">↑ 顶部</button>
+        <kbd title="保存、执行和切换功能快捷键">Ctrl+S 保存 · Ctrl+Enter 执行 · Alt+1–4 切换</kbd>
+      </nav>
+
+      <section id="extract-view" class="feature-view is-active" role="tabpanel">
+        <main class="workspace extraction-workspace">
+          <section class="panel configuration-panel" aria-labelledby="configuration-title">
+            <div class="section-heading">
+              <div class="heading-copy">
+                <span class="step-number">03</span>
+                <span class="heading-text">
+                  <h2 id="configuration-title">密码与解压设置</h2>
+                  <small>维护密码本和低频处理参数</small>
+                </span>
+              </div>
+              <div class="heading-actions">
+                <span id="settings-save-state" class="save-state" data-state="saved">自动保存</span>
+                <button id="save-button" class="button button-quiet" type="button">立即保存</button>
+              </div>
+            </div>
+
+            <form id="settings-form" novalidate>
+              <div class="field field-wide password-editor-field">
+                <div class="password-editor-heading">
+                  <div>
+                    <h3 id="password-book-title">密码本</h3>
+                    <p>明文列表 · 只添加、不删除 · 按历史命中加权尝试</p>
+                  </div>
+                  <span class="password-book-policy">仅添加</span>
+                </div>
+                <div class="password-quick-add">
+                  <label class="sr-only" for="password-quick-add-input">新增密码，首尾空格保持不变</label>
+                  <input id="password-quick-add-input" type="text" autocomplete="off" spellcheck="false" placeholder="输入新密码，回车添加并自动去重" aria-describedby="password-book-state">
+                  <button id="password-quick-add-button" class="button button-primary" type="button">添加密码</button>
+                </div>
+                <div class="password-editor-meta">
+                  <span id="password-book-count">已保存 0 个密码</span>
+                  <span id="password-book-state" data-state="saved" role="status">添加后立即保存在本机，已有密码不可编辑或删除</span>
+                </div>
+                <section class="password-statistics" aria-labelledby="password-statistics-title">
+                  <div class="password-statistics-heading">
+                    <div>
+                      <h3 id="password-statistics-title">已保存密码与解压统计</h3>
+                      <p id="password-statistics-summary">正在读取本地统计…</p>
+                    </div>
+                    <button id="refresh-password-statistics" class="button button-quiet" type="button">刷新列表</button>
+                  </div>
+                  <p class="password-ranking-help">仅实际解压成功才计数。优先尝试高分密码，命中即停止；未命中会继续尝试其余密码。无历史或同分时保留原顺序。</p>
+                  <label class="password-statistics-search-label" for="password-statistics-search">搜索已保存密码 <span id="password-list-filter-state">显示 0 / 0</span></label>
+                  <input id="password-statistics-search" type="search" autocomplete="off" placeholder="输入密码内容筛选，不会改变已保存的密码">
+                  <ol id="password-statistics-list" class="password-statistics-list" aria-label="按优先级排列的只读密码列表"></ol>
+                  <details id="password-weight-settings" class="password-weight-settings">
+                    <summary>调整排序权重 <span>累计 35 · 间隔 45 · 近期 20</span></summary>
+                    <div class="password-weight-grid">
+                      <label for="password-weight-total">累计成功次数<input id="password-weight-total" type="number" min="0" max="100" step="1" value="35"></label>
+                      <label for="password-weight-recency">距离上次成功个数<input id="password-weight-recency" type="number" min="0" max="100" step="1" value="45"></label>
+                      <label for="password-weight-recent">最近 50 次成功命中<input id="password-weight-recent" type="number" min="0" max="100" step="1" value="20"></label>
+                    </div>
+                    <p class="password-ranking-help">权重会自动归一化；间隔按其后成功解压的压缩包数量计算，越小越优先。累计次数取对数，避免旧密码长期霸占前排。修改后下次任务生效。</p>
+                    <button id="save-password-weights" class="button button-secondary" type="button">保存排序权重</button>
+                  </details>
+                </section>
+              </div>
+
+              <details class="settings-section">
+                <summary>
+                  <span class="settings-section-icon" aria-hidden="true">⚙</span>
+                  <span><strong>解压设置</strong><small>后缀、7-Zip、输出位置与处理策略</small></span>
+                  <span class="settings-section-action">展开设置</span>
+                </summary>
+                <div class="settings-section-body">
+                  <div class="field-grid extension-grid">
+                    <div id="extensions-editor" class="field extension-editor">
+                      <div class="extension-heading"><label for="extension-add-input">需要解压的后缀</label><span class="extension-count">0 项</span></div>
+                      <ul id="extensions" class="extension-list" aria-label="需要解压的后缀列表"></ul>
+                      <div class="input-action extension-add-action">
+                        <input id="extension-add-input" class="extension-add-input" type="text" autocomplete="off" spellcheck="false" maxlength="2048" placeholder="如 rar、.7z，回车添加" aria-describedby="extensions-state">
+                        <button id="extension-add-button" class="button button-secondary extension-add-button" type="button">添加</button>
+                      </div>
+                      <p id="extensions-state" class="extension-state" role="status" aria-live="polite">至少保留一项；添加或删除后自动保存。</p>
+                    </div>
+                    <div id="excluded-extensions-editor" class="field extension-editor">
+                      <div class="extension-heading"><label for="excluded-extension-add-input">不解压的后缀</label><span class="extension-count">0 项</span></div>
+                      <ul id="excluded-extensions" class="extension-list" aria-label="不解压的后缀列表"></ul>
+                      <div class="input-action extension-add-action">
+                        <input id="excluded-extension-add-input" class="extension-add-input" type="text" autocomplete="off" spellcheck="false" maxlength="2048" placeholder="如 zip、.tar.gz，回车添加" aria-describedby="excluded-extensions-state">
+                        <button id="excluded-extension-add-button" class="button button-secondary extension-add-button" type="button">添加</button>
+                      </div>
+                      <p id="excluded-extensions-state" class="extension-state" role="status" aria-live="polite">可以删空；添加或删除后自动保存。</p>
+                    </div>
+                  </div>
+                  <p class="extension-help">支持一次粘贴多个后缀，以逗号、空格或换行分隔，自动去重。不解压规则优先；无后缀文件使用下方独立开关。</p>
+
+              <div class="field field-wide">
+                <label for="seven-zip-path">7-Zip <span>留空自动查找</span></label>
+                <div class="input-action seven-zip-input-action">
+                  <input
+                    id="seven-zip-path" name="seven_zip_path" type="text"
+                    autocomplete="off" placeholder="自动查找"
+                  >
+                  <button
+                    class="button button-secondary picker-button"
+                    data-kind="seven_zip" data-target="seven-zip-path" type="button"
+                  >浏览</button>
+                  <button id="check-seven-zip-button" class="button button-secondary" type="button">检测</button>
+                </div>
+                <div id="seven-zip-status" class="backend-status" data-state="checking">
+                  <span aria-hidden="true"></span>
+                  <span><strong>正在检测 7-Zip</strong><small>将显示实际使用的程序路径和版本</small></span>
+                </div>
+              </div>
+
+              <div class="field-grid output-grid">
+                <div class="field">
+                  <label for="output-directory">输出根目录 <span>留空则放在压缩包旁边</span></label>
+                  <div class="input-action">
+                    <input
+                      id="output-directory" name="output_directory" type="text"
+                      autocomplete="off"
+                    >
+                    <button
+                      class="button button-secondary picker-button" data-kind="output"
+                      data-target="output-directory" type="button"
+                    >浏览</button>
+                  </div>
+                </div>
+
+                <div class="field overwrite-field">
+                  <label for="overwrite-mode">遇到同名文件</label>
+                  <select id="overwrite-mode" name="overwrite_mode">
+                    <option value="skip">跳过已有文件</option>
+                    <option value="rename">自动重命名新文件</option>
+                    <option value="overwrite">覆盖已有文件</option>
+                  </select>
+                </div>
+              </div>
+
+              <fieldset class="options-grid">
+                <legend>处理选项</legend>
+                <label class="check-option"><input id="workflow-cleanup" type="checkbox"><span><strong>解压后清理垃圾样本</strong><small>仅处理内容精确命中的已学习文件</small></span></label>
+                <label class="check-option"><input id="workflow-flatten" type="checkbox"><span><strong>解压后提取单文件夹</strong><small>保留文件名，同名自动改名，可撤销移动</small></span></label>
+                <label class="check-option"><input id="workflow-empty" type="checkbox"><span><strong>解压后清理空目录</strong><small>只整理成功输出中的空子目录</small></span></label>
+                <label class="check-option">
+                  <input id="recursive" type="checkbox">
+                  <span><strong>递归扫描</strong><small>进入所有子文件夹</small></span>
+                </label>
+                <label class="check-option">
+                  <input id="extract-generated-archives" type="checkbox" checked>
+                  <span><strong>继续解压新压缩包</strong><small>最多继续处理 8 层</small></span>
+                </label>
+                <label class="check-option">
+                  <input id="include-extensionless-files" type="checkbox">
+                  <span><strong>识别无后缀压缩包</strong><small>根据文件头安全识别</small></span>
+                </label>
+                <label class="check-option">
+                  <input id="extract-to-subdirectory" type="checkbox">
+                  <span><strong>同名文件夹</strong><small>每个压缩包单独存放</small></span>
+                </label>
+                <label class="check-option">
+                  <input id="try-empty-password" type="checkbox">
+                  <span><strong>先试无密码</strong><small>减少不必要的密码测试</small></span>
+                </label>
+                <label class="check-option warning-option">
+                  <input id="delete-after-success" type="checkbox" checked>
+                  <span><strong>成功后删除源包</strong><small>默认开启，分卷会整组删除</small></span>
+                </label>
+                <label class="check-option">
+                  <input id="follow-symlinks" type="checkbox">
+                  <span><strong>跟随符号链接</strong><small>默认关闭以避免循环</small></span>
+                </label>
+              </fieldset>
+              <div class="field field-wide"><label for="password-origin-url">关联的来源网页 <span>可选，优先尝试该网页识别出的解压密码</span></label><input id="password-origin-url" type="text" placeholder="在网盘解析页点击“用于解压”，或填写相同网页网址"></div>
+                </div>
+              </details>
+            </form>
+            <details class="workbench-details backup-section">
+              <summary>本地数据备份 <span>密码、统计、垃圾特征与配置</span></summary>
+              <div class="workbench-content">
+                <p class="safety-note">备份只保存在本机，不包含网站账号、浏览器资料或 OAuth 令牌。恢复在下次启动时执行，恢复前自动备份当前数据。</p>
+                <div class="workbench-actions"><button id="backup-create" class="button button-primary" type="button">立即备份</button><button id="backup-open" class="button button-secondary" type="button">打开备份目录</button><button id="backup-refresh" class="button button-quiet" type="button">刷新</button><button id="backup-cancel-restore" class="button button-secondary" type="button" disabled>取消待恢复快照</button></div>
+                <div class="backup-policy"><label class="log-follow-option"><input id="backup-auto" type="checkbox">每天自动备份</label><label for="backup-keep">保留份数 <input id="backup-keep" type="number" min="1" max="100" value="5"></label><button id="backup-save" class="button button-secondary" type="button">保存备份设置</button></div>
+                <p id="backup-state" role="status">正在读取备份记录…</p><div id="backup-list" class="workbench-list"></div>
+              </div>
+            </details>
+          </section>
+
+          <section class="panel extraction-input-panel" aria-labelledby="extraction-input-title">
+            <div class="section-heading">
+              <div class="heading-copy">
+                <span class="step-number">01</span>
+                <span class="heading-text">
+                  <h2 id="extraction-input-title">批量解压</h2>
+                  <small>选择目录，使用已保存的设置执行</small>
+                </span>
+              </div>
+            </div>
+
+            <div class="panel-primary-toolbar" role="group" aria-label="解压主操作">
+              <div class="primary-action-buttons task-actions">
+                <button id="start-button" class="button button-primary" type="button">开始解压</button>
+                <button id="cancel-button" class="button button-danger" type="button" disabled>停止任务</button>
+              </div>
+              <p class="primary-action-hint">仅扫描已启用的目录，处理进度在右侧实时显示。</p>
+            </div>
+
+            <div id="target-path-editor" class="field field-wide folder-list-editor extension-editor task-target-field">
+              <div class="extension-heading"><label for="target-path-add-input">待扫描文件夹</label><span id="target-path-hint" class="extension-count">0 个路径 · 最多 50 个</span></div>
+              <ul id="target-path" class="extension-list folder-path-list" aria-label="待扫描文件夹列表"></ul>
+              <div class="folder-path-add-action">
+                <textarea id="target-path-add-input" class="extension-add-input" rows="2" spellcheck="false" maxlength="65536" placeholder="输入或粘贴文件夹路径，回车添加" aria-describedby="target-path-state"></textarea>
+                <button class="button button-secondary extension-add-button" type="button">添加路径</button>
+                <button class="button button-secondary picker-button" data-kind="target" data-target="target-path" data-append-lines="true" type="button">浏览添加</button>
+              </div>
+              <p id="target-path-state" class="extension-state" role="status">添加或移除后自动记住；仅从列表移除，不删除文件夹。</p>
+            </div>
+          </section>
+
+          <section class="panel task-panel" aria-labelledby="task-title">
+            <div class="section-heading task-heading">
+              <div class="heading-copy">
+                <span class="step-number">02</span>
+                <span class="heading-text">
+                  <h2 id="task-title">执行进度</h2>
+                  <small>进度、成功失败与实时记录集中查看</small>
+                </span>
+              </div>
+              <span id="task-state" class="state-pill" data-state="idle">等待开始</span>
+            </div>
+
+            <div class="task-status-strip">
+              <div class="progress-card">
+                <div class="progress-copy">
+                  <span id="progress-label">尚未扫描</span>
+                  <strong id="progress-value">0 / 0</strong>
+                </div>
+                <div class="progress-track" aria-hidden="true">
+                  <div id="progress-bar" class="progress-bar"></div>
+                </div>
+              </div>
+
+              <div class="summary-grid" aria-label="任务统计">
+                <div><span>发现</span><strong id="summary-total">0</strong></div>
+                <div><span>成功</span><strong id="summary-success">0</strong></div>
+                <div><span>失败</span><strong id="summary-failed">0</strong></div>
+              </div>
+            </div>
+
+            <details class="workbench-details task-queue-section">
+              <summary>任务队列 <span id="queue-count">运行中也可以追加目录</span></summary>
+              <div class="workbench-content">
+                <div id="queue-targets-editor" class="folder-list-editor extension-editor">
+                  <div class="extension-heading"><label for="queue-targets-add-input">追加待处理文件夹</label><span class="extension-count">0 个路径 · 最多 50 个</span></div>
+                  <ul id="queue-targets" class="extension-list folder-path-list" aria-label="队列待处理文件夹列表"></ul>
+                  <div class="folder-path-add-action"><textarea id="queue-targets-add-input" class="extension-add-input" rows="2" spellcheck="false" maxlength="65536" placeholder="输入路径，加入列表后再提交队列" aria-describedby="queue-targets-state"></textarea><button class="button button-secondary extension-add-button" type="button">添加路径</button><button class="button button-secondary picker-button" data-kind="target" data-target="queue-targets" data-append-lines="true" type="button">浏览添加</button></div>
+                  <p id="queue-targets-state" class="extension-state" role="status">草稿自动记住；加入队列后清空，不修改主目录列表。</p>
+                </div>
+                <div class="workbench-actions"><button id="queue-add" class="button button-primary" type="button">加入队列</button><button id="queue-pause" class="button button-secondary" type="button" disabled>当前文件完成后暂停</button><button id="queue-resume" class="button button-secondary" type="button">继续未完成队列</button><button id="queue-refresh" class="button button-quiet" type="button">刷新</button></div>
+                <p class="safety-note">暂停不会中断正在解压的文件。停止或退出后保留文件级进度；下次点击继续，跳过内容未变化的成功源包。中断发生在删除源包和记录之间时不会推测成功，请核对输出。</p>
+                <div id="queue-list" class="workbench-list" aria-live="polite"></div>
+              </div>
+            </details>
+            <section class="live-log-section" aria-labelledby="live-log-title">
+              <div class="log-header">
+                <span class="log-heading-copy">
+                  <h3 id="live-log-title">实时运行记录</h3>
+                  <small>按状态区分每个压缩包，完整显示源文件、输出位置与失败原因</small>
+                </span>
+                <span class="log-header-actions">
+                  <label class="log-follow-option" for="log-auto-follow">
+                    <input id="log-auto-follow" type="checkbox" checked>
+                    <span>自动跟随</span>
+                  </label>
+                  <button id="clear-log-button" class="text-button" type="button">清空显示</button>
+                </span>
+              </div>
+
+              <div class="log-toolbar">
+                <div class="log-filter-group" role="group" aria-label="运行记录筛选">
+                  <button class="log-filter is-active" data-log-filter="all" type="button" aria-pressed="true">
+                    全部 <span id="log-count-all">0</span>
+                  </button>
+                  <button class="log-filter" data-log-filter="success" type="button" aria-pressed="false">
+                    成功 <span id="log-count-success">0</span>
+                  </button>
+                  <button class="log-filter" data-log-filter="failed" type="button" aria-pressed="false">
+                    失败 <span id="log-count-failed">0</span>
+                  </button>
+                  <button class="log-filter" data-log-filter="process" type="button" aria-pressed="false">
+                    过程 <span id="log-count-process">0</span>
+                  </button>
+                </div>
+                <span id="live-log-activity" class="log-activity" data-state="idle">
+                  <i aria-hidden="true"></i>
+                  <span>等待任务</span>
+                </span>
+              </div>
+
+              <div
+                id="event-log" class="event-log" role="log" aria-live="polite"
+                aria-relevant="additions text"
+              >
+                <div class="empty-log">
+                  <span class="empty-log-icon" aria-hidden="true">↗</span>
+                  <strong>等待任务开始</strong>
+                  <span>扫描进度、成功文件、失败原因和输出路径都会实时显示在这里。</span>
+                </div>
+              </div>
+            </section>
+
+            <section class="extraction-history" aria-labelledby="history-title">
+              <div class="history-heading">
+                <span class="log-heading-copy">
+                  <h3 id="history-title">持久化历史</h3>
+                  <small>成功与失败记录保存在本机 SQLite 数据库</small>
+                </span>
+                <span class="history-actions">
+                  <span id="history-count" class="history-count">0 次任务</span>
+                  <button
+                    id="refresh-history-button" class="refresh-log-button"
+                    type="button"
+                  >刷新</button>
+                </span>
+              </div>
+              <div class="history-filter-toolbar">
+                <label>
+                  <span>搜索路径或错误</span>
+                  <input id="history-search" type="search" autocomplete="off" placeholder="输入文件名、目录或失败原因">
+                </label>
+                <label>
+                  <span>任务状态</span>
+                  <select id="history-status-filter">
+                    <option value="all">全部状态</option>
+                    <option value="success">全部成功</option>
+                    <option value="failed">包含失败</option>
+                    <option value="cancelled">取消或中断</option>
+                    <option value="running">正在运行</option>
+                  </select>
+                </label>
+                <label>
+                  <span>开始日期</span>
+                  <input id="history-date-filter" type="date">
+                </label>
+                <span id="history-filter-state" class="history-filter-state">显示最近记录</span>
+              </div>
+              <div id="extraction-history-list" class="extraction-history-list">
+                <div class="history-empty">
+                  <strong>暂无解压历史</strong>
+                  <span>开始任务后，每个压缩包的最终状态都会保存在这里。</span>
+                </div>
+              </div>
+              <p class="history-retention-note">清空上方显示不会删除数据库记录。</p>
+            </section>
+          </section>
+
+          <section class="panel monitor-panel" aria-labelledby="monitor-title">
+            <div class="section-heading monitor-heading">
+              <div class="heading-copy">
+                <span class="step-number">04</span>
+                <span class="heading-text">
+                  <h2 id="monitor-title">文件夹监控</h2>
+                  <small>发现新压缩包，稳定后提醒或自动解压</small>
+                </span>
+              </div>
+              <span id="monitor-state" class="state-pill" data-state="idle">监控未开启</span>
+            </div>
+
+            <div class="monitor-layout">
+              <div class="monitor-control-column">
+                <div class="monitor-option-grid">
+                  <label class="check-option monitor-option">
+                    <input id="monitor-enabled" type="checkbox">
+                    <span><strong>启用文件夹监控</strong><small>使用上方待扫描文件夹列表</small></span>
+                  </label>
+                  <label class="check-option monitor-option warning-option">
+                    <input id="monitor-auto-extract" type="checkbox">
+                    <span><strong>稳定后自动解压</strong><small>使用当前密码本和删除源包设置</small></span>
+                  </label>
+                </div>
+                <div class="monitor-interval-field">
+                  <label for="monitor-interval">检查间隔 <span>5–3600 秒</span></label>
+                  <div class="monitor-interval-input">
+                    <input id="monitor-interval" type="number" min="5" max="3600" step="1" value="30">
+                    <span>秒</span>
+                  </div>
+                </div>
+                <div class="monitor-actions">
+                  <button id="save-monitor-button" class="button button-primary" type="button">保存监控设置</button>
+                  <button id="scan-monitor-button" class="button button-secondary" type="button">立即检查</button>
+                </div>
+                <p class="monitor-safety-note">首次启用只记录已有文件；新文件连续稳定至少 10 秒后才会进入队列。监控仅在本机服务运行期间生效。</p>
+                <dl class="monitor-facts">
+                  <div><dt>监控目录</dt><dd id="monitor-target-count">0</dd></div>
+                  <div><dt>等待稳定</dt><dd id="monitor-observing-count">0</dd></div>
+                  <div><dt>待处理</dt><dd id="monitor-pending-count">0</dd></div>
+                  <div><dt>已提交</dt><dd id="monitor-queued-count">0</dd></div>
+                </dl>
+                <div class="monitor-meta">
+                  <span>最近检查</span>
+                  <strong id="monitor-last-scan">尚未检查</strong>
+                  <small id="monitor-database">folder_monitor.sqlite3</small>
+                </div>
+              </div>
+
+              <div class="monitor-candidate-column">
+                <div class="monitor-list-heading">
+                  <span><strong>发现记录</strong><small>手动模式下可选择稳定文件进行处理或忽略</small></span>
+                  <label class="select-all-option" for="monitor-select-all">
+                    <input id="monitor-select-all" type="checkbox" disabled>
+                    <span>全选当前可处理项</span>
+                  </label>
+                </div>
+                <div class="list-filter-toolbar" aria-label="监控记录筛选">
+                  <label class="list-search-field" for="monitor-search">
+                    <span class="sr-only">搜索监控文件名或路径</span>
+                    <input id="monitor-search" type="search" autocomplete="off" placeholder="搜索文件名或路径">
+                  </label>
+                  <select id="monitor-status-filter" aria-label="按监控状态筛选">
+                    <option value="all">全部状态</option>
+                    <option value="actionable">可处理</option>
+                    <option value="observing">等待稳定</option>
+                    <option value="pending">待处理</option>
+                    <option value="queued">已提交</option>
+                    <option value="inactive">已忽略或失效</option>
+                  </select>
+                  <span id="monitor-filter-state" class="list-filter-state">显示 0 / 0</span>
+                </div>
+                <div id="monitor-candidate-list" class="monitor-candidate-list" aria-live="polite">
+                  <div class="monitor-empty">
+                    <strong>暂无新压缩包</strong>
+                    <span>启用监控后，新发现和发生变化的压缩包会显示在这里。</span>
+                  </div>
+                </div>
+                <div class="monitor-candidate-actions">
+                  <button id="process-monitor-button" class="button button-primary" type="button" disabled>解压选中项</button>
+                  <button id="ignore-monitor-button" class="button button-quiet" type="button" disabled>忽略当前版本</button>
+                </div>
+                <details class="monitor-events">
+                  <summary>最近监控事件 <span id="monitor-event-count">0</span></summary>
+                  <div id="monitor-event-list" class="monitor-event-list">
+                    <div class="monitor-event-empty">暂无监控事件</div>
+                  </div>
+                </details>
+              </div>
+            </div>
+          </section>
+        </main>
+      </section>
+
+      <section id="cleanup-view" class="feature-view" role="tabpanel" hidden>
+        <main class="workspace cleanup-workspace">
+          <section class="panel configuration-panel" aria-labelledby="cleanup-rules-title">
+            <div class="section-heading">
+              <div class="heading-copy">
+                <span class="step-number">01</span>
+                <span class="heading-text">
+                  <h2 id="cleanup-rules-title">垃圾清理</h2>
+                  <small>添加目录，扫描预览后选择需要清理的文件</small>
+                </span>
+              </div>
+              <div class="heading-actions">
+                <span id="cleanup-save-state" class="save-state" data-state="saved">自动保存</span>
+                <button id="save-cleanup-rules-button" class="button button-quiet" type="button">立即保存</button>
+              </div>
+            </div>
+
+            <div class="panel-primary-toolbar" role="group" aria-label="垃圾扫描主操作">
+              <div class="primary-action-buttons">
+                <button id="scan-cleanup-button" class="button button-primary" type="button">扫描垃圾文件</button>
+                <button id="preview-download-junk" class="button button-secondary" type="button" title="默认启用全部下载附带识别方式；只预览，不移动文件">仅预览下载附带垃圾</button>
+              </div>
+              <p class="primary-action-hint">扫描只生成预览，不修改文件；需要调整规则时展开“识别设置”。</p>
+            </div>
+
+            <form id="cleanup-form" novalidate>
+              <div id="cleanup-target-paths-editor" class="field field-wide folder-list-editor extension-editor">
+                <div class="extension-heading"><label for="cleanup-target-paths-add-input">待清理文件夹列表</label><span id="cleanup-target-paths-hint" class="extension-count">0 个路径 · 最多 50 个</span></div>
+                <ul id="cleanup-target-paths" class="extension-list folder-path-list" aria-label="待清理文件夹列表"></ul>
+                <div class="folder-path-add-action"><textarea id="cleanup-target-paths-add-input" class="extension-add-input" rows="2" spellcheck="false" maxlength="65536" placeholder="输入或粘贴文件夹路径，回车添加" aria-describedby="cleanup-target-paths-state"></textarea><button class="button button-secondary extension-add-button" type="button">添加路径</button><button class="button button-secondary picker-button" data-kind="target" data-target="cleanup-target-paths" data-append-lines="true" type="button">浏览添加</button></div>
+                <p id="cleanup-target-paths-state" class="extension-state" role="status">添加或移除后自动保存，不会立即扫描或清理。</p>
+                <button id="use-extract-target-button" class="inline-action" type="button">添加批量解压中的路径</button>
+              </div>
+
+              <div class="local-sample-picker-card">
+                <span class="local-sample-picker-icon" aria-hidden="true">◆</span>
+                <span class="local-sample-picker-copy">
+                  <strong>从当前文件夹学习垃圾文件</strong>
+                  <small>从待清理列表第一项开始选择，可按 Ctrl 或 Shift 多选；只保存特征，不移动原文件。</small>
+                </span>
+                <button id="pick-local-junk-samples-button" class="button button-secondary" type="button">多选垃圾文件</button>
+              </div>
+              <p id="local-junk-learn-state" class="local-sample-state" data-state="idle">选中后写入本机 SQLite，重新扫描即可自动识别相同内容。</p>
+
+              <section class="download-junk-card" aria-labelledby="download-junk-title">
+                <label class="check-option download-junk-heading">
+                  <input id="download-junk-enabled" data-download-option="enabled" type="checkbox" checked>
+                  <span><strong id="download-junk-title">下载附带垃圾识别</strong><small>全部识别方式默认开启；只提供疑似结果，默认不选择清理</small></span>
+                </label>
+                <div class="download-rule-grid">
+                  <label class="check-option"><input data-download-option="repeated_files" type="checkbox" checked><span><strong>跨文件夹重复文件</strong><small>分段排除后完整校验，不再读满 2 GB 就停止</small></span></label>
+                  <label class="check-option"><input data-download-option="small_videos" type="checkbox" checked><span><strong>主视频旁的小视频</strong><small>按大小和比例识别样片、预告等</small></span></label>
+                  <label class="check-option"><input data-download-option="website_shortcuts" type="checkbox" checked><span><strong>网站快捷方式</strong><small>检查 URL、webloc 等链接内容</small></span></label>
+                  <label class="check-option"><input data-download-option="promotional_links" type="checkbox" checked><span><strong>推广说明与网址文件</strong><small>结合正文、目录及繁简体宣传词</small></span></label>
+                  <label class="check-option"><input data-download-option="bundled_programs" type="checkbox" checked><span><strong>附带安装包与网址发布器</strong><small>含 APK、播放器、下载器等；不执行文件</small></span></label>
+                  <label class="check-option"><input data-download-option="promotional_images" type="checkbox" checked><span><strong>宣传图片名称与目录</strong><small>含多目录说明图，名称线索仅供核对</small></span></label>
+                  <label class="check-option"><input data-download-option="qr_images" type="checkbox" checked><span><strong>图片中的二维码</strong><small>本地识别小图与可疑图，显示解码状态及内容</small></span></label>
+                  <label class="check-option"><input data-download-option="image_outliers" type="checkbox" checked><span><strong>图集中的异常图片</strong><small>比较同目录尺寸、体积、格式和比例，不自动选择</small></span></label>
+                  <label class="check-option"><input data-download-option="download_entries" type="checkbox" checked><span><strong>种子与磁力入口文件</strong><small>默认参与预览；可能是下载凭据，清理前核对</small></span></label>
+                </div>
+                <label class="check-option download-collection-protection"><input data-download-option="protect_collections" type="checkbox" checked><span><strong>正常合集防误判 · 默认开启</strong><small>至少 5 个相机时间或同组编号文件、占目录视频 60% 才保护；明确广告仍可识别。打包标记不参与推测。</small></span></label>
+                <details class="download-thresholds">
+                  <summary>调整识别阈值 <span>按需修改，自动记住</span></summary>
+                  <div class="download-threshold-grid">
+                    <div class="field"><label for="download-repeat-folders">至少出现的目录数</label><input id="download-repeat-folders" data-download-option="repeat_min_folders" type="number" min="2" max="50" step="1" value="3"></div>
+                    <div class="field"><label for="download-repeat-size">重复文件上限（MB）</label><input id="download-repeat-size" data-download-option="repeat_max_mb" type="number" min="1" max="1024" step="1" value="128"></div>
+                    <div class="field"><label for="download-large-video">主视频至少（MB）</label><input id="download-large-video" data-download-option="large_video_mb" type="number" min="100" max="102400" step="1" value="500"></div>
+                    <div class="field"><label for="download-small-video">小视频不超过（MB）</label><input id="download-small-video" data-download-option="small_video_mb" type="number" min="1" max="1024" step="1" value="50"></div>
+                    <div class="field"><label for="download-video-percent">占主视频最多（%）</label><input id="download-video-percent" data-download-option="small_video_percent" type="number" min="1" max="25" step="1" value="5"></div>
+                  </div>
+                  <p class="download-junk-note">图片差异比较需同目录至少 8 张主流图片，尺寸和体积须同时明显不同；不判断照片题材，常见封面名称不按差异提示。二维码仅检查 2 MB 内小图、长边不超过 1800 像素的小尺寸图、宣传图及离群图，单图最多 8 MB／2400 万像素，缩略至 1200 像素，仅读首帧。每轮最多比较 20000 张图片头，二维码最多 300 张／64 MB；无法读取或达到预算会提示，不能保证检出全部二维码。</p>
+                </details>
+                <p class="download-junk-note">全部识别与防护默认开启，疑似项默认不选中；预览不移动文件、不访问链接、不自动学习样本。图片二维码在本地分析，小图与可疑图优先，大照片通常仅读图片头；识别范围与限制见“调整识别阈值”。种子与磁力入口仅列入预览，未完成下载不参与附带垃圾推测。</p>
+              </section>
+
+              <details class="settings-section cleanup-settings-section">
+                <summary>
+                  <span class="settings-section-icon" aria-hidden="true">⚙</span>
+                  <span><strong>识别规则设置</strong><small>可增删的规则列表、通配匹配与递归范围</small></span>
+                  <span class="settings-section-action">展开设置</span>
+                </summary>
+                <div class="settings-section-body">
+              <div class="rule-grid">
+                <div id="cleanup-file-rules-editor" class="field extension-editor pattern-editor">
+                  <div class="extension-heading">
+                    <label for="cleanup-file-rule-input">文件名或后缀特征 <span>添加后自动保存</span></label>
+                    <span class="extension-count">0 项</span>
+                  </div>
+                  <ul id="cleanup-file-patterns" class="extension-list" aria-label="文件名或后缀规则列表"></ul>
+                  <div class="input-action extension-add-action">
+                    <input id="cleanup-file-rule-input" class="extension-add-input" type="text" maxlength="42000" autocomplete="off" spellcheck="false"
+                      placeholder="例如 Thumbs.db 或 *.tmp；多项用分号分隔" aria-describedby="cleanup-file-rule-state" disabled>
+                    <button id="cleanup-file-rule-add" class="button button-secondary extension-add-button" type="button" disabled>添加规则</button>
+                  </div>
+                  <p id="cleanup-file-rule-state" class="extension-state" role="status">正在加载已保存的规则…</p>
+                </div>
+                <div id="cleanup-directory-rules-editor" class="field extension-editor pattern-editor">
+                  <div class="extension-heading">
+                    <label for="cleanup-directory-rule-input">文件夹名称特征 <span>添加后自动保存</span></label>
+                    <span class="extension-count">0 项</span>
+                  </div>
+                  <ul id="cleanup-directory-patterns" class="extension-list" aria-label="文件夹名称规则列表"></ul>
+                  <div class="input-action extension-add-action">
+                    <input id="cleanup-directory-rule-input" class="extension-add-input" type="text" maxlength="42000" autocomplete="off" spellcheck="false"
+                      placeholder="例如 __MACOSX；名称中的空格会保留" aria-describedby="cleanup-directory-rule-state" disabled>
+                    <button id="cleanup-directory-rule-add" class="button button-secondary extension-add-button" type="button" disabled>添加规则</button>
+                  </div>
+                  <p id="cleanup-directory-rule-state" class="extension-state" role="status">正在加载已保存的规则…</p>
+                </div>
+              </div>
+
+              <div class="rule-help">
+                <strong>匹配说明</strong>
+                <span><code>*.tmp</code> 匹配 tmp 后缀，<code>Thumbs.db</code> 匹配完整名称；<code>*</code> 代表任意字符，<code>?</code> 代表单个字符。忽略大小写，保留名称中的空格；文件夹规则匹配整个文件夹。添加或删除规则不会自动清理文件。</span>
+              </div>
+
+              <label class="check-option cleanup-recursive-option">
+                <input id="cleanup-recursive" type="checkbox">
+                <span><strong>递归扫描</strong><small>检查目标路径中的所有子文件夹</small></span>
+              </label>
+                </div>
+              </details>
+            </form>
+          </section>
+
+          <section class="panel task-panel cleanup-results-panel" aria-labelledby="cleanup-results-title">
+            <div class="section-heading task-heading">
+              <div class="heading-copy">
+                <span class="step-number">02</span>
+                <span class="heading-text">
+                  <h2 id="cleanup-results-title">扫描结果</h2>
+                  <small>先预览，再决定清理哪些项目</small>
+                </span>
+              </div>
+              <div class="summary-grid cleanup-summary" aria-label="垃圾扫描统计">
+                <div><span>候选项</span><strong id="cleanup-total-count">0</strong></div>
+                <div><span>已选择</span><strong id="cleanup-selected-count">0</strong></div>
+                <div><span>预计空间</span><strong id="cleanup-total-size">0 B</strong></div>
+              </div>
+              <span id="cleanup-state" class="state-pill" data-state="idle">尚未扫描</span>
+            </div>
+
+            <div class="panel-primary-toolbar" role="group" aria-label="垃圾清理主操作">
+              <div class="primary-action-buttons">
+                <button id="clean-selected-button" class="button button-danger" type="button" disabled>将选中项移入垃圾文件夹</button>
+              </div>
+              <p class="primary-action-hint">只处理下方已勾选的项目，未选中的文件保持不变。</p>
+            </div>
+
+            <section id="cleanup-progress" class="operation-progress" aria-label="垃圾扫描与清理进度" hidden></section>
+            <details id="cleanup-scan-notice-panel" class="cleanup-notice-panel" hidden>
+              <summary><span id="cleanup-notice-summary" role="status">扫描说明</span><span class="cleanup-notice-toggle">查看详情</span></summary>
+              <p id="cleanup-scan-notices" class="cleanup-scan-notices"></p>
+            </details>
+
+            <div class="result-explorer" aria-label="扫描结果筛选">
+              <div class="result-search-row">
+                <input id="cleanup-result-search" type="search" aria-label="搜索扫描结果" placeholder="搜索文件名、路径或识别依据" autocomplete="off">
+                <button id="cleanup-selected-only" class="button button-quiet" type="button" aria-pressed="false">仅看已选</button>
+              </div>
+              <details class="result-filter-options">
+                <summary>筛选与排序</summary>
+                <div class="result-filter-fields">
+                  <label>识别类型<select id="cleanup-result-source"><option value="all">全部结果</option><option value="image">图片候选</option><option value="sample">精确样本命中</option><option value="download">含下载附带识别</option><option value="rule">名称规则命中</option></select></label>
+                  <label>排列方式<select id="cleanup-result-order"><option value="default">默认顺序</option><option value="size">体积从大到小</option><option value="name">按文件名排列</option></select></label>
+                </div>
+                <div class="result-export-actions"><span>导出当前显示结果</span><button id="cleanup-export-csv" class="text-button" type="button" disabled>导出 CSV</button><button id="cleanup-export-json" class="text-button" type="button" disabled>导出 JSON</button></div>
+              </details>
+              <div class="result-filter-footer"><span id="cleanup-filter-state" role="status">扫描后可搜索和筛选结果</span><button id="cleanup-reset-filters" class="text-button" type="button" disabled>清除筛选</button></div>
+            </div>
+
+            <div class="selection-toolbar">
+              <label class="select-all-option" for="cleanup-select-all">
+                <input id="cleanup-select-all" type="checkbox" disabled>
+                <span>全选当前显示</span>
+              </label>
+              <span id="cleanup-selection-detail" class="selection-detail">未选择项目；支持 Shift 连选</span>
+              <button id="cleanup-copy-paths" class="text-button" type="button" disabled>复制已选路径</button>
+              <button id="clear-cleanup-selection-button" class="text-button" type="button" disabled>取消全部选择</button>
+            </div>
+
+            <div id="cleanup-candidate-list" class="candidate-list" aria-live="polite" tabindex="0" aria-label="垃圾扫描结果，可在列表内滚动">
+              <div class="candidate-empty">
+                <strong>先扫描，再决定清理什么</strong>
+                <span>扫描只生成预览，不会修改任何文件。</span>
+              </div>
+            </div>
+
+            <p class="safety-note">勾选扫描结果后可直接清理。内容相同的重复来源会直接删除；同名但内容不同的项目会自动改名，不会覆盖。</p>
+          </section>
+
+          <section class="panel cleanup-library-panel" aria-labelledby="cleanup-library-title">
+            <div class="section-heading library-heading">
+              <div class="heading-copy">
+                <span class="step-number">03</span>
+                <span class="heading-text">
+                  <h2 id="cleanup-library-title">本地垃圾样本库</h2>
+                  <small>选择样本学习精确特征，并查看持久化清理日志</small>
+                </span>
+              </div>
+              <span id="cleanup-library-count" class="library-count">0 条特征</span>
+            </div>
+
+            <div class="library-overview" aria-label="垃圾样本库概览">
+              <div class="library-stat">
+                <span class="library-stat-icon" data-kind="samples" aria-hidden="true">◆</span>
+                <span><small>已学习样本</small><strong id="junk-overview-signatures">0</strong></span>
+              </div>
+              <div class="library-stat">
+                <span class="library-stat-icon" data-kind="matches" aria-hidden="true">✓</span>
+                <span><small>累计命中</small><strong id="junk-overview-matches">0</strong></span>
+              </div>
+              <div class="library-stat">
+                <span class="library-stat-icon" data-kind="logs" aria-hidden="true">↗</span>
+                <span><small>最近日志</small><strong id="junk-overview-logs">0</strong></span>
+              </div>
+              <div class="library-stat">
+                <span class="library-stat-icon" data-kind="directory" aria-hidden="true">▰</span>
+                <span><small>隔离目录</small><strong id="junk-overview-quarantine">待设置</strong></span>
+              </div>
+            </div>
+
+            <nav class="library-view-tabs" role="tablist" aria-label="样本库内容切换">
+              <button
+                id="library-samples-tab" class="library-view-tab is-active"
+                data-library-view="samples" type="button" role="tab"
+                aria-selected="true" aria-controls="library-samples-panel"
+              >样本与设置 <span id="library-sample-tab-count">0</span></button>
+              <button
+                id="library-logs-tab" class="library-view-tab"
+                data-library-view="logs" type="button" role="tab"
+                aria-selected="false" aria-controls="library-logs-panel"
+              >清理记录 <span id="library-log-tab-count">0</span></button>
+              <button
+                id="library-quarantine-tab" class="library-view-tab"
+                data-library-view="quarantine" type="button" role="tab"
+                aria-selected="false" aria-controls="library-quarantine-panel"
+              >垃圾文件夹 <span id="library-quarantine-tab-count">0</span></button>
+            </nav>
+
+            <div class="junk-library-layout">
+              <section
+                id="library-samples-panel"
+                class="junk-library-column library-view-panel is-active"
+                data-library-panel="samples" aria-labelledby="junk-samples-title"
+              >
+                <div class="library-subheading">
+                  <div>
+                    <span class="library-kicker">精确内容识别</span>
+                    <h3 id="junk-samples-title">样本特征与隔离设置</h3>
+                    <p>只保存 SHA-256 等特征，样本内容和原文件都不会写入数据库。</p>
+                  </div>
+                </div>
+
+                <div class="quarantine-card">
+                  <div class="quarantine-card-heading">
+                    <span class="quarantine-card-icon" aria-hidden="true">▰</span>
+                    <span>
+                      <strong>统一垃圾文件夹</strong>
+                      <small>普通项目移动到这里；重复来源删除，同名不同内容自动改名。</small>
+                    </span>
+                    <span id="junk-quarantine-state" class="directory-state" data-state="empty">未设置</span>
+                  </div>
+                  <label class="sr-only" for="cleanup-quarantine-path">统一垃圾文件夹路径</label>
+                  <div class="quarantine-controls">
+                    <input
+                      id="cleanup-quarantine-path" type="text" autocomplete="off"
+                      placeholder="例如 D:\JunkFiles"
+                    >
+                    <button
+                      class="button button-secondary picker-button" data-kind="quarantine"
+                      data-target="cleanup-quarantine-path" type="button"
+                    >浏览</button>
+                    <button id="save-quarantine-button" class="button button-primary" type="button">保存位置</button>
+                  </div>
+                </div>
+
+                <div id="junk-sample-dropzone" class="sample-dropzone">
+                  <input id="junk-sample-input" type="file" multiple hidden>
+                  <span class="sample-upload-icon" aria-hidden="true">＋</span>
+                  <span class="sample-upload-copy">
+                    <strong>拖入或通过浏览器选择垃圾文件样本</strong>
+                    <small>自动复制到 junk_files 并学习特征 · 支持多选 · 原文件保持不变</small>
+                  </span>
+                  <button id="upload-junk-sample-button" class="button button-secondary" type="button">浏览器多选</button>
+                </div>
+                <div class="upload-feedback">
+                  <span class="upload-feedback-dot" aria-hidden="true"></span>
+                  <p id="junk-upload-state" class="upload-state">等待选择样本文件</p>
+                </div>
+
+                <div class="library-list-heading signature-list-heading">
+                  <span class="signature-list-title"><strong>已学习特征</strong><span id="junk-signature-list-count">0 条</span></span>
+                  <label class="signature-search" for="junk-signature-search">
+                    <span class="sr-only">搜索垃圾样本</span>
+                    <input id="junk-signature-search" type="search" autocomplete="off" placeholder="搜索名称、后缀或特征">
+                  </label>
+                </div>
+                <div id="junk-signature-list" class="signature-list" aria-live="polite">
+                  <div class="library-empty" data-kind="samples">
+                    <strong>样本库还是空的</strong>
+                    <span>上传一个确认无用的文件后，相同内容即使改名也能被识别。</span>
+                  </div>
+                </div>
+              </section>
+
+              <section
+                id="library-logs-panel"
+                class="junk-log-column library-view-panel"
+                data-library-panel="logs" aria-labelledby="junk-log-title"
+              >
+                <div class="library-subheading log-subheading">
+                  <div>
+                    <span class="library-kicker">可追溯操作记录</span>
+                    <h3 id="junk-log-title">最近清理日志</h3>
+                    <p>移动、重复删除、同名改名和失败都会持久化记录。</p>
+                  </div>
+                  <button id="refresh-junk-log-button" class="refresh-log-button" type="button">
+                    <span aria-hidden="true">↻</span> 刷新
+                  </button>
+                </div>
+                <div id="junk-log-list" class="junk-log-list" aria-live="polite">
+                  <div class="library-empty" data-kind="logs">
+                    <strong>暂无清理记录</strong>
+                    <span>从扫描结果执行清理后，日志会显示在这里。</span>
+                  </div>
+                </div>
+              </section>
+
+              <section
+                id="library-quarantine-panel"
+                class="quarantine-management-column library-view-panel"
+                data-library-panel="quarantine" aria-labelledby="quarantine-management-title"
+              >
+                <div class="library-subheading quarantine-management-heading">
+                  <div>
+                    <span class="library-kicker">可恢复的隔离区</span>
+                    <h3 id="quarantine-management-title">垃圾文件夹管理</h3>
+                    <p id="quarantine-directory-display">统计顶层项目，可恢复有来源记录的项目，并安全清理过期内容。</p>
+                  </div>
+                  <div class="library-heading-actions">
+                    <button id="open-quarantine-button" class="refresh-log-button" type="button">
+                      <span aria-hidden="true">▰</span> 打开文件夹
+                    </button>
+                    <button id="refresh-quarantine-button" class="refresh-log-button" type="button">
+                      <span aria-hidden="true">↻</span> 刷新
+                    </button>
+                  </div>
+                </div>
+
+                <div class="quarantine-summary-grid">
+                  <div><small>顶层项目</small><strong id="quarantine-total-count">0</strong></div>
+                  <div><small>占用空间</small><strong id="quarantine-total-size">0 B</strong></div>
+                  <div><small>可以恢复</small><strong id="quarantine-restorable-count">0</strong></div>
+                  <div><small>最早项目</small><strong id="quarantine-oldest-at">—</strong></div>
+                </div>
+
+                <div class="retention-card">
+                  <span>
+                    <strong>过期清理规则</strong>
+                    <small>只在手动点击“清理过期项目”时执行，不会后台自动删除。</small>
+                  </span>
+                  <label for="quarantine-retention-days">
+                    <input id="quarantine-retention-days" type="number" min="1" max="3650" step="1" value="30">
+                    <span>天</span>
+                  </label>
+                  <button id="save-retention-button" class="button button-quiet" type="button">保存</button>
+                  <button id="purge-quarantine-button" class="button button-danger" type="button" disabled>清理过期项目</button>
+                </div>
+
+                <div class="list-filter-toolbar quarantine-filter-toolbar" aria-label="垃圾文件夹项目筛选">
+                  <label class="list-search-field" for="quarantine-search">
+                    <span class="sr-only">搜索垃圾文件名或路径</span>
+                    <input id="quarantine-search" type="search" autocomplete="off" placeholder="搜索文件名或原路径">
+                  </label>
+                  <select id="quarantine-status-filter" aria-label="按恢复状态筛选">
+                    <option value="all">全部项目</option>
+                    <option value="restorable">可以恢复</option>
+                    <option value="untracked">无来源记录</option>
+                  </select>
+                  <span id="quarantine-filter-state" class="list-filter-state">显示 0 / 0</span>
+                </div>
+
+                <div class="quarantine-selection-toolbar">
+                  <label class="select-all-option" for="quarantine-select-all">
+                    <input id="quarantine-select-all" type="checkbox" disabled>
+                    <span>全选当前显示项目</span>
+                  </label>
+                  <span id="quarantine-selection-state">已选择 0 项</span>
+                </div>
+                <div id="quarantine-item-list" class="quarantine-item-list" aria-live="polite">
+                  <div class="library-empty" data-kind="quarantine">
+                    <strong>垃圾文件夹为空</strong>
+                    <span>垃圾清理移动的项目会出现在这里。</span>
+                  </div>
+                </div>
+                <div class="quarantine-actions">
+                  <button id="restore-quarantine-button" class="button button-primary" type="button" disabled>恢复选中项</button>
+                  <button id="delete-quarantine-button" class="button button-danger" type="button" disabled>永久删除选中项</button>
+                </div>
+                <p class="safety-note">恢复不会覆盖原位置的同名项目；永久删除和过期清理会直接执行，并写入 SQLite 管理日志。</p>
+
+                <details class="quarantine-management-logs">
+                  <summary>最近管理日志 <span id="quarantine-management-log-count">0</span></summary>
+                  <div id="quarantine-management-log-list" class="quarantine-management-log-list">
+                    <div class="monitor-event-empty">暂无恢复或删除记录</div>
+                  </div>
+                </details>
+              </section>
+            </div>
+          </section>
+        </main>
+      </section>
+
+      <section id="netdisk-view" class="feature-view" role="tabpanel" hidden>
+        <main class="netdisk-workspace">
+          <section class="panel netdisk-scan-panel" aria-labelledby="netdisk-scan-title">
+            <div class="section-heading">
+              <div class="heading-copy">
+                <span class="step-number">01</span>
+                <span class="heading-text">
+                  <h2 id="netdisk-scan-title">提取网页分享链接</h2>
+                  <small>读取公开网页，成功提取的结果永久缓存在本机</small>
+                </span>
+              </div>
+              <span id="netdisk-scan-state" class="status-badge" data-state="idle">等待输入</span>
+            </div>
+
+            <div class="panel-primary-toolbar" role="group" aria-label="网页提取与转存主操作">
+              <div class="primary-action-buttons">
+                <button id="netdisk-scan-button" class="button button-primary" type="submit" form="netdisk-scan-form">读取并提取</button>
+                <button id="netdisk-transfer-button" class="button button-secondary" type="button" disabled>转存选中链接</button>
+              </div>
+              <p class="primary-action-hint">先填写网址并提取，再勾选需要转存的分享链接。</p>
+            </div>
+
+            <form id="netdisk-scan-form" class="netdisk-url-form" novalidate>
+              <label for="netdisk-source-url">网站地址 <span>仅支持公网 HTTP/HTTPS 网页，最大 2 MB</span></label>
+              <div class="netdisk-url-action">
+                <input
+                  id="netdisk-source-url" type="url" inputmode="url"
+                  autocomplete="url" spellcheck="false"
+                  placeholder="https://example.com/resources"
+                >
+              </div>
+              <label class="netdisk-cache-option" for="netdisk-force-refresh">
+                <input id="netdisk-force-refresh" type="checkbox">
+                <span><strong>强制重新读取</strong><small>忽略本机永久缓存，仅本次生效</small></span>
+              </label>
+            </form>
+
+            <details id="website-account-panel" class="website-account-panel">
+              <summary>
+                <span><strong>登录与读取选项</strong><small>网站账号与强制重新读取，按需展开</small></span>
+                <b id="website-account-state" data-state="idle">未配置</b>
+              </summary>
+              <form id="website-account-form" class="website-account-form" novalidate>
+                <div class="field-grid">
+                  <div class="field">
+                    <label for="website-account-origin">网站来源 <span>自动取自上方地址</span></label>
+                    <input id="website-account-origin" type="url" autocomplete="off" placeholder="https://example.com">
+                  </div>
+                  <div class="field">
+                    <label for="website-account-adapter">登录方式</label>
+                    <select id="website-account-adapter">
+                      <option value="b2_jwt">B2 / WordPress JWT</option>
+                      <option value="http_basic">HTTP Basic</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="field-grid">
+                  <div class="field">
+                    <label for="website-account-username">账号或邮箱</label>
+                    <input id="website-account-username" type="text" autocomplete="username" maxlength="255">
+                  </div>
+                  <div class="field">
+                    <label for="website-account-password">密码 <span>已保存时留空表示不修改</span></label>
+                    <input id="website-account-password" type="password" autocomplete="new-password" maxlength="4096">
+                  </div>
+                </div>
+                <div class="website-account-actions">
+                  <button id="website-account-save-button" class="button button-primary" type="submit">安全保存账号</button>
+                  <button id="website-account-delete-button" class="button button-danger" type="button" disabled>删除当前账号</button>
+                </div>
+                <p id="website-account-vault-state" class="website-account-vault-state">正在检查系统密码保险库。</p>
+                <p class="safety-note">账号只会发送给完全相同的 HTTPS 来源；密码不会进入 SQLite、JSON 明文、浏览器回显或运行日志。B2 仅为有下载权限的项目解析站内跳转，认证信息不会发送给百度；该次站内访问可能被网站计入下载次数。验证码、二次验证和付费权限仍需你本人完成。</p>
+              </form>
+            </details>
+
+            <details class="netdisk-scan-summary netdisk-page-details">
+              <summary>
+                <span class="netdisk-summary-icon" aria-hidden="true">⌁</span>
+                <strong id="netdisk-page-title">尚未读取网页</strong>
+                <b id="netdisk-link-count">0 个链接</b>
+                <span class="operation-progress-toggle">详情</span>
+              </summary>
+              <small id="netdisk-page-meta">未配置账号时按公开网页读取；不会读取浏览器 Cookie。</small>
+            </details>
+
+            <div class="netdisk-selection-toolbar">
+              <label for="netdisk-select-all">
+                <input id="netdisk-select-all" type="checkbox" disabled>
+                <span>全选识别结果</span>
+              </label>
+              <span id="netdisk-selection-state">已选择 0 项</span>
+            </div>
+
+            <div id="netdisk-link-list" class="netdisk-link-list" aria-live="polite">
+              <div class="netdisk-empty">
+                <span aria-hidden="true">⌕</span>
+                <strong>等待扫描网站</strong>
+                <small>输入包含百度网盘分享信息的网页地址，先预览再决定是否转存。</small>
+              </div>
+            </div>
+
+            <p class="safety-note">百度提取码和解压密码会写入本机 SQLite 历史，转存仍只使用当前扫描快照中的链接。</p>
+          </section>
+
+          <div class="netdisk-side-column">
+            <section class="panel netdisk-connector-panel" aria-labelledby="netdisk-connector-title">
+              <div class="section-heading compact-heading">
+                <div class="heading-copy">
+                  <span class="step-number">02</span>
+                  <span class="heading-text">
+                    <h2 id="netdisk-connector-title">百度网盘连接</h2>
+                    <small>bdpan 连接器 · 百度 OAuth 2.0 · 应用授权目录</small>
+                  </span>
+                </div>
+                <span id="netdisk-connector-state" class="status-badge" data-state="checking">检查中</span>
+              </div>
+
+              <div class="netdisk-account-card">
+                <span class="netdisk-account-icon" aria-hidden="true">B</span>
+                <span>
+                  <strong id="netdisk-account-name">正在检查连接器</strong>
+                  <small id="netdisk-account-meta">应用不会读取或保存 OAuth 令牌。</small>
+                </span>
+              </div>
+
+              <form id="netdisk-settings-form" class="netdisk-settings-form" novalidate>
+                <details class="settings-section netdisk-settings-section">
+                  <summary>
+                    <span class="settings-section-icon" aria-hidden="true">⚙</span>
+                    <span><strong>连接参数</strong><small>bdpan、WSL、登录脚本与转存目录</small></span>
+                    <span class="settings-section-action">展开设置</span>
+                  </summary>
+                  <div class="settings-section-body">
+                <div class="field-grid">
+                  <div class="field">
+                    <label for="netdisk-connector-mode">连接方式</label>
+                    <select id="netdisk-connector-mode">
+                      <option value="auto">自动选择（Windows 用 WSL）</option>
+                      <option value="wsl">Windows WSL</option>
+                      <option value="native">Linux / 当前系统</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="netdisk-executable">bdpan 程序 <span>程序名或路径</span></label>
+                    <input id="netdisk-executable" type="text" autocomplete="off" value="bdpan">
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="netdisk-wsl-distribution">WSL 发行版 <span>留空使用默认发行版</span></label>
+                  <input id="netdisk-wsl-distribution" type="text" autocomplete="off" placeholder="例如 Ubuntu">
+                </div>
+                <div class="field">
+                  <label for="netdisk-login-script">终端备用登录脚本 <span>网页 OAuth 不依赖此项</span></label>
+                  <input id="netdisk-login-script" type="text" autocomplete="off" placeholder="/home/user/.../baidu-drive/scripts/login.sh">
+                </div>
+                <div class="field">
+                  <label for="netdisk-destination">转存目录 <span>位于“我的应用数据/bdpan”下</span></label>
+                  <input id="netdisk-destination" type="text" autocomplete="off" value="website-imports" placeholder="website-imports">
+                </div>
+                  </div>
+                </details>
+                <div class="netdisk-connector-actions">
+                  <button id="netdisk-save-settings-button" class="button button-quiet" type="submit">保存设置</button>
+                  <button id="netdisk-check-status-button" class="button button-secondary" type="button">检查连接</button>
+                  <button id="netdisk-login-button" class="button button-primary" type="button">获取 OAuth 授权链接</button>
+                </div>
+              </form>
+
+              <section id="netdisk-oauth-panel" class="netdisk-oauth-panel" hidden aria-labelledby="netdisk-oauth-title">
+                <div class="netdisk-oauth-heading">
+                  <span aria-hidden="true">1</span>
+                  <span>
+                    <strong id="netdisk-oauth-title">先在百度页面完成授权</strong>
+                    <small>授权链接有效期约 10 分钟</small>
+                  </span>
+                </div>
+                <a id="netdisk-oauth-link" class="button button-secondary" href="#" target="_blank" rel="noreferrer noopener">打开百度授权页面 ↗</a>
+                <form id="netdisk-oauth-code-form" class="netdisk-oauth-code-form" novalidate>
+                  <label for="netdisk-oauth-code">然后粘贴 32 位授权码 <span id="netdisk-oauth-code-count">0 / 32</span></label>
+                  <div class="netdisk-oauth-code-row">
+                    <input id="netdisk-oauth-code" type="password" inputmode="text" autocomplete="one-time-code" spellcheck="false" maxlength="32" placeholder="粘贴后会显示 32 个圆点">
+                    <button id="netdisk-oauth-complete-button" class="button button-primary" type="submit" disabled>完成 OAuth 登录</button>
+                  </div>
+                </form>
+                <p class="safety-note">授权码只通过本机服务的标准输入交给 bdpan，不会出现在命令行、日志、SQLite 或配置文件中。</p>
+              </section>
+
+              <div class="netdisk-official-note">
+                <span aria-hidden="true">✓</span>
+                <p><strong>直接在网页完成 bdpan OAuth</strong><small>不再依赖终端粘贴；授权范围限制在“我的应用数据/bdpan”。不接收 BDUSS 或浏览器 Cookie。</small></p>
+                <a href="https://github.com/baidu-netdisk/bdpan-storage" target="_blank" rel="noreferrer">安装说明 ↗</a>
+              </div>
+            </section>
+
+            <section class="panel netdisk-task-panel" aria-labelledby="netdisk-task-title">
+              <div class="section-heading compact-heading">
+                <div class="heading-copy">
+                  <span class="step-number">03</span>
+                  <span class="heading-text">
+                    <h2 id="netdisk-task-title">转存与记录</h2>
+                    <small>区分本次运行、实际转存和网页解析历史</small>
+                  </span>
+                </div>
+                <button id="netdisk-refresh-history-button" class="refresh-log-button" type="button"><span aria-hidden="true">↻</span> 刷新</button>
+              </div>
+
+              <div class="netdisk-record-heading">
+                <span><strong>本次运行记录</strong><small>当前转存任务的实时事件，刷新页面后重新开始</small></span>
+                <div class="netdisk-record-actions">
+                  <button id="netdisk-log-jump" class="text-button" type="button" aria-controls="netdisk-task-log" hidden>↓ 查看最新</button>
+                  <b>实时</b>
+                </div>
+              </div>
+
+              <div class="netdisk-task-summary">
+                <div><small>总计</small><strong id="netdisk-task-total">0</strong></div>
+                <div><small>成功</small><strong id="netdisk-task-success">0</strong></div>
+                <div><small>失败</small><strong id="netdisk-task-failed">0</strong></div>
+                <div><small>待核验</small><strong id="netdisk-task-pending">0</strong></div>
+                <button id="netdisk-cancel-button" class="button button-danger" type="button" disabled>停止后续转存</button>
+              </div>
+
+              <div id="netdisk-task-log" class="netdisk-task-log" aria-live="polite">
+                <div class="netdisk-empty compact-empty">
+                  <strong>暂无本次运行记录</strong>
+                  <small>逐项核验目标内容，区分成功、失败与待核验。</small>
+                </div>
+              </div>
+
+              <details class="netdisk-history">
+                <summary>转存记录 <span id="netdisk-history-count">0</span></summary>
+                <div id="netdisk-history-list" class="netdisk-history-list">
+                  <div class="netdisk-empty compact-empty"><strong>暂无实际转存记录</strong></div>
+                </div>
+              </details>
+
+              <details class="netdisk-history netdisk-scan-history">
+                <summary>网页解析记录 <span id="netdisk-scan-history-count">0</span></summary>
+                <div id="netdisk-scan-history-list" class="netdisk-history-list">
+                  <div class="netdisk-empty compact-empty"><strong>暂无网页解析记录</strong></div>
+                </div>
+              </details>
+              <p class="safety-note">百度提取码和压缩包解压密码按你的设置明文保存在本机 netdisk_history.sqlite3 中；OAuth 令牌仍不由本程序保存。</p>
+            </section>
+          </div>
+        </main>
+      </section>
+
+      <section id="tools-view" class="feature-view" role="tabpanel" hidden>
+        <main class="workspace folder-tools-workspace">
+          <section class="panel configuration-panel" aria-labelledby="folder-tool-title">
+            <div class="section-heading">
+              <div class="heading-copy">
+                <span class="step-number">01</span>
+                <span class="heading-text">
+                  <h2 id="folder-tool-title">提取单文件夹内容</h2>
+                  <small>由最深层开始，连续多层外壳一次提取</small>
+                </span>
+              </div>
+              <span id="folder-tool-state" class="state-pill" data-state="idle">等待扫描</span>
+            </div>
+
+            <div class="panel-primary-toolbar" role="group" aria-label="单文件夹扫描主操作">
+              <div class="primary-action-buttons">
+                <button id="folder-tool-scan" class="button button-primary" type="button">扫描可提取文件夹</button>
+              </div>
+              <p class="primary-action-hint">使用下方目录与命名方式生成移动预览，不立即移动文件。</p>
+            </div>
+
+            <form id="folder-tool-form" novalidate>
+              <div id="folder-tool-targets-editor" class="field field-wide folder-list-editor extension-editor">
+                <div class="extension-heading"><label for="folder-tool-targets-add-input">待整理文件夹</label><span id="folder-tool-targets-hint" class="extension-count">0 个路径 · 最多 50 个</span></div>
+                <ul id="folder-tool-targets" class="extension-list folder-path-list" aria-label="待整理文件夹列表"></ul>
+                <div class="folder-path-add-action"><textarea id="folder-tool-targets-add-input" class="extension-add-input" rows="2" spellcheck="false" maxlength="65536" placeholder="输入或粘贴文件夹路径，回车添加" aria-describedby="folder-tool-targets-state"></textarea><button class="button button-secondary extension-add-button" type="button">添加路径</button><button class="button button-secondary picker-button" data-kind="target" data-target="folder-tool-targets" data-append-lines="true" type="button">浏览添加</button></div>
+                <p id="folder-tool-targets-state" class="extension-state" role="status">自动记住整理目录；移除条目不会移动或删除文件。</p>
+                <button id="folder-tool-use-extract-targets" class="inline-action" type="button">使用批量解压中的路径</button>
+              </div>
+
+              <div class="field-grid">
+                <div class="field">
+                  <label for="folder-tool-naming">移动后的名称</label>
+                  <select id="folder-tool-naming">
+                    <option value="file">保留原文件／子文件夹名</option>
+                    <option value="folder">使用外层文件夹名</option>
+                    <option value="folder_file">外层文件夹名 + 原名称</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="folder-tool-conflict">目标同名时</label>
+                  <select id="folder-tool-conflict">
+                    <option value="skip">跳过</option>
+                    <option value="rename">自动重命名</option>
+                    <option value="overwrite">覆盖目标文件</option>
+                  </select>
+                </div>
+              </div>
+
+              <label class="check-option folder-tool-recursive-option">
+                <input id="folder-tool-recursive" type="checkbox" checked>
+                <span><strong>递归检查</strong><small>由深到浅检查，连续单子项目录一次上移到扫描根目录内</small></span>
+              </label>
+              <p class="safety-note">从最深层开始，把连续只有 1 个子项的目录合并为一条提取计划，预览最终位置和上移层数；遇到多个子项、扫描根目录或关闭路径即停止，不越出扫描范围。关闭递归时只提取一层。目录不合并、不覆盖，覆盖策略对文件夹自动改名；链接和程序管理目录不会处理。</p>
+              <div class="workbench-actions">
+                <button id="folder-tool-save-settings" class="button button-secondary" type="button" title="也可按 Ctrl+S 保存">保存整理设置</button>
+              </div>
+            </form>
+          </section>
+
+          <section class="panel task-panel folder-tool-results" aria-labelledby="folder-tool-results-title">
+            <div class="section-heading task-heading">
+              <div class="heading-copy">
+                <span class="step-number">02</span>
+                <span class="heading-text">
+                  <h2 id="folder-tool-results-title">移动预览</h2>
+                  <small>区分文件与子文件夹，查看上移后的完整位置</small>
+                </span>
+              </div>
+              <span id="folder-tool-count" class="state-pill" data-state="idle">0 项</span>
+            </div>
+            <div class="panel-primary-toolbar" role="group" aria-label="单文件夹提取主操作">
+              <div class="primary-action-buttons">
+                <button id="folder-tool-apply" class="button button-primary" type="button" disabled>提取选中项目</button>
+              </div>
+              <p class="primary-action-hint">核对下方目标位置后，勾选需要上移的文件或子文件夹。</p>
+            </div>
+            <div class="selection-toolbar">
+              <label class="select-all-option" for="folder-tool-select-all">
+                <input id="folder-tool-select-all" type="checkbox" disabled>
+                <span>全选当前结果</span>
+              </label>
+              <span id="folder-tool-selection">已选择 0 项</span>
+            </div>
+            <section id="folder-tool-progress" class="operation-progress" aria-label="文件夹扫描与提取进度" hidden></section>
+            <div id="folder-tool-list" class="candidate-list folder-tool-list" aria-live="polite">
+              <div class="candidate-empty"><strong>尚未扫描</strong><span>扫描后将在这里显示原路径和移动目标。</span></div>
+            </div>
+            <div id="folder-tool-summary" class="folder-tool-summary" hidden></div>
+          </section>
+          <section class="panel local-tools-panel" aria-labelledby="local-tools-title">
+            <div class="section-heading"><div class="heading-copy"><span class="step-number">03</span><span class="heading-text"><h2 id="local-tools-title">批量文件工具</h2><small>内容去重、命名、分类和空目录清理</small></span></div><span id="local-tools-state" class="state-pill">等待预览</span></div>
+            <div class="panel-primary-toolbar" role="group" aria-label="批量文件工具主操作">
+              <div class="primary-action-buttons">
+                <button id="local-tools-scan" class="button button-primary" type="button">扫描并预览</button>
+                <button id="local-tools-apply" class="button button-secondary" type="button" disabled>执行选中项目</button>
+              </div>
+              <p class="primary-action-hint">先选择下方工具并生成预览，再执行已选项目。</p>
+            </div>
+            <p class="safety-note">使用上方“待整理文件夹”列表。只处理普通文件，不跟随链接；所有同名冲突自动改名，重复项移入垃圾文件夹，不学习为垃圾特征。</p>
+            <div class="field-grid">
+              <div class="field"><label for="local-tools-mode">工具</label><select id="local-tools-mode"><option value="duplicates">按内容查找重复文件</option><option value="rename">批量重命名</option><option value="classify">按后缀分类</option><option value="empty">清理空子目录</option></select></div>
+              <div id="local-rename-fields" class="field" hidden><label for="local-rename-find">替换或去除文件名中的文字</label><input id="local-rename-find" type="text" placeholder="查找文字，留空不替换"><input id="local-rename-replacement" type="text" aria-label="替换后的文字" placeholder="替换文字，留空则去除"><input id="local-rename-prefix" type="text" aria-label="文件名前缀" placeholder="可选前缀"><label class="log-follow-option"><input id="local-rename-numbering" type="checkbox">添加四位顺序编号</label></div>
+            </div>
+            <div class="workbench-actions"><button id="local-tools-select-all" class="button button-secondary" type="button">选择当前预览</button></div>
+            <p id="local-tools-summary" role="status">扫描只生成预览，不修改文件。</p>
+            <section id="local-tools-progress" class="operation-progress" aria-label="批量文件工具进度" hidden></section>
+            <div id="local-tools-preview" class="workbench-list" aria-live="polite"></div><button id="local-tools-more" class="button button-quiet" type="button" hidden>显示更多</button>
+            <details class="workbench-details"><summary>整理记录与撤销 <span>只撤销未被后续修改的移动和重命名</span></summary><div class="workbench-content"><button id="local-history-refresh" class="button button-quiet" type="button">刷新记录</button><div id="local-history-list" class="workbench-list"></div></div></details>
+            <details id="file-analysis-panel" class="workbench-details">
+              <summary>目录空间分析与文件校验 <span>只读分析，不移动或清理文件</span></summary>
+              <div class="workbench-content">
+                <p class="safety-note">使用上方“待整理文件夹”及其开关，自动合并重叠目录。统计逻辑文件大小，不代表磁盘实占；硬链接按路径计数。每轮最多盘点 50000 个文件或 100000 个目录项，显示最大的 100 个文件；达到预算会明确提示。</p>
+                <div class="workbench-actions"><button id="file-analysis-scan" class="button button-primary" type="button">分析目录空间</button><span id="file-analysis-state" class="state-pill" role="status">尚未分析</span></div>
+                <section id="file-analysis-progress" class="operation-progress" aria-label="空间分析与文件校验进度" hidden></section>
+                <p id="file-analysis-summary" class="analysis-summary" role="status">仅点击分析后读取目录信息，不会自动读取大文件内容。</p>
+                <div id="file-analysis-distribution" class="analysis-distribution" hidden></div>
+                <div class="analysis-hash-controls">
+                  <label for="file-analysis-expected">预期 SHA-256（可选，只能对照一个文件）</label>
+                  <input id="file-analysis-expected" type="text" maxlength="64" autocomplete="off" spellcheck="false" placeholder="留空只计算；粘贴 64 位校验值可检查是否一致">
+                  <div class="workbench-actions"><button id="file-analysis-hash" class="button button-secondary" type="button" disabled>计算选中文件校验值</button><span id="file-analysis-selection" class="selection-detail">最多选择 20 个文件</span></div>
+                </div>
+                <div id="file-analysis-list" class="workbench-list analysis-file-list" aria-label="大文件列表"></div>
+                <div class="workbench-actions"><button id="file-analysis-export-csv" class="button button-quiet" type="button" disabled>导出大文件 CSV</button><button id="file-analysis-export-json" class="button button-quiet" type="button" disabled>导出分析 JSON</button></div>
+              </div>
+            </details>
+          </section>
+        </main>
+      </section>
+
+      <footer>
+        页面只与当前电脑上的 Python 服务通信；只有网盘转存功能会按你的操作访问目标网站、bdpan 与百度网盘服务。
+      </footer>
+    </div>
+
+  </body>
+</html>

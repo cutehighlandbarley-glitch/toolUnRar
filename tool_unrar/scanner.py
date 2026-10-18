@@ -1,0 +1,213 @@
+"""以稳定顺序递归查找压缩包。"""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import List, Optional, Sequence, Tuple
+
+from .models import CancellationToken
+from .path_selection import PathExclusions
+
+
+@dataclass(frozen=True)
+class ScanResult:
+    archives: Tuple[Path, ...]
+    warnings: Tuple[str, ...] = ()
+    cancelled: bool = False
+
+
+class ArchiveScanner:
+    """查找后缀匹配的压缩包，并过滤非首个分卷。"""
+
+    _PART_RAR = re.compile(r"(?i)\.part(\d+)\.rar$")
+    _NUMBERED_VOLUME = re.compile(r"(?i)\.(\d{3})$")
+    _ZIP_VOLUME = re.compile(r"(?i)\.z\d{2,}$")
+    _OLD_RAR_VOLUME = re.compile(r"(?i)\.r\d{2,}$")
+    _ARCHIVE_PREFIXES = (
+        b"7z\xbc\xaf'\x1c",
+        b"Rar!\x1a\x07\x00",
+        b"Rar!\x1a\x07\x01\x00",
+        b"PK\x03\x04",
+        b"PK\x05\x06",
+        b"PK\x07\x08",
+        b"\x1f\x8b",
+        b"BZh",
+        b"\xfd7zXZ\x00",
+        b"(\xb5/\xfd",
+        b"LZIP",
+        b"MSCF",
+        b"!<arch>\n",
+        b"ITSF",
+        b"MSWIM\x00\x00\x00",
+    )
+    _SIGNATURE_READ_BYTES = 33 * 1024
+
+    def scan(
+        self,
+        target: Path,
+        extensions: Sequence[str],
+        recursive: bool = True,
+        follow_symlinks: bool = False,
+        cancellation: Optional[CancellationToken] = None,
+        excluded_extensions: Sequence[str] = (),
+        include_extensionless_files: bool = False,
+        excluded_paths: Sequence[Path] = (),
+    ) -> ScanResult:
+        target = Path(target)
+        warnings: List[str] = []
+        archives: List[Path] = []
+        excluded = PathExclusions(excluded_paths)
+        if excluded.contains(target):
+            return ScanResult(())
+
+        if target.is_file():
+            if (
+                self._matches_candidate(
+                    target,
+                    extensions,
+                    include_extensionless_files,
+                    warnings,
+                )
+                and not self.matches(target, excluded_extensions)
+                and self.is_primary_volume(target)
+            ):
+                archives.append(target.resolve())
+            return ScanResult(tuple(archives))
+
+        def on_error(error: OSError) -> None:
+            warnings.append("无法扫描 {0}：{1}".format(error.filename, error.strerror))
+
+        visited_directories = set()
+        for directory, directory_names, file_names in os.walk(
+            str(target), followlinks=follow_symlinks, onerror=on_error
+        ):
+            if excluded.contains(Path(directory)):
+                directory_names[:] = []
+                continue
+            if excluded_paths:
+                directory_names[:] = [name for name in directory_names if not excluded.contains(Path(directory) / name)]
+            if cancellation is not None and cancellation.is_cancelled:
+                return ScanResult(tuple(archives), tuple(warnings), cancelled=True)
+            try:
+                directory_key = str(Path(directory).resolve()).casefold()
+            except OSError:
+                directory_key = os.path.abspath(directory).casefold()
+            if directory_key in visited_directories:
+                directory_names[:] = []
+                continue
+            visited_directories.add(directory_key)
+            directory_names.sort(key=str.casefold)
+            file_names.sort(key=str.casefold)
+            for file_name in file_names:
+                if cancellation is not None and cancellation.is_cancelled:
+                    return ScanResult(
+                        tuple(archives), tuple(warnings), cancelled=True
+                    )
+                path = Path(directory) / file_name
+                if excluded.contains(path):
+                    continue
+                if (
+                    self._matches_candidate(
+                        path,
+                        extensions,
+                        include_extensionless_files,
+                        warnings,
+                    )
+                    and not self.matches(path, excluded_extensions)
+                    and self.is_primary_volume(path)
+                ):
+                    # 保留文件符号链接本身，避免删除源文件选项误删链接目标。
+                    archives.append(Path(os.path.abspath(str(path))))
+            if not recursive:
+                directory_names[:] = []
+
+        archives.sort(key=lambda item: str(item).casefold())
+        return ScanResult(tuple(archives), tuple(warnings))
+
+    @staticmethod
+    def matching_extension(path: Path, extensions: Sequence[str]) -> Optional[str]:
+        lowered_name = path.name.casefold()
+        for extension in extensions:
+            if lowered_name.endswith(extension.casefold()):
+                return extension
+        return None
+
+    @classmethod
+    def matches(cls, path: Path, extensions: Sequence[str]) -> bool:
+        return cls.matching_extension(path, extensions) is not None
+
+    @staticmethod
+    def is_extensionless(path: Path) -> bool:
+        """判断文件名是否没有可识别后缀。"""
+
+        return Path(path).suffix == ""
+
+    @classmethod
+    def _matches_candidate(
+        cls,
+        path: Path,
+        extensions: Sequence[str],
+        include_extensionless_files: bool,
+        warnings: List[str],
+    ) -> bool:
+        """按后缀匹配，或安全识别无后缀压缩文件。"""
+
+        if cls.matches(path, extensions):
+            return True
+        if not include_extensionless_files or not cls.is_extensionless(path):
+            return False
+        try:
+            return cls.has_archive_signature(path)
+        except OSError as error:
+            warnings.append("无法识别无后缀文件 {0}：{1}".format(path, error))
+            return False
+
+    @classmethod
+    def has_archive_signature(cls, path: Path) -> bool:
+        """识别常见压缩容器的文件头，不依赖文件名后缀。"""
+
+        with Path(path).open("rb") as source:
+            header = source.read(cls._SIGNATURE_READ_BYTES)
+        if any(header.startswith(prefix) for prefix in cls._ARCHIVE_PREFIXES):
+            return True
+        if len(header) >= 262 and header[257:262] == b"ustar":
+            return True
+        return len(header) >= 32774 and header[32769:32774] == b"CD001"
+
+    @classmethod
+    def is_primary_volume(cls, path: Path) -> bool:
+        name = path.name
+        part_match = cls._PART_RAR.search(name)
+        if part_match:
+            return int(part_match.group(1)) == 1
+        numbered_match = cls._NUMBERED_VOLUME.search(name)
+        if numbered_match:
+            return int(numbered_match.group(1)) == 1
+        if cls._ZIP_VOLUME.search(name) or cls._OLD_RAR_VOLUME.search(name):
+            return False
+        return True
+
+
+def archive_base_name(path: Path, extensions: Sequence[str]) -> str:
+    """为普通压缩包和分卷压缩包生成稳定的解压文件夹名称。"""
+
+    name = path.name
+    part_match = ArchiveScanner._PART_RAR.search(name)
+    if part_match:
+        result = name[: part_match.start()]
+        return result or "extracted"
+
+    lowered = name.casefold()
+    for compound in (".7z.001", ".zip.001", ".rar.001"):
+        if lowered.endswith(compound):
+            result = name[: -len(compound)]
+            return result or "extracted"
+
+    extension = ArchiveScanner.matching_extension(path, extensions)
+    if extension is not None:
+        result = name[: -len(extension)]
+        return result or "extracted"
+    return path.stem or "extracted"

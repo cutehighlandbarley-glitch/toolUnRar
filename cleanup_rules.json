@@ -1,0 +1,33 @@
+{
+  "file_patterns": [
+    "Thumbs.db",
+    ".DS_Store",
+    "desktop.ini",
+    "*.tmp",
+    "*.temp",
+    "*.bak",
+    "*.old",
+    "*.crdownload",
+    "*.part"
+  ],
+  "directory_patterns": [
+    "__MACOSX",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache"
+  ],
+  "recursive": true,
+  "download": {
+    "enabled": true,
+    "repeated_files": true,
+    "small_videos": true,
+    "website_shortcuts": true,
+    "promotional_links": true,
+    "bundled_programs": true,
+    "promotional_images": true,
+    "qr_images": true,
+    "image_outliers": true,
+    "download_entries": true,
+    "protect_collections": true
+  }
+}
