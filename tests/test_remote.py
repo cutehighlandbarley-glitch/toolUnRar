@@ -47,6 +47,8 @@ class FakeConnection:
         folders=None,
         find_files=None,
         find_exit=0,
+        mkdir_exit=0,
+        chmod_exit=0,
     ) -> None:
         self.tools = {"7z": "/usr/bin/7z"} if tools is None else tools
         self.entries = entries or []
@@ -58,6 +60,8 @@ class FakeConnection:
         self.folders = set(folders if folders is not None else ("/home/tester",))
         self.find_files = list(find_files or [])
         self.find_exit = find_exit
+        self.mkdir_exit = mkdir_exit
+        self.chmod_exit = chmod_exit
         self.commands = []
         self.uploads = []
         self.closed = False
@@ -97,6 +101,16 @@ class FakeConnection:
         if command.startswith("find "):
             output = "\n".join(self.find_files)
             return CommandResult(self.find_exit, output, "")
+        if command.startswith("mkdir -p"):
+            target = command.split("mkdir -p", 1)[1].strip().strip("'\"")
+            if self.mkdir_exit == 0:
+                self.folders.add(target)
+                return CommandResult(0, "", "")
+            return CommandResult(self.mkdir_exit, "", "Permission denied")
+        if command.startswith("chmod "):
+            if self.chmod_exit == 0:
+                return CommandResult(0, "", "")
+            return CommandResult(self.chmod_exit, "", "Operation not permitted")
         if " x " in command:
             return CommandResult(self.extract_exit, "", self.extract_stderr)
         if command.startswith("rm -f"):
@@ -375,8 +389,48 @@ class ToolInstallTests(unittest.TestCase):
 
         connection = FakeConnection(tools={}, upload_error=RemoteError("无法写入"))
         service = RemoteExtractionService(connector=lambda host: connection)
-        with self.assertRaises(RemoteError):
-            service.probe(make_host())
+        with self.assertRaises(RemoteToolError) as context:
+            service.extract(
+                make_host(tool_directory="~/.local/bin"),
+                ["/home/tester/a.7z"],
+                RemoteExtractOptions(),
+            )
+        message = str(context.exception)
+        self.assertIn("上传 7zzs 失败", message)
+        self.assertIn("远端目录 /home/tester/.local/bin", message)
+
+    def test_relative_tool_directory_uses_remote_home(self) -> None:
+        connection = FakeConnection(tools={})
+        service = RemoteExtractionService(connector=lambda host: connection)
+        result = service.probe(make_host(tool_directory="bin"))
+        self.assertEqual(result["tool_path"], "/home/tester/bin/7zzs")
+
+    def test_mkdir_failure_is_reported(self) -> None:
+        connection = FakeConnection(tools={}, mkdir_exit=1)
+        service = RemoteExtractionService(connector=lambda host: connection)
+        with self.assertRaises(RemoteToolError) as context:
+            service.extract(
+                make_host(tool_directory="/root/bin"),
+                ["/home/tester/a.7z"],
+                RemoteExtractOptions(),
+            )
+        self.assertIn("无法创建远端工具目录", str(context.exception))
+
+    def test_missing_local_file_is_reported(self) -> None:
+        service = RemoteExtractionService(
+            connector=lambda host: FakeConnection(tools={})
+        )
+        with patch(
+            "tool_unrar.remote.local_tool_binary",
+            return_value=Path("/missing/7zzs"),
+        ):
+            with self.assertRaises(RemoteToolError) as context:
+                service.extract(
+                    make_host(tool_directory="~/.local/bin"),
+                    ["/home/tester/a.7z"],
+                    RemoteExtractOptions(),
+                )
+        self.assertIn("本机 7zzs 不存在", str(context.exception))
 
     def test_missing_local_binary_is_reported(self) -> None:
         service = RemoteExtractionService(

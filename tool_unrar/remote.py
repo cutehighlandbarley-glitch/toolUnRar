@@ -670,6 +670,9 @@ class RemoteExtractionService:
             return connection.home()
         if text.startswith("~/"):
             return posixpath.join(connection.home(), text[2:])
+        if not text.startswith("/"):
+            # 相对路径按远端家目录解析，保证 shell 与 SFTP 看到同一位置。
+            return posixpath.normpath(posixpath.join(connection.home(), text))
         return text.rstrip("/") or "/"
 
     def _resolve_tool(
@@ -705,7 +708,11 @@ class RemoteExtractionService:
             )
         local = local_tool_binary()
         if local is None:
-            raise RemoteToolError("本机未找到可上传的 7zzs，请使用完整安装包")
+            raise RemoteToolError(
+                "本机未找到可上传的 7zzs；请确认安装包完整（EXE 旁的 _desktop_runtime 或单文件包内应包含 7zzs）"
+            )
+        if not local.is_file():
+            raise RemoteToolError("本机 7zzs 不存在：{0}".format(local))
         directory = self._remote_directory(connection, host.tool_directory)
         remote_path = posixpath.join(directory, local.name)
         existing = connection.run(
@@ -714,9 +721,41 @@ class RemoteExtractionService:
         )
         if "OK" in existing.stdout:
             return "7z", remote_path, True, "使用上次安装的 7zzs"
-        connection.run("mkdir -p {0}".format(quote(directory)), timeout=LIST_TIMEOUT)
-        connection.upload(local, remote_path)
-        connection.run("chmod 755 {0}".format(quote(remote_path)), timeout=LIST_TIMEOUT)
+        mkdir = connection.run(
+            "mkdir -p {0}".format(quote(directory)), timeout=LIST_TIMEOUT
+        )
+        if mkdir.exit_code != 0:
+            raise RemoteToolError(
+                "无法创建远端工具目录 {0}：{1}".format(
+                    directory,
+                    (mkdir.stderr or mkdir.stdout).strip()[:300] or "权限不足",
+                )
+            )
+        directory_check = connection.run(
+            "test -d {0} && echo OK || echo NO".format(quote(directory)),
+            timeout=LIST_TIMEOUT,
+        )
+        if "OK" not in directory_check.stdout:
+            raise RemoteToolError(
+                "远端工具目录不可用：{0}；请换一个可写目录（如 ~/bin）".format(directory)
+            )
+        try:
+            connection.upload(local, remote_path)
+        except RemoteError as error:
+            raise RemoteToolError(
+                "上传 7zzs 失败：本机文件 {0} 存在，远端目录 {1} 已创建。{2}".format(
+                    local, directory, error
+                )
+            ) from error
+        chmod = connection.run(
+            "chmod 755 {0}".format(quote(remote_path)), timeout=LIST_TIMEOUT
+        )
+        if chmod.exit_code != 0:
+            raise RemoteToolError(
+                "已上传 7zzs，但设置执行权限失败：{0}".format(
+                    (chmod.stderr or chmod.stdout).strip()[:200] or "权限不足"
+                )
+            )
         check = connection.run(
             "{0} i < /dev/null".format(quote(remote_path)), timeout=LIST_TIMEOUT
         )
@@ -754,6 +793,7 @@ class RemoteExtractionService:
                 "tool_path": tool_path,
                 "installed": installed,
                 "install_message": install_message,
+                "local_tool": str(local_tool_binary() or ""),
             }
         finally:
             connection.close()
