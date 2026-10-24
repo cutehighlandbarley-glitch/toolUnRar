@@ -62,6 +62,8 @@ TOOL_DETECT_COMMAND = (
 CONNECT_TIMEOUT = 12.0
 LIST_TIMEOUT = 20.0
 EXTRACT_TIMEOUT = 3600.0
+SCAN_TIMEOUT = 300.0
+MAX_SCAN_ARCHIVES = 2000
 
 
 class RemoteError(RuntimeError):
@@ -771,6 +773,72 @@ class RemoteExtractionService:
                 "path": current,
                 "parent": posixpath.dirname(current.rstrip("/")) or "/",
                 "entries": [entry.to_mapping() for entry in entries],
+            }
+        finally:
+            connection.close()
+
+    def scan_folders(
+        self,
+        host: RemoteHost,
+        folders: Sequence[str],
+        recursive: bool = True,
+    ) -> Dict[str, Any]:
+        """列出远端文件夹中的压缩包，供“浏览添加”后批量解压。"""
+
+        selected = [normalize_remote_path(item, "远端文件夹") for item in folders]
+        if not selected:
+            raise RemoteError("请至少添加一个远端文件夹")
+        connection = self._connect(host)
+        archives: List[Dict[str, str]] = []
+        seen = set()
+        try:
+            for folder in selected:
+                check = connection.run(
+                    "test -d {0} && echo OK || echo NO".format(quote(folder)),
+                    timeout=LIST_TIMEOUT,
+                )
+                if "OK" not in check.stdout:
+                    raise RemoteError("远端文件夹不存在：{0}".format(folder))
+                depth = " -maxdepth 1" if not recursive else ""
+                result = connection.run(
+                    "find {0}{1} -type f 2>/dev/null".format(quote(folder), depth),
+                    timeout=SCAN_TIMEOUT,
+                )
+                if result.exit_code not in (0, 1):
+                    raise RemoteError(
+                        "扫描远端文件夹失败：{0}".format(
+                            (result.stderr or result.stdout).strip()[:200]
+                        )
+                    )
+                for line in result.stdout.splitlines():
+                    path = line.strip()
+                    if not path or any(ord(character) < 32 for character in path):
+                        continue
+                    if not is_archive_name(path):
+                        continue
+                    normalized = posixpath.normpath(path)
+                    if normalized in seen:
+                        continue
+                    seen.add(normalized)
+                    archives.append(
+                        {
+                            "path": normalized,
+                            "name": posixpath.basename(normalized),
+                            "folder": folder,
+                        }
+                    )
+                    if len(archives) > MAX_SCAN_ARCHIVES:
+                        raise RemoteError(
+                            "远端压缩包超过 {0} 个，请缩小文件夹范围或关闭子文件夹".format(
+                                MAX_SCAN_ARCHIVES
+                            )
+                        )
+            archives.sort(key=lambda item: item["path"].casefold())
+            return {
+                "total": len(archives),
+                "archives": archives,
+                "folders": selected,
+                "recursive": bool(recursive),
             }
         finally:
             connection.close()

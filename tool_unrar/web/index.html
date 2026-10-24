@@ -407,8 +407,17 @@
                     <button id="remote-up" class="button button-secondary" type="button">上级</button>
                     <input id="remote-path" class="remote-path-input" aria-label="远端目录" autocomplete="off" spellcheck="false" />
                     <button id="remote-refresh" class="button button-secondary" type="button">刷新</button>
+                    <button id="remote-add-folder" class="button button-secondary" type="button">添加当前文件夹</button>
                   </div>
                   <p id="remote-tools-state" class="extension-state" role="status"></p>
+                  <div class="remote-folder-targets">
+                    <div class="extension-heading">
+                      <label>远端待处理文件夹</label>
+                      <span id="remote-folder-count" class="extension-count">0 个</span>
+                      <label class="remote-check"><input id="remote-recursive" type="checkbox" checked /> 包含子文件夹</label>
+                    </div>
+                    <ul id="remote-folder-list" class="remote-folder-list" aria-label="远端待处理文件夹"></ul>
+                  </div>
                   <div class="remote-entry-toolbar">
                     <button id="remote-select-all" class="inline-action" type="button">全选压缩包</button>
                     <button id="remote-clear-selection" class="inline-action" type="button">清空选择</button>

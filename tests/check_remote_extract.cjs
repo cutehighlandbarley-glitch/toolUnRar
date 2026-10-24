@@ -35,6 +35,7 @@ async function main() {
     }];
     const listRequests = [];
     let extractPayload = null;
+    let scanPayload = null;
     let savePayload = null;
     const waitFor = async (predicate, timeout = 8000) => {
       const start = Date.now();
@@ -66,6 +67,19 @@ async function main() {
               { name: "data", path: `${current}/data`, is_directory: true, size: 0, modified: 0, is_archive: false },
               { name: "a.7z", path: `${current}/a.7z`, is_directory: false, size: 1024, modified: 0, is_archive: true },
               { name: "readme.txt", path: `${current}/readme.txt`, is_directory: false, size: 10, modified: 0, is_archive: false },
+            ],
+          },
+        });
+      }
+      if (name === "/api/remote/scan") {
+        scanPayload = body;
+        return route.fulfill({
+          json: {
+            total: 1,
+            folders: body.folders,
+            recursive: body.recursive,
+            archives: [
+              { path: "/home/root/a.7z", name: "a.7z", folder: "/home/root" },
             ],
           },
         });
@@ -104,8 +118,12 @@ async function main() {
     const page = await context.newPage();
     const errors = [];
     const dialogs = [];
+    const localPickCalls = [];
     page.on("pageerror", (error) => errors.push(error.message));
     page.on("dialog", (dialog) => { dialogs.push(dialog.message()); dialog.dismiss(); });
+    page.on("request", (request) => {
+      if (request.url().includes("/api/pick")) localPickCalls.push(request.url());
+    });
     await page.goto(data.url);
     await page.waitForFunction(() => applicationStarted);
 
@@ -119,11 +137,23 @@ async function main() {
     assert.match(await page.locator("#remote-tools-state").textContent(), /7z/);
     assert.deepEqual(listRequests.slice(0, 1), ["/home/root"]);
 
+    // 已连接服务器时，“浏览添加”改为远端文件夹入口，不再打开本地系统对话框。
+    await page.locator("#target-path-editor .picker-button").click();
+    await page.waitForTimeout(150);
+    assert.deepEqual(localPickCalls, []);
+    assert.equal(await page.locator("#remote-section").isVisible(), true);
+
+    await page.getByRole("button", { name: "添加当前文件夹", exact: true }).click();
+    assert.match(await page.locator("#remote-folder-list").innerText(), /\/home\/root/);
+    assert.match(await page.locator("#remote-selection-count").textContent(), /1 个文件夹/);
+
     await page.getByRole("checkbox", { name: "选择压缩包 a.7z", exact: true }).check();
     assert.equal(await page.locator("#remote-start").isEnabled(), true);
     await page.locator("#remote-start").click();
     await page.waitForFunction(() => document.querySelectorAll("#remote-results .remote-result").length === 1);
     assert.match(await page.locator("#remote-results").innerText(), /解压成功/);
+    assert.deepEqual(scanPayload.folders, ["/home/root"]);
+    assert.equal(scanPayload.recursive, true);
     assert.deepEqual(extractPayload.paths, ["/home/root/a.7z"]);
     assert.equal(extractPayload.host_id, "h1");
     assert.match(await page.locator("#remote-state-text").textContent(), /成功 1 个/);

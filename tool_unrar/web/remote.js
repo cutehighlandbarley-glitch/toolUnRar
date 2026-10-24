@@ -8,6 +8,7 @@
     parent: "/",
     entries: [],
     selected: new Set(),
+    folders: [],
     busy: false,
     taskId: null,
     after: 0,
@@ -53,6 +54,10 @@
       path: "remote-path",
       up: "remote-up",
       refresh: "remote-refresh",
+      addFolder: "remote-add-folder",
+      folderList: "remote-folder-list",
+      folderCount: "remote-folder-count",
+      recursive: "remote-recursive",
       toolsState: "remote-tools-state",
       selectAll: "remote-select-all",
       clearSelection: "remote-clear-selection",
@@ -257,6 +262,10 @@
     el.trust.hidden = true;
     try {
       const probe = await request("/api/remote/probe", { host_id: host.id });
+      if (!remote.host || remote.host.id !== host.id) {
+        remote.folders = [];
+        renderFolders();
+      }
       remote.host = host;
       remote.tools = probe.tools || {};
       remote.toolName = probe.tool || "";
@@ -391,22 +400,86 @@
   }
 
   function updateSelection() {
-    el.selectionCount.textContent = `已选 ${remote.selected.size} 个`;
-    el.start.disabled = remote.busy || !remote.selected.size || !remote.toolName;
+    el.selectionCount.textContent = `已选 ${remote.selected.size} 个压缩包 · ${remote.folders.length} 个文件夹`;
+    el.start.disabled = remote.busy
+      || (remote.selected.size + remote.folders.length) === 0
+      || !remote.toolName;
+  }
+
+  function renderFolders() {
+    el.folderList.replaceChildren();
+    el.folderCount.textContent = `${remote.folders.length} 个`;
+    if (!remote.folders.length) {
+      const empty = document.createElement("li");
+      empty.className = "remote-empty";
+      empty.textContent = "尚未添加远端文件夹；连接服务器后点击“添加当前文件夹”，或直接勾选下方压缩包。";
+      el.folderList.append(empty);
+    } else {
+      for (const folder of remote.folders) {
+        const item = document.createElement("li");
+        item.className = "remote-folder-item";
+        const code = document.createElement("code");
+        code.textContent = folder;
+        code.title = folder;
+        const remove = createButton(
+          `移除远端文件夹 ${folder}`,
+          "移除",
+          () => removeFolder(folder),
+        );
+        item.append(code, remove);
+        el.folderList.append(item);
+      }
+    }
+    updateSelection();
+  }
+
+  function addCurrentFolder() {
+    if (!remote.host) return;
+    const folder = remote.path || el.path.value.trim();
+    if (!folder) return;
+    if (!remote.folders.includes(folder)) remote.folders.push(folder);
+    renderFolders();
+    report(`已添加远端文件夹 ${folder}；开始解压时会先扫描其中的压缩包。`, "success");
+  }
+
+  function removeFolder(folder) {
+    remote.folders = remote.folders.filter((item) => item !== folder);
+    renderFolders();
+    report(`已从远端列表移除 ${folder}，不会删除服务器文件。`, "success");
   }
 
   async function startExtract() {
-    if (!remote.host || !remote.selected.size || remote.busy) return;
-    const paths = [...remote.selected];
+    if (!remote.host || remote.busy) return;
+    const folders = [...remote.folders];
+    let paths = [...remote.selected];
+    if (!folders.length && !paths.length) return;
     setBusy(true);
     setState("解压中", "running");
     el.progress.hidden = false;
-    el.progressLabel.textContent = "准备远端解压";
+    el.progressLabel.textContent = folders.length ? "正在扫描远端文件夹" : "准备远端解压";
     el.progressValue.textContent = `0 / ${paths.length}`;
     el.progressBar.style.width = "0%";
     el.results.replaceChildren();
     remote.after = 0;
     try {
+      if (folders.length) {
+        setState("扫描远端", "running");
+        const scan = await request("/api/remote/scan", {
+          host_id: remote.host.id,
+          folders,
+          recursive: el.recursive.checked,
+        });
+        paths = [...new Set(paths.concat((scan.archives || []).map((item) => item.path)))];
+        if (!paths.length) {
+          el.progress.hidden = true;
+          report("这些远端文件夹里没有找到压缩包；可勾选“包含子文件夹”或改选其他目录。", "error");
+          setState("已连接", "success");
+          setBusy(false);
+          return;
+        }
+        el.progressLabel.textContent = `已找到 ${paths.length} 个压缩包，准备解压`;
+        el.progressValue.textContent = `0 / ${paths.length}`;
+      }
       const task = await request("/api/remote/extract", {
         host_id: remote.host.id,
         paths,
@@ -502,9 +575,11 @@
     remote.toolName = "";
     remote.entries = [];
     remote.selected.clear();
+    remote.folders = [];
     el.browser.hidden = true;
     el.results.replaceChildren();
     el.progress.hidden = true;
+    renderFolders();
     setState("未连接", "idle");
   }
 
@@ -555,10 +630,29 @@
     });
     el.selectAll.addEventListener("click", selectAllArchives);
     el.clearSelection.addEventListener("click", clearSelection);
+    el.addFolder.addEventListener("click", addCurrentFolder);
     el.start.addEventListener("click", startExtract);
     el.cancel.addEventListener("click", cancelExtract);
     el.toggle.addEventListener("click", () => setOpen(el.section.hidden));
     el.close.addEventListener("click", () => setOpen(false));
+    // 已连接服务器时，“浏览添加”改为远端文件夹选择；未连接时保留本地系统对话框。
+    document.addEventListener(
+      "click",
+      (event) => {
+        const button = event.target.closest?.(".picker-button");
+        if (!button || button.dataset.target !== "target-path" || !remote.host) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        setOpen(true);
+        report(
+          "已连接服务器：请用“添加当前文件夹”把远端目录加入远端解压列表；断开服务器后浏览添加会恢复本地选择。",
+          "neutral",
+        );
+        el.addFolder.focus();
+      },
+      true,
+    );
+    renderFolders();
     loadHosts();
   }
 

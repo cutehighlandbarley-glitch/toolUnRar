@@ -567,7 +567,13 @@ body.is-compact :is(.extraction-input-panel, .folder-tools-workspace > .configur
 .remote-check input { min-height: 0; width: 16px; height: 16px; }
 .remote-form-actions { display: flex; gap: 8px; }
 .remote-browser { display: grid; gap: 10px; }
-.remote-path-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; }
+.remote-path-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 8px; }
+.remote-folder-targets { display: grid; gap: 6px; }
+.remote-folder-targets .extension-heading { align-items: center; }
+.remote-folder-targets .remote-check { margin-left: auto; }
+.remote-folder-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.remote-folder-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--brand-pale); }
+.remote-folder-item code { min-width: 0; font-size: .75rem; overflow-wrap: anywhere; }
 .remote-path-input { min-height: 34px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 7px; font: inherit; font-size: .8125rem; }
 .remote-entry-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .remote-entry-list { display: grid; gap: 6px; max-height: 260px; overflow: auto; margin: 0; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: #fff; list-style: none; }
@@ -593,4 +599,6 @@ body.is-compact :is(.extraction-input-panel, .folder-tools-workspace > .configur
 @media (max-width: 640px) {
   .remote-form-grid { grid-template-columns: minmax(0, 1fr); }
   .remote-host-item { flex-direction: column; align-items: stretch; }
+  .remote-path-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .remote-path-row .remote-path-input { grid-column: 1 / -1; order: -1; }
 }

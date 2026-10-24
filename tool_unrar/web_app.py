@@ -1791,6 +1791,17 @@ class RemoteWebController:
         host = self._host(data)
         return self.service.list_directory(host, str(data.get("path", "~")))
 
+    def scan_folders(self, data: Mapping[str, Any]) -> Dict[str, Any]:
+        host = self._host(data)
+        folders = data.get("folders")
+        if not isinstance(folders, list) or not folders:
+            raise RemoteError("请至少添加一个远端文件夹")
+        return self.service.scan_folders(
+            host,
+            [str(item) for item in folders],
+            bool(data.get("recursive", True)),
+        )
+
     def start_extract(self, data: Mapping[str, Any]) -> Dict[str, Any]:
         host = self._host(data)
         paths = data.get("paths")
@@ -2327,6 +2338,8 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, self.server.remote_controller.probe(data))
             elif parsed.path == "/api/remote/list":
                 self._send_json(HTTPStatus.OK, self.server.remote_controller.list_directory(data))
+            elif parsed.path == "/api/remote/scan":
+                self._send_json(HTTPStatus.OK, self.server.remote_controller.scan_folders(data))
             elif parsed.path == "/api/remote/extract":
                 self._send_json(
                     HTTPStatus.ACCEPTED,

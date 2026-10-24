@@ -44,6 +44,9 @@ class FakeConnection:
         extract_stderr="",
         executables=None,
         upload_error=None,
+        folders=None,
+        find_files=None,
+        find_exit=0,
     ) -> None:
         self.tools = {"7z": "/usr/bin/7z"} if tools is None else tools
         self.entries = entries or []
@@ -52,6 +55,9 @@ class FakeConnection:
         self.extract_stderr = extract_stderr
         self.executables = set(executables or ())
         self.upload_error = upload_error
+        self.folders = set(folders if folders is not None else ("/home/tester",))
+        self.find_files = list(find_files or [])
+        self.find_exit = find_exit
         self.commands = []
         self.uploads = []
         self.closed = False
@@ -83,8 +89,14 @@ class FakeConnection:
         if command.startswith("test -x"):
             target = command.split("test -x", 1)[1].split("&&", 1)[0].strip().strip("'\"")
             return CommandResult(0, "OK" if target in self.executables else "NO", "")
+        if command.startswith("test -d"):
+            target = command.split("test -d", 1)[1].split("&&", 1)[0].strip().strip("'\"")
+            return CommandResult(0, "OK" if target in self.folders else "NO", "")
         if command.startswith("test -f"):
             return CommandResult(0, "OK" if self.file_exists else "MISSING", "")
+        if command.startswith("find "):
+            output = "\n".join(self.find_files)
+            return CommandResult(self.find_exit, output, "")
         if " x " in command:
             return CommandResult(self.extract_exit, "", self.extract_stderr)
         if command.startswith("rm -f"):
@@ -399,6 +411,53 @@ class ToolInstallTests(unittest.TestCase):
                 RemoteExtractOptions(),
                 cancel=cancel,
             )
+
+
+class RemoteFolderScanTests(unittest.TestCase):
+    def test_scan_filters_archives_and_dedupes(self) -> None:
+        connection = FakeConnection(
+            folders={"/data"},
+            find_files=["/data/a.7z", "/data/b.txt", "/data/a.7z", "/data/sub/c.rar"],
+        )
+        service = RemoteExtractionService(connector=lambda host: connection)
+        result = service.scan_folders(make_host(), ["/data"], recursive=True)
+        self.assertEqual(
+            [item["path"] for item in result["archives"]],
+            ["/data/a.7z", "/data/sub/c.rar"],
+        )
+        self.assertEqual(result["total"], 2)
+        self.assertNotIn("-maxdepth", connection.commands[-1])
+
+    def test_scan_non_recursive_limits_depth(self) -> None:
+        connection = FakeConnection(folders={"/data"}, find_files=["/data/a.7z"])
+        service = RemoteExtractionService(connector=lambda host: connection)
+        service.scan_folders(make_host(), ["/data"], recursive=False)
+        self.assertTrue(any("-maxdepth 1" in command for command in connection.commands))
+
+    def test_scan_missing_folder_and_empty_selection(self) -> None:
+        service = RemoteExtractionService(
+            connector=lambda host: FakeConnection(folders=set())
+        )
+        with self.assertRaises(RemoteError):
+            service.scan_folders(make_host(), ["/data"], recursive=True)
+        with self.assertRaises(RemoteError):
+            service.scan_folders(make_host(), [], recursive=True)
+
+    def test_scan_too_many_archives_is_rejected(self) -> None:
+        connection = FakeConnection(
+            folders={"/data"},
+            find_files=["/data/a.7z", "/data/b.7z", "/data/c.7z"],
+        )
+        service = RemoteExtractionService(connector=lambda host: connection)
+        with patch("tool_unrar.remote.MAX_SCAN_ARCHIVES", 2):
+            with self.assertRaises(RemoteError):
+                service.scan_folders(make_host(), ["/data"], recursive=True)
+
+    def test_scan_failure_is_reported(self) -> None:
+        connection = FakeConnection(folders={"/data"}, find_exit=2)
+        service = RemoteExtractionService(connector=lambda host: connection)
+        with self.assertRaises(RemoteError):
+            service.scan_folders(make_host(), ["/data"], recursive=True)
 
 
 if __name__ == "__main__":
