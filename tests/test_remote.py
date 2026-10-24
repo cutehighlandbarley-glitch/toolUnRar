@@ -1,0 +1,297 @@
+"""远端 SSH/SFTP 解压的配置、命令拼接和结果处理测试。"""
+
+from __future__ import annotations
+
+import json
+import shlex
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+from tool_unrar.remote import (
+    CommandResult,
+    RemoteCancelled,
+    RemoteConfigError,
+    RemoteEntry,
+    RemoteError,
+    RemoteExtractOptions,
+    RemoteExtractionService,
+    RemoteHost,
+    RemoteHostStore,
+    RemoteToolError,
+    archive_stem,
+    archive_suffix,
+    build_extract_command,
+    command_summary,
+    host_from_mapping,
+    output_directory_for,
+    parse_tools,
+    quote,
+)
+
+
+class FakeConnection:
+    """可预测的 SSH/SFTP 替身，按命令前缀返回结果。"""
+
+    def __init__(
+        self,
+        tools=None,
+        entries=None,
+        file_exists=True,
+        extract_exit=0,
+        extract_stderr="",
+    ) -> None:
+        self.tools = {"7z": "/usr/bin/7z"} if tools is None else tools
+        self.entries = entries or []
+        self.file_exists = file_exists
+        self.extract_exit = extract_exit
+        self.extract_stderr = extract_stderr
+        self.commands = []
+        self.closed = False
+
+    def fingerprint(self) -> str:
+        return "SHA256:fake"
+
+    def server_version(self) -> str:
+        return "SSH-2.0-OpenSSH_9.6"
+
+    def home(self) -> str:
+        return "/home/tester"
+
+    def listdir(self, path):
+        if path != "/home/tester":
+            raise OSError("no such directory")
+        return list(self.entries)
+
+    def run(self, command, timeout=60.0, cancel=None):
+        self.commands.append(command)
+        if command.startswith("for t in"):
+            output = "".join("{0}={1}\n".format(name, path) for name, path in self.tools.items())
+            return CommandResult(0, output, "")
+        if command.startswith("test -f"):
+            return CommandResult(0, "OK" if self.file_exists else "MISSING", "")
+        if " x " in command:
+            return CommandResult(self.extract_exit, "", self.extract_stderr)
+        if command.startswith("rm -f"):
+            return CommandResult(0, "", "")
+        return CommandResult(0, "", "")
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def make_host(**overrides) -> RemoteHost:
+    values = dict(
+        host_id="host-1",
+        name="测试机",
+        address="192.0.2.10",
+        port=22,
+        username="tester",
+        password="secret",
+        default_path="/home/tester",
+        output_mode="subdir",
+        delete_after_success=False,
+    )
+    values.update(overrides)
+    return RemoteHost(**values)
+
+
+def entry(name, directory=False, size=0):
+    return RemoteEntry(
+        name=name,
+        path="/home/tester/" + name,
+        is_directory=directory,
+        size=size,
+        modified=0.0,
+        mode=0o040755 if directory else 0o100644,
+    )
+
+
+class ArchiveNameTests(unittest.TestCase):
+    def test_suffix_and_stem(self) -> None:
+        self.assertEqual(archive_suffix("movie.7z.001"), ".7z.001")
+        self.assertEqual(archive_stem("movie.7z.001"), "movie")
+        self.assertEqual(archive_stem("data.tar.gz"), "data")
+        self.assertEqual(archive_stem("notes.txt"), "notes.txt")
+        self.assertEqual(archive_suffix("notes.txt"), "")
+
+
+class RemoteHostTests(unittest.TestCase):
+    def test_store_round_trip_keeps_plaintext_and_fingerprint(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "remote_hosts.json"
+            store = RemoteHostStore(path)
+            host = store.upsert(
+                {
+                    "name": "机房",
+                    "address": "10.0.0.5",
+                    "username": "root",
+                    "password": "p@ss word",
+                }
+            )
+            self.assertTrue(path.is_file())
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(payload["hosts"][0]["password"], "p@ss word")
+            store.set_fingerprint(host.host_id, "SHA256:abc")
+            updated = store.upsert(
+                {
+                    "id": host.host_id,
+                    "name": "机房",
+                    "address": "10.0.0.5",
+                    "username": "root",
+                    "password": "p@ss word",
+                }
+            )
+            self.assertEqual(updated.fingerprint, "SHA256:abc")
+            self.assertEqual(len(store.load()), 1)
+            store.delete(host.host_id)
+            self.assertEqual(store.load(), ())
+
+    def test_host_requires_credentials_and_valid_port(self) -> None:
+        with self.assertRaises(RemoteConfigError):
+            host_from_mapping({"address": "10.0.0.5", "username": "root"})
+        with self.assertRaises(RemoteConfigError):
+            host_from_mapping(
+                {
+                    "address": "10.0.0.5",
+                    "username": "root",
+                    "password": "x",
+                    "port": 70000,
+                }
+            )
+        with self.assertRaises(RemoteConfigError):
+            host_from_mapping(
+                {
+                    "address": "ssh://10.0.0.5/path",
+                    "username": "root",
+                    "password": "x",
+                }
+            )
+
+
+class CommandTests(unittest.TestCase):
+    def test_paths_and_passwords_are_quoted_and_masked(self) -> None:
+        command = build_extract_command(
+            "7z", "/usr/bin/7z", "/srv/it's a dir/a b.7z", "/srv/out dir", "p a'ss"
+        )
+        self.assertIn(quote("/srv/it's a dir/a b.7z"), command)
+        self.assertIn("-p" + quote("p a'ss"), command)
+        self.assertLess(command.index(quote("/srv/out dir")), command.index("--"))
+        summary = command_summary(command)
+        self.assertIn("-p***", summary)
+        self.assertNotIn("p a'ss", summary)
+
+    def test_unrar_and_bsdtar_commands(self) -> None:
+        self.assertIn("unrar", build_extract_command("unrar", "/usr/bin/unrar", "/a.rar", "/out"))
+        self.assertNotIn("--", build_extract_command("unrar", "/usr/bin/unrar", "/a.rar", "/out"))
+        self.assertIn(
+            "-C " + quote("/out"),
+            build_extract_command("bsdtar", "/usr/bin/bsdtar", "/a.tar", "/out"),
+        )
+
+    def test_output_directory_modes(self) -> None:
+        archive = "/data/movie.7z.001"
+        self.assertEqual(
+            output_directory_for(make_host(), archive), "/data/movie"
+        )
+        self.assertEqual(
+            output_directory_for(make_host(output_mode="beside"), archive), "/data"
+        )
+        self.assertEqual(
+            output_directory_for(
+                make_host(output_mode="custom", output_directory="/extract"), archive
+            ),
+            "/extract/movie",
+        )
+
+
+class RemoteServiceTests(unittest.TestCase):
+    def test_probe_lists_tools_and_home(self) -> None:
+        connection = FakeConnection(
+            tools={"7z": "/usr/bin/7z", "unrar": "/usr/bin/unrar"}
+        )
+        service = RemoteExtractionService(connector=lambda host: connection)
+        result = service.probe(make_host())
+        self.assertEqual(result["home"], "/home/tester")
+        self.assertEqual(result["tool"], "7z")
+        self.assertEqual(result["tools"]["unrar"], "/usr/bin/unrar")
+        self.assertTrue(connection.closed)
+
+    def test_list_directory_marks_archives(self) -> None:
+        connection = FakeConnection(
+            entries=[entry("sub", True), entry("a.zip", size=10), entry("b.txt")]
+        )
+        service = RemoteExtractionService(connector=lambda host: connection)
+        result = service.list_directory(make_host(), "~")
+        self.assertEqual(result["path"], "/home/tester")
+        self.assertEqual(result["parent"], "/home")
+        names = [item["name"] for item in result["entries"]]
+        self.assertEqual(names, ["sub", "a.zip", "b.txt"])
+        self.assertTrue(result["entries"][1]["is_archive"])
+        self.assertFalse(result["entries"][2]["is_archive"])
+
+    def test_extract_success_deletes_source_when_requested(self) -> None:
+        connection = FakeConnection()
+        service = RemoteExtractionService(connector=lambda host: connection)
+        events = []
+        result = service.extract(
+            make_host(),
+            ["/home/tester/a.7z"],
+            RemoteExtractOptions(password="secret", delete_after_success=True),
+            emit=events.append,
+        )
+        self.assertEqual(result["succeeded"], 1)
+        self.assertEqual(result["failed"], 0)
+        self.assertEqual(result["results"][0]["output_directory"], "/home/tester/a")
+        self.assertIn("已删除源压缩包", result["results"][0]["message"])
+        self.assertTrue(any(command.startswith("rm -f") for command in connection.commands))
+        self.assertTrue(any(event["type"] == "remote_done" for event in events))
+        self.assertNotIn("secret", result["results"][0]["command"])
+
+    def test_extract_reports_wrong_password(self) -> None:
+        connection = FakeConnection(extract_exit=2, extract_stderr="Wrong password")
+        service = RemoteExtractionService(connector=lambda host: connection)
+        result = service.extract(
+            make_host(), ["/home/tester/a.7z"], RemoteExtractOptions(password="bad")
+        )
+        self.assertEqual(result["failed"], 1)
+        self.assertIn("密码不正确", result["results"][0]["message"])
+
+    def test_extract_without_password_hints_encrypted_archive(self) -> None:
+        connection = FakeConnection(extract_exit=2, extract_stderr="Enter password")
+        service = RemoteExtractionService(connector=lambda host: connection)
+        result = service.extract(make_host(), ["/home/tester/a.7z"], RemoteExtractOptions())
+        self.assertEqual(result["failed"], 1)
+        self.assertIn("填写密码", result["results"][0]["message"])
+
+    def test_missing_remote_file_and_missing_tool(self) -> None:
+        service = RemoteExtractionService(
+            connector=lambda host: FakeConnection(file_exists=False)
+        )
+        result = service.extract(make_host(), ["/home/tester/gone.7z"], RemoteExtractOptions())
+        self.assertEqual(result["failed"], 1)
+        self.assertIn("不存在", result["results"][0]["message"])
+
+        service = RemoteExtractionService(
+            connector=lambda host: FakeConnection(tools={})
+        )
+        with self.assertRaises(RemoteToolError):
+            service.extract(make_host(), ["/home/tester/a.7z"], RemoteExtractOptions())
+
+    def test_cancel_stops_before_next_archive(self) -> None:
+        connection = FakeConnection()
+        service = RemoteExtractionService(connector=lambda host: connection)
+        cancel = threading.Event()
+        cancel.set()
+        with self.assertRaises(RemoteCancelled):
+            service.extract(
+                make_host(),
+                ["/home/tester/a.7z", "/home/tester/b.7z"],
+                RemoteExtractOptions(),
+                cancel=cancel,
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

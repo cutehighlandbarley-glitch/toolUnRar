@@ -58,6 +58,14 @@ from .config import (
     validate_for_run,
 )
 from .extraction_history import ExtractionHistory, ExtractionHistoryError
+from .remote import (
+    RemoteConfigError,
+    RemoteError,
+    RemoteExtractOptions,
+    RemoteExtractionService,
+    RemoteHostKeyError,
+    RemoteHostStore,
+)
 from .download_junk import DownloadJunkOptions
 from .folder_monitor import (
     FolderMonitorError,
@@ -1702,6 +1710,157 @@ class NativeDirectoryOpener:
             ) from error
 
 
+class RemoteTask:
+    """远端解压后台任务：缓冲事件供页面按序号增量读取。"""
+
+    def __init__(self) -> None:
+        self.task_id = uuid.uuid4().hex
+        self.created_at = time.time()
+        self.events: List[Dict[str, Any]] = []
+        self.sequence = 0
+        self.status = "running"
+        self.error = ""
+        self.cancel = threading.Event()
+        self.thread: Optional[threading.Thread] = None
+        self._lock = threading.Lock()
+
+    def emit(self, event: Dict[str, Any]) -> None:
+        with self._lock:
+            self.sequence += 1
+            item = {"sequence": self.sequence, **event}
+            self.events.append(item)
+            if len(self.events) > 4000:
+                self.events = self.events[-2000:]
+            kind = item.get("type")
+            if kind == "remote_done":
+                self.status = "completed"
+            elif kind == "remote_error":
+                self.status = "failed"
+                self.error = str(item.get("message", ""))
+            elif kind == "remote_cancelled":
+                self.status = "cancelled"
+
+    def snapshot(self, after: int = 0) -> Dict[str, Any]:
+        with self._lock:
+            return {
+                "task_id": self.task_id,
+                "status": self.status,
+                "error": self.error,
+                "events": [event for event in self.events if event["sequence"] > after],
+            }
+
+
+class RemoteWebController:
+    """远端主机配置和 SSH 解压任务的网页接口。"""
+
+    def __init__(
+        self,
+        store: RemoteHostStore,
+        service: Optional[RemoteExtractionService] = None,
+        keep_tasks: int = 8,
+    ) -> None:
+        self.store = store
+        self.service = service or RemoteExtractionService()
+        self._tasks: Dict[str, RemoteTask] = {}
+        self._lock = threading.Lock()
+        self._keep_tasks = max(1, int(keep_tasks))
+
+    def hosts(self) -> Dict[str, Any]:
+        return {"hosts": [host.to_mapping() for host in self.store.load()]}
+
+    def save_host(self, data: Mapping[str, Any]) -> Dict[str, Any]:
+        host = self.store.upsert(dict(data))
+        return {"host": host.to_mapping(), **self.hosts()}
+
+    def delete_host(self, data: Mapping[str, Any]) -> Dict[str, Any]:
+        host_id = str(data.get("id", "")).strip()
+        if host_id:
+            self.store.delete(host_id)
+        return self.hosts()
+
+    def trust_host(self, data: Mapping[str, Any]) -> Dict[str, Any]:
+        host = self._host(data)
+        probe = self.service.probe(host)
+        self.store.set_fingerprint(host.host_id, str(probe.get("fingerprint", "")))
+        return {"fingerprint": probe.get("fingerprint", ""), "message": "已信任新的主机指纹"}
+
+    def probe(self, data: Mapping[str, Any]) -> Dict[str, Any]:
+        return self.service.probe(self._host(data))
+
+    def list_directory(self, data: Mapping[str, Any]) -> Dict[str, Any]:
+        host = self._host(data)
+        return self.service.list_directory(host, str(data.get("path", "~")))
+
+    def start_extract(self, data: Mapping[str, Any]) -> Dict[str, Any]:
+        host = self._host(data)
+        paths = data.get("paths")
+        if not isinstance(paths, list) or not paths:
+            raise RemoteError("请至少选择一个远端压缩包")
+        options = RemoteExtractOptions(
+            password=str(data.get("password", "")),
+            delete_after_success=bool(
+                data.get("delete_after_success", host.delete_after_success)
+            ),
+        )
+        task = RemoteTask()
+        with self._lock:
+            self._tasks[task.task_id] = task
+            self._prune_locked()
+
+        def worker() -> None:
+            try:
+                self.service.extract(
+                    host,
+                    [str(item) for item in paths],
+                    options,
+                    emit=task.emit,
+                    cancel=task.cancel,
+                )
+            except RemoteError as error:
+                kind = "remote_cancelled" if task.cancel.is_set() else "remote_error"
+                task.emit({"type": kind, "message": str(error)})
+            except Exception as error:  # pragma: no cover - 防御未知远端异常
+                task.emit(
+                    {
+                        "type": "remote_error",
+                        "message": "远端解压失败：{0}".format(error),
+                    }
+                )
+
+        task.thread = threading.Thread(
+            target=worker, name="remote-extract", daemon=True
+        )
+        task.thread.start()
+        return {"task_id": task.task_id, "status": task.status}
+
+    def task_snapshot(self, task_id: str, after: int = 0) -> Dict[str, Any]:
+        task = self._task(task_id)
+        return task.snapshot(max(0, int(after)))
+
+    def cancel_task(self, task_id: str) -> Dict[str, Any]:
+        task = self._task(task_id)
+        task.cancel.set()
+        return task.snapshot()
+
+    def _task(self, task_id: str) -> RemoteTask:
+        with self._lock:
+            task = self._tasks.get(task_id)
+        if task is None:
+            raise KeyError("远端解压任务不存在或已过期")
+        return task
+
+    def _host(self, data: Mapping[str, Any]):
+        host_id = str(data.get("host_id", "")).strip()
+        if not host_id:
+            raise RemoteConfigError("请选择远端主机")
+        return self.store.get(host_id)
+
+    def _prune_locked(self) -> None:
+        while len(self._tasks) > self._keep_tasks:
+            oldest = min(self._tasks.values(), key=lambda item: item.created_at)
+            self._tasks.pop(oldest.task_id, None)
+
+
 class ToolUnRarHTTPServer(ThreadingHTTPServer):
     """携带应用状态和本机会话凭据的 HTTP 服务。"""
 
@@ -1716,12 +1875,14 @@ class ToolUnRarHTTPServer(ThreadingHTTPServer):
         folder_tools: FolderToolService,
         netdisk_controller: NetdiskWebController,
         session_token: str,
+        remote_controller: Optional[RemoteWebController] = None,
     ) -> None:
         self.controller = controller
         self.cleanup_controller = cleanup_controller
         self.folder_monitor = folder_monitor
         self.folder_tools = folder_tools
         self.netdisk_controller = netdisk_controller
+        self.remote_controller = remote_controller
         self.session_token = session_token
         self.path_picker = NativePathPicker
         self.desktop_activate = None
@@ -1783,6 +1944,30 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, payload)
             except Exception as error:
                 self._send_error_json(HTTPStatus.INTERNAL_SERVER_ERROR, "本地记录读取失败：{0}".format(error))
+            return
+        if parsed.path in ("/api/remote/hosts", "/api/remote/task"):
+            if not self._require_authorization():
+                return
+            if self.server.remote_controller is None:
+                self._send_error_json(HTTPStatus.SERVICE_UNAVAILABLE, "远端解压未启用")
+                return
+            if parsed.path == "/api/remote/hosts":
+                self._send_json(HTTPStatus.OK, self.server.remote_controller.hosts())
+                return
+            query = parse_qs(parsed.query)
+            try:
+                after = int(query.get("after", ["0"])[0])
+            except ValueError:
+                after = 0
+            try:
+                self._send_json(
+                    HTTPStatus.OK,
+                    self.server.remote_controller.task_snapshot(
+                        query.get("task_id", [""])[0], after
+                    ),
+                )
+            except KeyError as error:
+                self._send_error_json(HTTPStatus.NOT_FOUND, str(error))
             return
         if parsed.path == "/api/desktop/activate" and self.server.desktop_activate is not None:
             self.server.desktop_activate()
@@ -2132,9 +2317,31 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
                     str(data.get("task_id", ""))
                 )
                 self._send_json(HTTPStatus.OK, result)
+            elif parsed.path == "/api/remote/hosts/save":
+                self._send_json(HTTPStatus.OK, self.server.remote_controller.save_host(data))
+            elif parsed.path == "/api/remote/hosts/delete":
+                self._send_json(HTTPStatus.OK, self.server.remote_controller.delete_host(data))
+            elif parsed.path == "/api/remote/hosts/trust":
+                self._send_json(HTTPStatus.OK, self.server.remote_controller.trust_host(data))
+            elif parsed.path == "/api/remote/probe":
+                self._send_json(HTTPStatus.OK, self.server.remote_controller.probe(data))
+            elif parsed.path == "/api/remote/list":
+                self._send_json(HTTPStatus.OK, self.server.remote_controller.list_directory(data))
+            elif parsed.path == "/api/remote/extract":
+                self._send_json(
+                    HTTPStatus.ACCEPTED,
+                    self.server.remote_controller.start_extract(data),
+                )
+            elif parsed.path == "/api/remote/cancel":
+                self._send_json(
+                    HTTPStatus.OK,
+                    self.server.remote_controller.cancel_task(str(data.get("task_id", ""))),
+                )
             else:
                 self._send_error_json(HTTPStatus.NOT_FOUND, "接口不存在")
         except (TaskConflictError, ProgressConflict) as error:
+            self._send_error_json(HTTPStatus.CONFLICT, str(error))
+        except RemoteHostKeyError as error:
             self._send_error_json(HTTPStatus.CONFLICT, str(error))
         except KeyError as error:
             self._send_error_json(HTTPStatus.NOT_FOUND, str(error))
@@ -2146,6 +2353,7 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
             NetdiskError,
             PathPickerError,
             WebsiteAuthError,
+            RemoteError,
             ValueError,
         ) as error:
             self._send_error_json(HTTPStatus.BAD_REQUEST, str(error))
@@ -2420,13 +2628,16 @@ def create_web_server(
         ),
     )
     session_token = secrets.token_urlsafe(32)
+    remote_controller = RemoteWebController(
+        RemoteHostStore(config_directory / "remote_hosts.json")
+    )
     active_folder_tools = folder_tool_service or FolderToolService(journal=journal)
     local_tools = LocalFileTools(journal, active_junk_library.get_quarantine_directory,
                                 excluded=(*journal.managed_paths(), *controller.queue.managed_paths(), *controller.password_statistics_paths(),
                                           *active_history.managed_paths(), *active_monitor_repository.managed_paths(), *active_junk_library.managed_paths(),
                                           *active_netdisk_controller.history.managed_paths(), *account_managed_paths,
                                           config_directory / "backups", config_directory / "config.json", settings.password_file,
-                                          config_directory / "cleanup_rules.json", config_directory / "desktop_profile", config_directory / "_desktop_runtime",
+                                          config_directory / "cleanup_rules.json", config_directory / "remote_hosts.json", config_directory / "desktop_profile", config_directory / "_desktop_runtime",
                                           config_directory / "backup_settings.json", config_directory / "pending_restore.json",
                                           *(config_directory / name for name in ("toolUnRar-Desktop.exe", "toolUnRar-Launcher.exe", "7z.exe", "7z.dll", "7zzs", "desktop.instance", "desktop_state.json", "desktop.log", "tool_unrar", "build", "tests", "scripts", "dist")),
                                           active_netdisk_controller.settings_store.path))
@@ -2442,6 +2653,7 @@ def create_web_server(
             active_folder_tools,
             active_netdisk_controller,
             session_token,
+            remote_controller,
         )
         server.local_tools = local_tools
         server.file_analysis = FileAnalysisService(lambda: (*local_tools.protected_paths, active_junk_library.get_quarantine_directory()))

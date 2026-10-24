@@ -538,3 +538,58 @@ body.is-compact :is(.extraction-input-panel, .folder-tools-workspace > .configur
   .section-heading h2 { font-size: 1.0625rem; }
   .button { padding-inline: 12px; }
 }
+
+/* 远程 SSH/SFTP 解压：主机列表、目录浏览和结果保持普通文档流，不悬浮遮挡。 */
+.remote-section { margin-top: 12px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+.remote-section[hidden] { display: none; }
+.remote-section-header { display: flex; align-items: center; gap: 10px; padding: 10px 14px 0; }
+.remote-toggle { margin-left: auto; }
+.remote-summary-title { display: flex; flex-direction: column; gap: 2px; margin-right: auto; }
+.remote-summary-title strong { font-size: .875rem; }
+.remote-summary-title small { color: var(--muted); font-size: .75rem; }
+.remote-content { display: grid; gap: 12px; padding: 10px 14px 14px; }
+.remote-host-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.remote-host-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.remote-host-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--brand-pale); }
+.remote-host-copy { display: grid; gap: 2px; min-width: 0; }
+.remote-host-copy strong { font-size: .8125rem; overflow-wrap: anywhere; }
+.remote-host-copy code { color: var(--muted); font-size: .75rem; overflow-wrap: anywhere; }
+.remote-host-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.remote-empty { padding: 12px; border: 1px dashed var(--line); border-radius: 10px; color: var(--muted); font-size: .8125rem; background: #fbfdff; }
+.remote-state-row { display: flex; align-items: flex-start; gap: 10px; }
+.remote-state-row .extension-state { flex: 1 1 auto; }
+.remote-host-form { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: #f8fbff; }
+.remote-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
+.remote-form-grid label { display: grid; gap: 4px; font-size: .75rem; }
+.remote-form-grid input, .remote-form-grid select, .remote-run-options input { min-width: 0; min-height: 32px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 7px; font: inherit; font-size: .8125rem; background: #fff; }
+.remote-check { display: flex; align-items: center; gap: 6px; font-size: .75rem; color: var(--muted); }
+.remote-check input { min-height: 0; width: 16px; height: 16px; }
+.remote-form-actions { display: flex; gap: 8px; }
+.remote-browser { display: grid; gap: 10px; }
+.remote-path-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; }
+.remote-path-input { min-height: 34px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 7px; font: inherit; font-size: .8125rem; }
+.remote-entry-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.remote-entry-list { display: grid; gap: 6px; max-height: 260px; overflow: auto; margin: 0; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: #fff; list-style: none; }
+.remote-entry { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 7px 8px; border: 1px solid transparent; border-radius: 8px; }
+.remote-entry:hover { background: var(--brand-pale); }
+.remote-entry-name { justify-self: start; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--brand-dark); font: inherit; font-size: .8125rem; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.remote-entry-name::before { content: "📁 "; }
+.remote-entry-check { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: .8125rem; }
+.remote-entry-check span { overflow-wrap: anywhere; }
+.remote-entry-file { color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
+.remote-entry-meta { color: var(--muted); font-size: .75rem; white-space: nowrap; }
+.remote-run-options { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.remote-run-options > label:first-child { display: grid; gap: 4px; font-size: .75rem; min-width: 180px; }
+.remote-progress { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--brand-pale); }
+.remote-results { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.remote-result { display: grid; gap: 3px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; font-size: .8125rem; }
+.remote-result[data-state="failed"] { border-color: #f0c8cc; background: var(--danger-soft); }
+.remote-result[data-state="success"] { border-color: #bfe6d4; background: var(--success-soft); }
+.remote-result-header { display: flex; justify-content: space-between; gap: 8px; }
+.remote-result-status { color: var(--muted); font-size: .75rem; }
+.remote-result-meta { color: var(--muted); font-size: .75rem; overflow-wrap: anywhere; }
+#remote-host-form[hidden], #remote-browser[hidden], #remote-progress[hidden], #remote-host-output-field[hidden], #remote-trust[hidden] { display: none; }
+@media (max-width: 640px) {
+  .remote-form-grid { grid-template-columns: minmax(0, 1fr); }
+  .remote-host-item { flex-direction: column; align-items: stretch; }
+}

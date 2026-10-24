@@ -18,6 +18,7 @@
     <script src="/app.js" defer></script>
     <script src="/workbench.js" defer></script>
     <script src="/file-analysis.js" defer></script>
+    <script src="/remote.js" defer></script>
   </head>
   <body>
     <div class="page-shell">
@@ -346,7 +347,7 @@
             </div>
 
             <div id="target-path-editor" class="field field-wide folder-list-editor extension-editor task-target-field">
-              <div class="extension-heading"><label for="target-path-add-input">待扫描文件夹</label><span id="target-path-hint" class="extension-count">0 个路径 · 最多 50 个</span></div>
+              <div class="extension-heading"><label for="target-path-add-input">待扫描文件夹</label><span id="target-path-hint" class="extension-count">0 个路径 · 最多 50 个</span><button id="remote-toggle" class="inline-action remote-toggle" type="button" aria-expanded="false" aria-controls="remote-section">远程解压（SSH/SFTP）</button></div>
               <ul id="target-path" class="extension-list folder-path-list" aria-label="待扫描文件夹列表"></ul>
               <div class="folder-path-add-action">
                 <textarea id="target-path-add-input" class="extension-add-input" rows="2" spellcheck="false" maxlength="65536" placeholder="输入或粘贴文件夹路径，回车添加" aria-describedby="target-path-state"></textarea>
@@ -355,6 +356,76 @@
               </div>
               <p id="target-path-state" class="extension-state" role="status">添加、编辑或移除后自动记住；仅修改任务列表，不删除文件夹。</p>
             </div>
+
+            <section id="remote-section" class="remote-section" hidden aria-label="远程解压">
+              <div class="remote-section-header">
+                <span class="remote-summary-title"><strong>远程解压（SSH/SFTP）</strong><small>登录服务器后直接在远端解压，压缩包不下载</small></span>
+                <span id="remote-state" class="state-pill" data-state="idle">未连接</span>
+                <button id="remote-close" class="inline-action" type="button">收起</button>
+              </div>
+              <div class="remote-content">
+                <div class="remote-host-header">
+                  <span id="remote-host-count" class="extension-count">0 台服务器</span>
+                  <button id="remote-add-host" class="button button-secondary" type="button">添加服务器</button>
+                </div>
+                <ul id="remote-host-list" class="remote-host-list" aria-label="远端服务器列表"></ul>
+                <div class="remote-state-row">
+                  <p id="remote-state-text" class="extension-state" role="status">请选择或添加一台服务器；密码只保存在本机。</p>
+                  <button id="remote-trust" class="inline-action" type="button" hidden>信任新指纹</button>
+                </div>
+
+                <form id="remote-host-form" class="remote-host-form" hidden>
+                  <input type="hidden" id="remote-host-id" />
+                  <div class="remote-form-grid">
+                    <label>名称<input id="remote-host-name" maxlength="80" placeholder="可选，默认使用地址" autocomplete="off" /></label>
+                    <label>IP / 域名<input id="remote-host-address" required autocomplete="off" spellcheck="false" /></label>
+                    <label>端口<input id="remote-host-port" type="number" min="1" max="65535" value="22" /></label>
+                    <label>用户名<input id="remote-host-username" required autocomplete="off" spellcheck="false" /></label>
+                    <label>密码<input id="remote-host-password" type="text" autocomplete="off" spellcheck="false" /></label>
+                    <label>私钥文件（可选）<input id="remote-host-key" autocomplete="off" spellcheck="false" placeholder="C:\Users\...\id_rsa" /></label>
+                    <label>默认目录<input id="remote-host-default-path" value="~" autocomplete="off" spellcheck="false" /></label>
+                    <label>输出方式<select id="remote-host-output-mode">
+                      <option value="subdir">压缩包旁同名子目录</option>
+                      <option value="beside">压缩包所在目录</option>
+                      <option value="custom">指定远端目录</option>
+                    </select></label>
+                    <label id="remote-host-output-field" hidden>远端输出目录<input id="remote-host-output-dir" autocomplete="off" spellcheck="false" /></label>
+                    <label class="remote-check"><input id="remote-host-delete" type="checkbox" /> 解压成功后删除源压缩包</label>
+                  </div>
+                  <div class="remote-form-actions">
+                    <button type="submit" class="button">保存服务器</button>
+                    <button id="remote-host-cancel" class="button button-secondary" type="button">取消</button>
+                  </div>
+                  <p id="remote-form-state" class="extension-state" role="status"></p>
+                </form>
+
+                <div id="remote-browser" class="remote-browser" hidden>
+                  <div class="remote-path-row">
+                    <button id="remote-up" class="button button-secondary" type="button">上级</button>
+                    <input id="remote-path" class="remote-path-input" aria-label="远端目录" autocomplete="off" spellcheck="false" />
+                    <button id="remote-refresh" class="button button-secondary" type="button">刷新</button>
+                  </div>
+                  <p id="remote-tools-state" class="extension-state" role="status"></p>
+                  <div class="remote-entry-toolbar">
+                    <button id="remote-select-all" class="inline-action" type="button">全选压缩包</button>
+                    <button id="remote-clear-selection" class="inline-action" type="button">清空选择</button>
+                    <span id="remote-selection-count" class="extension-count">已选 0 个</span>
+                  </div>
+                  <ul id="remote-entry-list" class="remote-entry-list" aria-label="远端目录内容"></ul>
+                  <div class="remote-run-options">
+                    <label>解压密码<input id="remote-password" type="text" autocomplete="off" spellcheck="false" placeholder="留空则按无密码解压" /></label>
+                    <label class="remote-check"><input id="remote-delete-source" type="checkbox" /> 解压成功后删除源压缩包</label>
+                    <button id="remote-start" class="button button-primary" type="button" disabled>开始远端解压</button>
+                    <button id="remote-cancel" class="button button-danger" type="button" hidden>停止</button>
+                  </div>
+                  <div id="remote-progress" class="remote-progress" hidden>
+                    <div class="progress-copy"><span id="remote-progress-label">准备中</span><strong id="remote-progress-value">0 / 0</strong></div>
+                    <div class="progress-track" aria-hidden="true"><div id="remote-progress-bar" class="progress-bar"></div></div>
+                  </div>
+                  <ul id="remote-results" class="remote-results" aria-label="远端解压结果"></ul>
+                </div>
+              </div>
+            </section>
           </section>
 
           <section class="panel task-panel" aria-labelledby="task-title">

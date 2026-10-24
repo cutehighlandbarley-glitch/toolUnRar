@@ -517,6 +517,41 @@ class LocalWebServerTests(unittest.TestCase):
             )
         self.assertEqual(context.exception.code, 400)
 
+    def test_remote_hosts_api_round_trip(self) -> None:
+        """远端主机配置通过本机接口保存、读取和删除，密码保持明文。"""
+
+        status, _, empty = self.request("/api/remote/hosts")
+        self.assertEqual(status, 200)
+        self.assertEqual(empty["hosts"], [])
+
+        status, _, saved = self.request(
+            "/api/remote/hosts/save",
+            method="POST",
+            payload={
+                "name": "测试机",
+                "address": "192.0.2.10",
+                "port": 22,
+                "username": "root",
+                "password": "secret",
+            },
+        )
+        self.assertEqual(status, 200)
+        host_id = saved["host"]["id"]
+        self.assertEqual(saved["host"]["password"], "secret")
+        self.assertEqual(saved["hosts"][0]["address"], "192.0.2.10")
+
+        status, _, listed = self.request("/api/remote/hosts")
+        self.assertEqual(status, 200)
+        self.assertEqual(listed["hosts"][0]["username"], "root")
+
+        status, _, deleted = self.request(
+            "/api/remote/hosts/delete",
+            method="POST",
+            payload={"id": host_id},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(deleted["hosts"], [])
+
     def test_browser_cookie_authorizes_clean_local_url(self) -> None:
         cookie_jar = CookieJar()
         opener = build_opener(
