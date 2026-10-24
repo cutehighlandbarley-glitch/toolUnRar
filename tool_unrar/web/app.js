@@ -701,7 +701,9 @@ function fillSettings(settings) {
   elements.extractToSubdirectory.checked = Boolean(settings.extract_to_subdirectory);
   elements.tryEmptyPassword.checked = Boolean(settings.try_empty_password);
   elements.deleteAfterSuccess.checked = Boolean(settings.delete_after_success);
-  elements.startButton.closest(".panel-primary-toolbar").querySelector(".primary-action-hint").textContent =
+  const toolbarHint = elements.startButton.closest(".panel-primary-toolbar").querySelector(".primary-action-hint");
+  const modeHint = toolbarHint.querySelector("#extract-mode-hint");
+  (modeHint || toolbarHint).textContent =
     settings.delete_after_success ? "沿用已保存设置 · 成功后删除源包" : "沿用已保存设置 · 成功后保留源包";
   elements.followSymlinks.checked = Boolean(settings.follow_symlinks);
   document.querySelector("#password-origin-url").value = settings.password_origin_url || "";

@@ -9,6 +9,8 @@
     entries: [],
     selected: new Set(),
     folders: [],
+    mode: "local",
+    localHint: "",
     busy: false,
     taskId: null,
     after: 0,
@@ -25,6 +27,11 @@
       section: "remote-section",
       toggle: "remote-toggle",
       close: "remote-close",
+      startButton: "start-button",
+      cancelButton: "cancel-button",
+      modeHint: "extract-mode-hint",
+      modeNote: "remote-mode-note",
+      modeOpen: "remote-mode-open",
       state: "remote-state",
       stateText: "remote-state-text",
       trust: "remote-trust",
@@ -99,6 +106,10 @@
     el.start.disabled = busy || remote.selected.size === 0 || !remote.toolName;
     el.cancel.disabled = false;
     el.cancel.hidden = !busy;
+    for (const radio of document.querySelectorAll('input[name="extract-mode"]')) {
+      radio.disabled = busy;
+    }
+    updateMainButtons();
   }
 
   function createButton(label, text, onClick, className = "inline-action") {
@@ -293,6 +304,7 @@
       }
       setState("已连接", "success");
       report(`已连接 ${host.address}；指纹 ${String(probe.fingerprint || "").slice(0, 24)}…`, "success");
+      setMode("remote");
     } catch (error) {
       handleError(error);
       if (error.status === 409 || /指纹/.test(error.message)) {
@@ -404,6 +416,7 @@
     el.start.disabled = remote.busy
       || (remote.selected.size + remote.folders.length) === 0
       || !remote.toolName;
+    updateMainButtons();
   }
 
   function renderFolders() {
@@ -581,6 +594,7 @@
     el.progress.hidden = true;
     renderFolders();
     setState("未连接", "idle");
+    updateMainButtons();
   }
 
   function selectAllArchives() {
@@ -635,17 +649,48 @@
     el.cancel.addEventListener("click", cancelExtract);
     el.toggle.addEventListener("click", () => setOpen(el.section.hidden));
     el.close.addEventListener("click", () => setOpen(false));
-    // 已连接服务器时，“浏览添加”改为远端文件夹选择；未连接时保留本地系统对话框。
+    el.modeOpen.addEventListener("click", () => setOpen(true));
+    remote.localHint = el.modeHint.textContent;
+    for (const radio of document.querySelectorAll('input[name="extract-mode"]')) {
+      radio.addEventListener("change", () => {
+        if (radio.checked) setMode(radio.value);
+      });
+    }
+    if (el.startButton) {
+      // 本地流程会按本地目录禁用按钮；远端模式下由这里维持正确的可用状态。
+      const observer = new MutationObserver(() => updateMainButtons());
+      observer.observe(el.startButton, { attributes: true, attributeFilter: ["disabled"] });
+    }
+    // 远端模式下“浏览添加”只走服务器；本地模式保留系统对话框。
     document.addEventListener(
       "click",
       (event) => {
+        const start = event.target.closest?.("#start-button");
+        if (start && remote.mode === "remote") {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          startExtract();
+          return;
+        }
+        const cancel = event.target.closest?.("#cancel-button");
+        if (cancel && remote.mode === "remote") {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          cancelExtract();
+          return;
+        }
+        if (remote.mode !== "remote") return;
         const button = event.target.closest?.(".picker-button");
-        if (!button || button.dataset.target !== "target-path" || !remote.host) return;
+        if (!button || button.dataset.target !== "target-path") return;
         event.preventDefault();
         event.stopImmediatePropagation();
         setOpen(true);
+        if (!remote.host) {
+          report("请先连接服务器；本地待扫描路径不会参与远端解压。", "neutral");
+          return;
+        }
         report(
-          "已连接服务器：请用“添加当前文件夹”把远端目录加入远端解压列表；断开服务器后浏览添加会恢复本地选择。",
+          "当前为远端解压：请用“添加当前文件夹”把服务器目录加入远端列表；切回本地解压后会恢复本地选择。",
           "neutral",
         );
         el.addFolder.focus();
@@ -654,6 +699,7 @@
     );
     renderFolders();
     loadHosts();
+    updateMainButtons();
   }
 
   function setOpen(open) {
@@ -663,6 +709,53 @@
       el.section.scrollIntoView({ block: "nearest" });
       if (!remote.hosts.length) loadHosts();
     }
+  }
+
+  function updateMainButtons() {
+    if (!el.startButton) return;
+    if (remote.mode !== "remote") {
+      el.startButton.textContent = "开始解压";
+      if (el.cancelButton) el.cancelButton.textContent = "停止任务";
+      return;
+    }
+    const ready = Boolean(
+      remote.host
+      && remote.toolName
+      && remote.selected.size + remote.folders.length > 0
+      && !remote.busy
+    );
+    if (el.startButton.disabled !== !ready) el.startButton.disabled = !ready;
+    el.startButton.textContent = remote.busy ? "远端解压中…" : "开始远端解压";
+    if (el.cancelButton) {
+      el.cancelButton.hidden = false;
+      if (el.cancelButton.disabled !== !remote.busy) el.cancelButton.disabled = !remote.busy;
+      el.cancelButton.textContent = remote.busy ? "停止远端解压" : "停止任务";
+    }
+  }
+
+  function setMode(mode) {
+    if (mode === remote.mode) {
+      updateMainButtons();
+      return;
+    }
+    remote.mode = mode === "remote" ? "remote" : "local";
+    document.body.classList.toggle("extract-remote-mode", remote.mode === "remote");
+    el.modeNote.hidden = remote.mode !== "remote";
+    const radio = document.querySelector(
+      `input[name="extract-mode"][value="${remote.mode}"]`,
+    );
+    if (radio) radio.checked = true;
+    if (remote.mode === "remote") {
+      remote.localHint = el.modeHint.textContent;
+      el.modeHint.textContent = "远端解压：压缩包在服务器上直接解压，本地待扫描路径不参与。";
+      setOpen(true);
+      if (!remote.host) {
+        report("请先连接服务器；本地待扫描路径不会参与远端解压。", "neutral");
+      }
+    } else {
+      el.modeHint.textContent = remote.localHint;
+    }
+    updateMainButtons();
   }
 
   window.addEventListener("DOMContentLoaded", init);

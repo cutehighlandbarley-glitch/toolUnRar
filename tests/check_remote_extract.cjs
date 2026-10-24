@@ -137,19 +137,20 @@ async function main() {
     assert.match(await page.locator("#remote-tools-state").textContent(), /7z/);
     assert.deepEqual(listRequests.slice(0, 1), ["/home/root"]);
 
-    // 已连接服务器时，“浏览添加”改为远端文件夹入口，不再打开本地系统对话框。
-    await page.locator("#target-path-editor .picker-button").click();
-    await page.waitForTimeout(150);
+    // 连接成功后自动切到远端模式：本地待扫描列表隐藏，主按钮改为远端解压。
+    assert.equal(await page.evaluate(() => document.body.classList.contains("extract-remote-mode")), true);
+    assert.equal(await page.locator("#target-path-editor").isVisible(), false);
+    assert.equal((await page.locator("#start-button").textContent()).trim(), "开始远端解压");
+    assert.equal(await page.locator("#remote-mode-note").isVisible(), true);
     assert.deepEqual(localPickCalls, []);
-    assert.equal(await page.locator("#remote-section").isVisible(), true);
 
     await page.getByRole("button", { name: "添加当前文件夹", exact: true }).click();
     assert.match(await page.locator("#remote-folder-list").innerText(), /\/home\/root/);
     assert.match(await page.locator("#remote-selection-count").textContent(), /1 个文件夹/);
 
     await page.getByRole("checkbox", { name: "选择压缩包 a.7z", exact: true }).check();
-    assert.equal(await page.locator("#remote-start").isEnabled(), true);
-    await page.locator("#remote-start").click();
+    await page.waitForFunction(() => !document.querySelector("#start-button").disabled);
+    await page.locator("#start-button").click();
     await page.waitForFunction(() => document.querySelectorAll("#remote-results .remote-result").length === 1);
     assert.match(await page.locator("#remote-results").innerText(), /解压成功/);
     assert.deepEqual(scanPayload.folders, ["/home/root"]);
@@ -157,6 +158,14 @@ async function main() {
     assert.deepEqual(extractPayload.paths, ["/home/root/a.7z"]);
     assert.equal(extractPayload.host_id, "h1");
     assert.match(await page.locator("#remote-state-text").textContent(), /成功 1 个/);
+    await page.screenshot({ path: path.join(output, "remote-mode.png") });
+
+    // 切回本地后，本地列表恢复，浏览添加重新走本地系统对话框。
+    await page.waitForFunction(() => !document.querySelector('input[name="extract-mode"][value="local"]').disabled);
+    await page.check('input[name="extract-mode"][value="local"]');
+    assert.equal(await page.locator("#target-path-editor").isVisible(), true);
+    assert.equal((await page.locator("#start-button").textContent()).trim(), "开始解压");
+    assert.equal(await page.locator("#remote-mode-note").isVisible(), false);
 
     await page.getByRole("button", { name: "编辑 测试服务器", exact: true }).click();
     await page.locator("#remote-host-default-path").fill("/data/in");

@@ -602,3 +602,13 @@ body.is-compact :is(.extraction-input-panel, .folder-tools-workspace > .configur
   .remote-path-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .remote-path-row .remote-path-input { grid-column: 1 / -1; order: -1; }
 }
+
+/* 解压方式选择：本地与远端互斥，远端模式隐藏本地待扫描列表。 */
+.extract-mode-switch { display: inline-flex; align-items: center; gap: 10px; margin-left: 10px; vertical-align: middle; }
+.extract-mode-switch label { display: inline-flex; align-items: center; gap: 4px; font-size: .75rem; color: var(--muted); cursor: pointer; }
+.extract-mode-switch input { width: 14px; height: 14px; min-height: 0; margin: 0; }
+.remote-mode-note { margin: 0 0 8px; padding: 7px 10px; border: 1px dashed var(--line); border-radius: 8px; background: var(--brand-pale); }
+body.extract-remote-mode #target-path-editor { display: none; }
+@media (max-width: 640px) {
+  .extract-mode-switch { display: flex; margin: 6px 0 0; }
+}

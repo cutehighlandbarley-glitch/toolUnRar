@@ -343,8 +343,15 @@
                 <button id="start-button" class="button button-primary" type="button">开始解压</button>
                 <button id="cancel-button" class="button button-danger" type="button" disabled>停止任务</button>
               </div>
-              <p class="primary-action-hint">仅扫描已启用的目录，处理进度在右侧实时显示。</p>
+              <p class="primary-action-hint"><span id="extract-mode-hint">仅扫描已启用的目录，处理进度在右侧实时显示。</span>
+                <span class="extract-mode-switch" role="radiogroup" aria-label="解压方式">
+                  <label><input type="radio" name="extract-mode" value="local" checked /> 本地解压</label>
+                  <label><input type="radio" name="extract-mode" value="remote" /> 远端解压</label>
+                </span>
+              </p>
             </div>
+
+            <p id="remote-mode-note" class="extension-state remote-mode-note" role="status" hidden>当前为远端解压：请在“远程解压”面板选择服务器和文件夹；本地待扫描路径不参与本次任务。<button id="remote-mode-open" class="inline-action" type="button">打开远程面板</button></p>
 
             <div id="target-path-editor" class="field field-wide folder-list-editor extension-editor task-target-field">
               <div class="extension-heading"><label for="target-path-add-input">待扫描文件夹</label><span id="target-path-hint" class="extension-count">0 个路径 · 最多 50 个</span><button id="remote-toggle" class="inline-action remote-toggle" type="button" aria-expanded="false" aria-controls="remote-section">远程解压（SSH/SFTP）</button></div>
