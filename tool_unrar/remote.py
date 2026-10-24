@@ -359,6 +359,7 @@ class SshConnection(Protocol):
     def server_version(self) -> str: ...
     def home(self) -> str: ...
     def listdir(self, path: str) -> List[RemoteEntry]: ...
+    def stat(self, path: str) -> int: ...
     def upload(self, local_path: Path, remote_path: str) -> None: ...
     def run(
         self, command: str, timeout: float = EXTRACT_TIMEOUT, cancel: Optional[threading.Event] = None
@@ -473,6 +474,9 @@ class ParamikoConnection:
         entries.sort(key=lambda item: (not item.is_directory, item.name.casefold()))
         return entries
 
+    def stat(self, path: str) -> int:
+        return int(self._open_sftp().stat(path).st_mode)
+
     def upload(self, local_path: Path, remote_path: str) -> None:
         sftp = self._open_sftp()
         try:
@@ -503,6 +507,14 @@ class ParamikoConnection:
             if channel.recv_stderr_ready():
                 stderr.extend(channel.recv_stderr(65536))
             if channel.exit_status_ready():
+                # 退出状态可能早于最后一段输出到达；等 EOF 再收尾，避免误判命令结果。
+                eof_deadline = time.monotonic() + 2.0
+                while time.monotonic() < eof_deadline and not channel.eof_received:
+                    if channel.recv_ready():
+                        stdout.extend(channel.recv(65536))
+                    if channel.recv_stderr_ready():
+                        stderr.extend(channel.recv_stderr(65536))
+                    time.sleep(0.02)
                 while channel.recv_ready():
                     stdout.extend(channel.recv(65536))
                 while channel.recv_stderr_ready():
@@ -588,6 +600,7 @@ def build_extract_command(
     archive: str,
     output_directory: str,
     password: str = "",
+    overwrite_mode: str = "skip",
 ) -> str:
     """生成远端解压命令；路径和密码全部经过 shell 转义。"""
 
@@ -596,33 +609,47 @@ def build_extract_command(
     quoted_output = quote(output_directory)
     quoted_password = quote(password)
     if tool_name in ("7z", "7zz", "7za"):
-        parts = [quoted_tool, "x", "-y", "-bd", "-bso0", "-bsp0", "-o" + quoted_output]
+        overwrite = {
+            "skip": "-aos",
+            "rename": "-aou",
+            "overwrite": "-aoa",
+        }.get(overwrite_mode, "-aos")
+        parts = [
+            quoted_tool, "x", "-y", "-bd", "-bso0", "-bsp0",
+            overwrite, "-o" + quoted_output,
+        ]
         if password:
             parts.append("-p" + quoted_password)
         parts.extend(["--", quoted_archive])
         return " ".join(parts) + " < /dev/null"
     if tool_name == "unrar":
-        parts = [quoted_tool, "x", "-o+", "-idq"]
+        overwrite = {
+            "skip": "-o-",
+            "rename": "-or",
+            "overwrite": "-o+",
+        }.get(overwrite_mode, "-o-")
+        parts = [quoted_tool, "x", overwrite, "-idq"]
         if password:
             parts.append("-p" + quoted_password)
         parts.extend([quoted_archive, quoted_output + "/"])
         return " ".join(parts) + " < /dev/null"
     if tool_name == "bsdtar":
-        return "{0} -xf {1} -C {2} < /dev/null".format(
-            quoted_tool, quoted_archive, quoted_output
+        keep = " -k" if overwrite_mode == "skip" else ""
+        return "{0} -xf {1}{2} -C {3} < /dev/null".format(
+            quoted_tool, quoted_archive, keep, quoted_output
         )
     raise RemoteToolError("不支持的远端解压工具：{0}".format(tool_name))
 
 
-def output_directory_for(host: RemoteHost, archive: str) -> str:
-    """按主机设置计算远端输出目录。"""
+def output_directory_for(
+    host: RemoteHost, archive: str, extract_to_subdirectory: bool = True
+) -> str:
+    """按本地一致的“是否解压到同名子目录”设置计算远端输出目录。"""
 
     parent = posixpath.dirname(archive) or "/"
-    stem = archive_stem(posixpath.basename(archive))
-    if host.output_mode == "beside":
+    if not extract_to_subdirectory:
         return parent
-    if host.output_mode == "custom" and host.output_directory:
-        return remote_join(host.output_directory, stem)
+    stem = archive_stem(posixpath.basename(archive))
     return remote_join(parent, stem)
 
 
@@ -641,9 +668,14 @@ def command_summary(command: str) -> str:
 
 @dataclass(frozen=True)
 class RemoteExtractOptions:
+    """与本地解压一致的选项：密码候选、覆盖方式、子目录和成功后删源。"""
+
     password: str = ""
     delete_after_success: bool = False
-    overwrite_mode: str = "rename"
+    overwrite_mode: str = "skip"
+    extract_to_subdirectory: bool = True
+    passwords: Tuple[str, ...] = ()
+    try_empty_password: bool = False
 
 
 class RemoteExtractionService:
@@ -894,7 +926,18 @@ class RemoteExtractionService:
         selected = [normalize_remote_path(item, "压缩包路径") for item in paths]
         if not selected:
             raise RemoteError("请至少选择一个远端压缩包")
-        password = normalize_password(options.password, "解压密码") if options.password else ""
+        candidates = [
+            normalize_password(item, "解压密码") for item in options.passwords
+        ]
+        if not candidates:
+            candidates = (
+                [normalize_password(options.password, "解压密码")]
+                if options.password
+                else [""]
+            )
+        if options.try_empty_password and "" not in candidates:
+            candidates.insert(0, "")
+        candidates = candidates[:50]
         connection = self._connect(host)
         results: List[Dict[str, Any]] = []
         succeeded = failed = 0
@@ -931,30 +974,57 @@ class RemoteExtractionService:
                     "tool": tool_name,
                     "message": "",
                     "command": "",
+                    "attempts": 0,
                     "duration": 0.0,
                 }
                 started = time.monotonic()
                 try:
                     self._ensure_remote_file(connection, archive)
-                    output = output_directory_for(host, archive)
-                    command = build_extract_command(
-                        tool_name, tool_path, archive, output, password
+                    output = output_directory_for(
+                        host, archive, options.extract_to_subdirectory
                     )
                     item["output_directory"] = output
-                    item["command"] = command_summary(command)
-                    if emit:
-                        emit(
-                            {
-                                "type": "remote_progress",
-                                "index": index,
-                                "total": len(selected),
-                                "path": archive,
-                                "stage": "正在远端解压",
-                                "output_directory": output,
-                            }
+                    success = False
+                    message = ""
+                    attempts = 0
+                    for attempt_password in candidates:
+                        if cancel is not None and cancel.is_set():
+                            raise RemoteCancelled("已取消远端解压")
+                        attempts += 1
+                        command = build_extract_command(
+                            tool_name,
+                            tool_path,
+                            archive,
+                            output,
+                            attempt_password,
+                            options.overwrite_mode,
                         )
-                    result = connection.run(command, timeout=EXTRACT_TIMEOUT, cancel=cancel)
-                    success, message = self._interpret_result(tool_name, result, password)
+                        item["command"] = command_summary(command)
+                        if emit:
+                            emit(
+                                {
+                                    "type": "remote_progress",
+                                    "index": index,
+                                    "total": len(selected),
+                                    "path": archive,
+                                    "stage": "正在远端解压"
+                                    + (
+                                        "（尝试第 {0} 个密码）".format(attempts)
+                                        if attempts > 1
+                                        else ""
+                                    ),
+                                    "output_directory": output,
+                                }
+                            )
+                        result = connection.run(
+                            command, timeout=EXTRACT_TIMEOUT, cancel=cancel
+                        )
+                        success, message = self._interpret_result(
+                            tool_name, result, attempt_password
+                        )
+                        if success or not self._is_password_failure(result):
+                            break
+                    item["attempts"] = attempts
                     item["status"] = "success" if success else "failed"
                     item["message"] = message
                     if success:
@@ -962,7 +1032,7 @@ class RemoteExtractionService:
                         if options.delete_after_success:
                             try:
                                 connection.run(
-                                    "rm -f -- {0}".format(quote(archive)),
+                                    "rm -f {0}".format(quote(archive)),
                                     timeout=LIST_TIMEOUT,
                                     cancel=cancel,
                                 )
@@ -1002,22 +1072,38 @@ class RemoteExtractionService:
         }
 
     @staticmethod
-    def _ensure_remote_file(connection: SshConnection, path: str) -> None:
-        result = connection.run(
-            'test -f -- {0} && echo OK || echo MISSING'.format(quote(path)),
-            timeout=LIST_TIMEOUT,
+    def _is_password_failure(result: CommandResult) -> bool:
+        if result.exit_code in (0, 1):
+            return False
+        output = (result.stdout + "\n" + result.stderr).casefold()
+        markers = (
+            "password", "encrypted", "密码", "口令",
+            "break signaled", "user stop", "enter password",
         )
-        if "OK" not in result.stdout:
-            raise RemoteError("远端文件不存在或不是普通文件：{0}".format(path))
+        return any(marker in output for marker in markers)
+
+    @staticmethod
+    def _ensure_remote_file(connection: SshConnection, path: str) -> None:
+        try:
+            mode = connection.stat(path)
+        except OSError as error:
+            raise RemoteError("远端文件不存在或无法读取：{0}".format(path)) from error
+        if not stat.S_ISREG(mode):
+            raise RemoteError("远端路径不是普通文件：{0}".format(path))
 
     @staticmethod
     def _interpret_result(tool_name: str, result: CommandResult, password: str) -> Tuple[bool, str]:
         output = (result.stdout + "\n" + result.stderr).strip()
+        folded = output.casefold()
         if result.exit_code in (0, 1):
             return True, "远端解压完成"
-        if "password" in output.casefold() or "密码" in output or "encrypted" in output.casefold():
+        password_markers = (
+            "password", "encrypted", "密码", "口令",
+            "break signaled", "user stop", "enter password",
+        )
+        if any(marker in folded for marker in password_markers):
             if not password:
-                return False, "压缩包可能已加密，请在远端解压设置中填写密码"
+                return False, "压缩包已加密，密码本中没有可用密码"
             return False, "密码不正确或压缩包已损坏"
         if "No space left" in output:
             return False, "远端磁盘空间不足"

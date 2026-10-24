@@ -6,10 +6,13 @@ import json
 import shlex
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from tool_unrar.models import AppSettings, OverwriteMode
+from tool_unrar.web_app import RemoteWebController
 from tool_unrar.remote import (
     CommandResult,
     RemoteCancelled,
@@ -49,6 +52,7 @@ class FakeConnection:
         find_exit=0,
         mkdir_exit=0,
         chmod_exit=0,
+        password_results=None,
     ) -> None:
         self.tools = {"7z": "/usr/bin/7z"} if tools is None else tools
         self.entries = entries or []
@@ -62,6 +66,7 @@ class FakeConnection:
         self.find_exit = find_exit
         self.mkdir_exit = mkdir_exit
         self.chmod_exit = chmod_exit
+        self.password_results = dict(password_results or {})
         self.commands = []
         self.uploads = []
         self.closed = False
@@ -79,6 +84,11 @@ class FakeConnection:
         if path != "/home/tester":
             raise OSError("no such directory")
         return list(self.entries)
+
+    def stat(self, path):
+        if not self.file_exists:
+            raise FileNotFoundError(path)
+        return 0o100644
 
     def upload(self, local_path, remote_path):
         if self.upload_error is not None:
@@ -112,6 +122,9 @@ class FakeConnection:
                 return CommandResult(0, "", "")
             return CommandResult(self.chmod_exit, "", "Operation not permitted")
         if " x " in command:
+            for key, (code, error) in self.password_results.items():
+                if "-p" + quote(key) in command:
+                    return CommandResult(code, "", error)
             return CommandResult(self.extract_exit, "", self.extract_stderr)
         if command.startswith("rm -f"):
             return CommandResult(0, "", "")
@@ -238,19 +251,24 @@ class CommandTests(unittest.TestCase):
             build_extract_command("bsdtar", "/usr/bin/bsdtar", "/a.tar", "/out"),
         )
 
+    def test_overwrite_switches_follow_local_settings(self) -> None:
+        skip = build_extract_command("7z", "/usr/bin/7z", "/a.7z", "/out", "", "skip")
+        rename = build_extract_command("7z", "/usr/bin/7z", "/a.7z", "/out", "", "rename")
+        overwrite = build_extract_command("7z", "/usr/bin/7z", "/a.7z", "/out", "", "overwrite")
+        self.assertIn("-aos", skip)
+        self.assertIn("-aou", rename)
+        self.assertIn("-aoa", overwrite)
+        self.assertIn("-o-", build_extract_command("unrar", "/usr/bin/unrar", "/a.rar", "/out", "", "skip"))
+        self.assertIn("-or", build_extract_command("unrar", "/usr/bin/unrar", "/a.rar", "/out", "", "rename"))
+        self.assertIn("-o+", build_extract_command("unrar", "/usr/bin/unrar", "/a.rar", "/out", "", "overwrite"))
+
     def test_output_directory_modes(self) -> None:
         archive = "/data/movie.7z.001"
         self.assertEqual(
             output_directory_for(make_host(), archive), "/data/movie"
         )
         self.assertEqual(
-            output_directory_for(make_host(output_mode="beside"), archive), "/data"
-        )
-        self.assertEqual(
-            output_directory_for(
-                make_host(output_mode="custom", output_directory="/extract"), archive
-            ),
-            "/extract/movie",
+            output_directory_for(make_host(), archive, False), "/data"
         )
 
 
@@ -297,6 +315,37 @@ class RemoteServiceTests(unittest.TestCase):
         self.assertTrue(any(event["type"] == "remote_done" for event in events))
         self.assertNotIn("secret", result["results"][0]["command"])
 
+    def test_password_candidates_retry_until_success(self) -> None:
+        connection = FakeConnection(
+            password_results={
+                "bad": (2, "Wrong password"),
+                "good": (0, ""),
+            }
+        )
+        service = RemoteExtractionService(connector=lambda host: connection)
+        result = service.extract(
+            make_host(),
+            ["/home/tester/a.7z"],
+            RemoteExtractOptions(passwords=("bad", "good")),
+        )
+        self.assertEqual(result["succeeded"], 1)
+        self.assertEqual(result["results"][0]["attempts"], 2)
+        self.assertIn("远端解压完成", result["results"][0]["message"])
+
+    def test_local_style_options_apply_to_remote_command(self) -> None:
+        connection = FakeConnection()
+        service = RemoteExtractionService(connector=lambda host: connection)
+        result = service.extract(
+            make_host(),
+            ["/data/movie.7z"],
+            RemoteExtractOptions(
+                overwrite_mode="overwrite",
+                extract_to_subdirectory=False,
+            ),
+        )
+        self.assertEqual(result["results"][0]["output_directory"], "/data")
+        self.assertIn("-aoa", result["results"][0]["command"])
+
     def test_extract_reports_wrong_password(self) -> None:
         connection = FakeConnection(extract_exit=2, extract_stderr="Wrong password")
         service = RemoteExtractionService(connector=lambda host: connection)
@@ -311,7 +360,7 @@ class RemoteServiceTests(unittest.TestCase):
         service = RemoteExtractionService(connector=lambda host: connection)
         result = service.extract(make_host(), ["/home/tester/a.7z"], RemoteExtractOptions())
         self.assertEqual(result["failed"], 1)
-        self.assertIn("填写密码", result["results"][0]["message"])
+        self.assertIn("密码本中没有可用密码", result["results"][0]["message"])
 
     def test_missing_remote_file_and_missing_tool(self) -> None:
         service = RemoteExtractionService(
@@ -512,6 +561,60 @@ class RemoteFolderScanTests(unittest.TestCase):
         service = RemoteExtractionService(connector=lambda host: connection)
         with self.assertRaises(RemoteError):
             service.scan_folders(make_host(), ["/data"], recursive=True)
+
+
+class RemoteControllerSettingsTests(unittest.TestCase):
+    def test_remote_options_follow_local_settings(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            password_file = root / "passwords.txt"
+            password_file.write_text("pw-one\n", encoding="utf-8")
+            settings = AppSettings(
+                target_path=None,
+                extensions=(".7z",),
+                password_file=password_file,
+                extract_to_subdirectory=False,
+                overwrite_mode=OverwriteMode.OVERWRITE,
+                try_empty_password=False,
+                delete_after_success=True,
+            )
+            store = RemoteHostStore(root / "remote_hosts.json")
+            host = store.upsert(
+                {
+                    "name": "测试",
+                    "address": "192.0.2.10",
+                    "username": "root",
+                    "password": "secret",
+                }
+            )
+            captured = {}
+
+            class FakeService:
+                def extract(self, host, paths, options, emit=None, cancel=None):
+                    captured["options"] = options
+                    if emit:
+                        emit({"type": "remote_done", "succeeded": 1, "failed": 0, "total": 1})
+                    return {"succeeded": 1, "failed": 0, "total": 1, "results": []}
+
+            controller = RemoteWebController(
+                store,
+                service=FakeService(),
+                settings_provider=lambda: settings,
+            )
+            task = controller.start_extract(
+                {"host_id": host.host_id, "paths": ["/data/a.7z"]}
+            )
+            for _ in range(100):
+                snapshot = controller.task_snapshot(task["task_id"])
+                if snapshot["status"] != "running":
+                    break
+                time.sleep(0.01)
+            options = captured["options"]
+            self.assertEqual(options.passwords, ("pw-one",))
+            self.assertEqual(options.overwrite_mode, "overwrite")
+            self.assertFalse(options.extract_to_subdirectory)
+            self.assertTrue(options.delete_after_success)
+            self.assertFalse(options.try_empty_password)
 
 
 if __name__ == "__main__":

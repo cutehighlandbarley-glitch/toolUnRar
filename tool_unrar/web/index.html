@@ -394,14 +394,8 @@
                     <label>远端工具路径（可选）<input id="remote-host-tool-path" autocomplete="off" spellcheck="false" placeholder="例如 /usr/bin/7z；留空自动检测" /></label>
                     <label class="remote-check remote-span"><input id="remote-host-auto-install" type="checkbox" checked /> 远端没有工具时自动上传并安装 7zzs（Linux x64）</label>
                     <label id="remote-host-tool-dir-field">工具安装目录<input id="remote-host-tool-dir" value="~/.local/bin" autocomplete="off" spellcheck="false" /></label>
-                    <label>输出方式<select id="remote-host-output-mode">
-                      <option value="subdir">压缩包旁同名子目录</option>
-                      <option value="beside">压缩包所在目录</option>
-                      <option value="custom">指定远端目录</option>
-                    </select></label>
-                    <label id="remote-host-output-field" hidden>远端输出目录<input id="remote-host-output-dir" autocomplete="off" spellcheck="false" /></label>
-                    <label class="remote-check"><input id="remote-host-delete" type="checkbox" /> 解压成功后删除源压缩包</label>
                   </div>
+                  <p class="extension-state">输出子目录、覆盖方式、密码本、空密码尝试和“成功后删除源包”均与本地解压设置一致。</p>
                   <div class="remote-form-actions">
                     <button type="submit" class="button">保存服务器</button>
                     <button id="remote-host-cancel" class="button button-secondary" type="button">取消</button>
@@ -432,8 +426,7 @@
                   </div>
                   <ul id="remote-entry-list" class="remote-entry-list" aria-label="远端目录内容"></ul>
                   <div class="remote-run-options">
-                    <label>解压密码<input id="remote-password" type="text" autocomplete="off" spellcheck="false" placeholder="留空则按无密码解压" /></label>
-                    <label class="remote-check"><input id="remote-delete-source" type="checkbox" /> 解压成功后删除源压缩包</label>
+                    <p class="extension-state remote-options-note">使用与本地解压一致的设置：输出子目录、覆盖方式、密码本与空密码尝试、成功后删除源包。</p>
                     <button id="remote-start" class="button button-primary" type="button" disabled>开始远端解压</button>
                     <button id="remote-cancel" class="button button-danger" type="button" hidden>停止</button>
                   </div>

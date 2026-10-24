@@ -1758,12 +1758,14 @@ class RemoteWebController:
         store: RemoteHostStore,
         service: Optional[RemoteExtractionService] = None,
         keep_tasks: int = 8,
+        settings_provider: Optional[Callable[[], AppSettings]] = None,
     ) -> None:
         self.store = store
         self.service = service or RemoteExtractionService()
         self._tasks: Dict[str, RemoteTask] = {}
         self._lock = threading.Lock()
         self._keep_tasks = max(1, int(keep_tasks))
+        self._settings_provider = settings_provider
 
     def hosts(self) -> Dict[str, Any]:
         return {"hosts": [host.to_mapping() for host in self.store.load()]}
@@ -1807,11 +1809,30 @@ class RemoteWebController:
         paths = data.get("paths")
         if not isinstance(paths, list) or not paths:
             raise RemoteError("请至少选择一个远端压缩包")
+        settings = self._settings_provider() if self._settings_provider else None
+        passwords: Tuple[str, ...] = ()
+        overwrite_mode = "skip"
+        extract_to_subdirectory = True
+        delete_after_success = bool(data.get("delete_after_success", False))
+        if settings is not None:
+            try:
+                book = PasswordBook.from_file(
+                    settings.password_file,
+                    include_no_password=settings.try_empty_password,
+                )
+                passwords = tuple(candidate.value for candidate in book)
+            except ValueError:
+                # 密码本缺失时仍允许解压无密码压缩包。
+                passwords = ("",) if settings.try_empty_password else ()
+            overwrite_mode = settings.overwrite_mode.value
+            extract_to_subdirectory = settings.extract_to_subdirectory
+            delete_after_success = settings.delete_after_success
         options = RemoteExtractOptions(
-            password=str(data.get("password", "")),
-            delete_after_success=bool(
-                data.get("delete_after_success", host.delete_after_success)
-            ),
+            passwords=passwords,
+            try_empty_password=settings.try_empty_password if settings else True,
+            delete_after_success=delete_after_success,
+            overwrite_mode=overwrite_mode,
+            extract_to_subdirectory=extract_to_subdirectory,
         )
         task = RemoteTask()
         with self._lock:
@@ -2642,7 +2663,8 @@ def create_web_server(
     )
     session_token = secrets.token_urlsafe(32)
     remote_controller = RemoteWebController(
-        RemoteHostStore(config_directory / "remote_hosts.json")
+        RemoteHostStore(config_directory / "remote_hosts.json"),
+        settings_provider=controller.get_settings_model,
     )
     active_folder_tools = folder_tool_service or FolderToolService(journal=journal)
     local_tools = LocalFileTools(journal, active_junk_library.get_quarantine_directory,

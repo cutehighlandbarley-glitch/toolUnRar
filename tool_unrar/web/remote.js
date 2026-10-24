@@ -52,10 +52,6 @@
       autoInstall: "remote-host-auto-install",
       toolDirField: "remote-host-tool-dir-field",
       toolDir: "remote-host-tool-dir",
-      outputMode: "remote-host-output-mode",
-      outputField: "remote-host-output-field",
-      outputDir: "remote-host-output-dir",
-      hostDelete: "remote-host-delete",
       cancelHost: "remote-host-cancel",
       browser: "remote-browser",
       path: "remote-path",
@@ -70,8 +66,6 @@
       clearSelection: "remote-clear-selection",
       selectionCount: "remote-selection-count",
       entryList: "remote-entry-list",
-      extractPassword: "remote-password",
-      deleteSource: "remote-delete-source",
       start: "remote-start",
       cancel: "remote-cancel",
       progress: "remote-progress",
@@ -186,9 +180,6 @@
       password: "",
       key_path: "",
       default_path: "~",
-      output_mode: "subdir",
-      output_directory: "",
-      delete_after_success: false,
       tool_path: "",
       auto_install_tool: true,
       tool_directory: "~/.local/bin",
@@ -206,10 +197,6 @@
     el.autoInstall.checked = values.auto_install_tool !== false;
     el.toolDir.value = values.tool_directory || "~/.local/bin";
     el.toolDirField.hidden = !el.autoInstall.checked;
-    el.outputMode.value = values.output_mode || "subdir";
-    el.outputDir.value = values.output_directory || "";
-    el.hostDelete.checked = Boolean(values.delete_after_success);
-    el.outputField.hidden = el.outputMode.value !== "custom";
     el.formState.textContent = host ? "修改后点击保存。" : "密码只保存在本机，界面按项目习惯明文显示。";
     el.formState.dataset.state = "neutral";
     el.form.hidden = false;
@@ -238,9 +225,6 @@
         tool_path: el.toolPath.value.trim(),
         auto_install_tool: el.autoInstall.checked,
         tool_directory: el.toolDir.value.trim() || "~/.local/bin",
-        output_mode: el.outputMode.value,
-        output_directory: el.outputDir.value.trim(),
-        delete_after_success: el.hostDelete.checked,
       };
       const data = await request("/api/remote/hosts/save", payload);
       closeForm();
@@ -496,8 +480,6 @@
       const task = await request("/api/remote/extract", {
         host_id: remote.host.id,
         paths,
-        password: el.extractPassword.value,
-        delete_after_success: el.deleteSource.checked,
       });
       remote.taskId = task.task_id;
       pollTask();
@@ -627,9 +609,6 @@
     el.addHost.addEventListener("click", () => openForm());
     el.cancelHost.addEventListener("click", closeForm);
     el.form.addEventListener("submit", saveHost);
-    el.outputMode.addEventListener("change", () => {
-      el.outputField.hidden = el.outputMode.value !== "custom";
-    });
     el.autoInstall.addEventListener("change", () => {
       el.toolDirField.hidden = !el.autoInstall.checked;
     });
