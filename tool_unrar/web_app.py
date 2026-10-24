@@ -1793,6 +1793,24 @@ class RemoteWebController:
         host = self._host(data)
         return self.service.list_directory(host, str(data.get("path", "~")))
 
+    def targets(self, host_id: str) -> Dict[str, Any]:
+        host = self.store.get(host_id)
+        data = self.store.targets(host.host_id)
+        return {"host_id": host.host_id, **data}
+
+    def save_targets(self, data: Mapping[str, Any]) -> Dict[str, Any]:
+        host = self._host(data)
+        paths = data.get("paths")
+        disabled = data.get("disabled", [])
+        if not isinstance(paths, list) or not isinstance(disabled, list):
+            raise RemoteConfigError("远端文件夹列表格式不正确")
+        result = self.store.save_targets(
+            host.host_id,
+            [str(item) for item in paths],
+            [str(item) for item in disabled],
+        )
+        return {"host_id": host.host_id, **result}
+
     def scan_folders(self, data: Mapping[str, Any]) -> Dict[str, Any]:
         host = self._host(data)
         folders = data.get("folders")
@@ -1806,14 +1824,18 @@ class RemoteWebController:
 
     def start_extract(self, data: Mapping[str, Any]) -> Dict[str, Any]:
         host = self._host(data)
-        paths = data.get("paths")
-        if not isinstance(paths, list) or not paths:
-            raise RemoteError("请至少选择一个远端压缩包")
+        paths = data.get("paths") or []
+        folders = data.get("folders") or []
+        if not isinstance(paths, list) or not isinstance(folders, list):
+            raise RemoteError("压缩包或文件夹列表格式不正确")
+        if not paths and not folders:
+            raise RemoteError("请至少添加一个远端文件夹或压缩包")
         settings = self._settings_provider() if self._settings_provider else None
         passwords: Tuple[str, ...] = ()
         overwrite_mode = "skip"
         extract_to_subdirectory = True
         delete_after_success = bool(data.get("delete_after_success", False))
+        recursive = True
         if settings is not None:
             try:
                 book = PasswordBook.from_file(
@@ -1827,6 +1849,7 @@ class RemoteWebController:
             overwrite_mode = settings.overwrite_mode.value
             extract_to_subdirectory = settings.extract_to_subdirectory
             delete_after_success = settings.delete_after_success
+            recursive = bool(settings.recursive)
         options = RemoteExtractOptions(
             passwords=passwords,
             try_empty_password=settings.try_empty_password if settings else True,
@@ -1841,9 +1864,34 @@ class RemoteWebController:
 
         def worker() -> None:
             try:
+                selected = [str(item) for item in paths]
+                if folders:
+                    task.emit(
+                        {
+                            "type": "remote_progress",
+                            "index": 0,
+                            "total": 0,
+                            "path": "",
+                            "stage": "正在扫描远端文件夹",
+                        }
+                    )
+                    scan = self.service.scan_folders(
+                        host, [str(item) for item in folders], recursive
+                    )
+                    selected.extend(item["path"] for item in scan["archives"])
+                    selected = list(dict.fromkeys(selected))
+                    task.emit({"type": "remote_scan_done", "total": len(selected)})
+                    if not selected:
+                        task.emit(
+                            {
+                                "type": "remote_error",
+                                "message": "这些远端文件夹里没有找到压缩包",
+                            }
+                        )
+                        return
                 self.service.extract(
                     host,
-                    [str(item) for item in paths],
+                    selected,
                     options,
                     emit=task.emit,
                     cancel=task.cancel,
@@ -1977,7 +2025,7 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
             except Exception as error:
                 self._send_error_json(HTTPStatus.INTERNAL_SERVER_ERROR, "本地记录读取失败：{0}".format(error))
             return
-        if parsed.path in ("/api/remote/hosts", "/api/remote/task"):
+        if parsed.path in ("/api/remote/hosts", "/api/remote/targets", "/api/remote/task"):
             if not self._require_authorization():
                 return
             if self.server.remote_controller is None:
@@ -1987,6 +2035,17 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, self.server.remote_controller.hosts())
                 return
             query = parse_qs(parsed.query)
+            if parsed.path == "/api/remote/targets":
+                try:
+                    self._send_json(
+                        HTTPStatus.OK,
+                        self.server.remote_controller.targets(
+                            query.get("host_id", [""])[0]
+                        ),
+                    )
+                except (KeyError, RemoteError) as error:
+                    self._send_error_json(HTTPStatus.BAD_REQUEST, str(error))
+                return
             try:
                 after = int(query.get("after", ["0"])[0])
             except ValueError:
@@ -2351,6 +2410,8 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, result)
             elif parsed.path == "/api/remote/hosts/save":
                 self._send_json(HTTPStatus.OK, self.server.remote_controller.save_host(data))
+            elif parsed.path == "/api/remote/targets":
+                self._send_json(HTTPStatus.OK, self.server.remote_controller.save_targets(data))
             elif parsed.path == "/api/remote/hosts/delete":
                 self._send_json(HTTPStatus.OK, self.server.remote_controller.delete_host(data))
             elif parsed.path == "/api/remote/hosts/trust":
@@ -2428,6 +2489,11 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
         except OSError:
             self.send_error(HTTPStatus.INTERNAL_SERVER_ERROR)
             return
+        if relative_name == "index.html":
+            # 页面版本号由服务端注入，避免每次发版忘记同步静态文本。
+            content = content.replace(
+                b"{{APP_VERSION}}", __version__.encode("ascii")
+            )
         extra_headers = None
         if relative_name == "index.html":
             extra_headers = {

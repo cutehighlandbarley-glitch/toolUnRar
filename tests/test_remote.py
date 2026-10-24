@@ -209,6 +209,41 @@ class RemoteHostTests(unittest.TestCase):
             store.delete(host.host_id)
             self.assertEqual(store.load(), ())
 
+    def test_remote_targets_are_stored_per_host(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "remote_hosts.json"
+            store = RemoteHostStore(path)
+            host = store.upsert(
+                {
+                    "name": "机房",
+                    "address": "10.0.0.5",
+                    "username": "root",
+                    "password": "pw",
+                }
+            )
+            saved = store.save_targets(
+                host.host_id,
+                ["/data/main", "/data/backup", "/data/main"],
+                ["/data/backup"],
+            )
+            self.assertEqual(saved["paths"], ["/data/main", "/data/backup"])
+            self.assertEqual(saved["disabled"], ["/data/backup"])
+            self.assertEqual(store.targets(host.host_id)["paths"], ["/data/main", "/data/backup"])
+
+            store.upsert(
+                {
+                    "id": host.host_id,
+                    "name": "机房",
+                    "address": "10.0.0.5",
+                    "username": "root",
+                    "password": "pw",
+                }
+            )
+            self.assertEqual(store.targets(host.host_id)["disabled"], ["/data/backup"])
+
+            store.delete(host.host_id)
+            self.assertEqual(store.targets(host.host_id)["paths"], [])
+
     def test_host_requires_credentials_and_valid_port(self) -> None:
         with self.assertRaises(RemoteConfigError):
             host_from_mapping({"address": "10.0.0.5", "username": "root"})
@@ -590,8 +625,17 @@ class RemoteControllerSettingsTests(unittest.TestCase):
             captured = {}
 
             class FakeService:
+                def scan_folders(self, host, folders, recursive):
+                    captured["folders"] = list(folders)
+                    captured["recursive"] = recursive
+                    return {
+                        "total": 1,
+                        "archives": [{"path": "/data/a.7z", "name": "a.7z"}],
+                    }
+
                 def extract(self, host, paths, options, emit=None, cancel=None):
                     captured["options"] = options
+                    captured["paths"] = list(paths)
                     if emit:
                         emit({"type": "remote_done", "succeeded": 1, "failed": 0, "total": 1})
                     return {"succeeded": 1, "failed": 0, "total": 1, "results": []}
@@ -602,7 +646,7 @@ class RemoteControllerSettingsTests(unittest.TestCase):
                 settings_provider=lambda: settings,
             )
             task = controller.start_extract(
-                {"host_id": host.host_id, "paths": ["/data/a.7z"]}
+                {"host_id": host.host_id, "paths": [], "folders": ["/data"]}
             )
             for _ in range(100):
                 snapshot = controller.task_snapshot(task["task_id"])
@@ -610,6 +654,9 @@ class RemoteControllerSettingsTests(unittest.TestCase):
                     break
                 time.sleep(0.01)
             options = captured["options"]
+            self.assertEqual(captured["folders"], ["/data"])
+            self.assertTrue(captured["recursive"])
+            self.assertEqual(captured["paths"], ["/data/a.7z"])
             self.assertEqual(options.passwords, ("pw-one",))
             self.assertEqual(options.overwrite_mode, "overwrite")
             self.assertFalse(options.extract_to_subdirectory)

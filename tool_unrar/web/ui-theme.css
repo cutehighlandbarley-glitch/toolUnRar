@@ -612,3 +612,7 @@ body.extract-remote-mode #target-path-editor { display: none; }
 @media (max-width: 640px) {
   .extract-mode-switch { display: flex; margin: 6px 0 0; }
 }
+
+/* 远端待扫描列表与本地列表同款；仅远端模式显示。 */
+#remote-target-path-editor[hidden] { display: none; }
+#remote-target-path-editor { margin-top: 0; }

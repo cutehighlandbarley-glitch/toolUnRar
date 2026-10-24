@@ -175,7 +175,7 @@ async function main() {
           return problems;
         });
         assert.deepEqual(issues, [], `${width} 像素下 ${feature} 路径列表应完整换行`);
-        await page.locator(`#${feature}-view .folder-list-editor`).first().screenshot({ path: path.join(output, `folder-list-${feature}-${width}.png`) });
+        await page.locator(`#${feature}-view .folder-list-editor:visible`).first().screenshot({ path: path.join(output, `folder-list-${feature}-${width}.png`) });
       }
     }
     assert.equal(posts.some((url) => /\/(?:start|cleanup\/(?:scan|clean)|folder-tools\/(?:scan|apply)|local-tools\/(?:scan|apply)|queue\/enqueue)$/.test(url)), false, "列表编辑不能执行文件任务");

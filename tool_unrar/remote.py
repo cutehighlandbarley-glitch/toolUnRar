@@ -55,6 +55,7 @@ OUTPUT_MODES = ("subdir", "beside", "custom")
 TOOL_CANDIDATES = ("7z", "7zz", "7za", "unrar", "bsdtar")
 DEFAULT_TOOL_DIRECTORY = "~/.local/bin"
 MAX_OUTPUT_BYTES = 64 * 1024
+MAX_REMOTE_TARGETS = 50
 TOOL_DETECT_COMMAND = (
     'for t in 7z 7zz 7za unrar bsdtar; do p=$(command -v "$t" 2>/dev/null) '
     '&& printf "%s=%s\\n" "$t" "$p"; done'
@@ -137,6 +138,31 @@ def remote_join(directory: str, name: str) -> str:
 
 def quote(value: str) -> str:
     return shlex.quote(value)
+
+
+def normalize_remote_targets(
+    paths: Sequence[str], disabled: Sequence[str]
+) -> Dict[str, List[str]]:
+    """校验并去重远端文件夹列表，disabled 里只保留仍存在的路径。"""
+
+    values: List[str] = []
+    seen = set()
+    for item in paths:
+        path = normalize_remote_path(item, "远端文件夹")
+        key = posixpath.normpath(path)
+        if key in seen:
+            continue
+        seen.add(key)
+        values.append(path)
+        if len(values) > MAX_REMOTE_TARGETS:
+            raise RemoteConfigError(
+                "每台服务器最多保存 {0} 个远端文件夹".format(MAX_REMOTE_TARGETS)
+            )
+    disabled_keys = {posixpath.normpath(str(item)) for item in disabled}
+    return {
+        "paths": values,
+        "disabled": [path for path in values if posixpath.normpath(path) in disabled_keys],
+    }
 
 
 @dataclass(frozen=True)
@@ -248,19 +274,43 @@ def host_from_mapping(data: Dict[str, Any]) -> RemoteHost:
 
 
 class RemoteHostStore:
-    """remote_hosts.json 的读写，保持明文、原子替换。"""
+    """remote_hosts.json 的读写，保持明文、原子替换，并保存每台主机的远端文件夹。"""
 
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
 
-    def load(self) -> Tuple[RemoteHost, ...]:
+    def _read_document(self) -> Dict[str, Any]:
         if not self.path.is_file():
-            return ()
+            return {"version": 1, "hosts": [], "targets": {}}
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as error:
             raise RemoteConfigError("无法读取远端主机配置：{0}".format(error)) from error
-        entries = data.get("hosts", []) if isinstance(data, dict) else []
+        if not isinstance(data, dict):
+            return {"version": 1, "hosts": [], "targets": {}}
+        data.setdefault("hosts", [])
+        data.setdefault("targets", {})
+        return data
+
+    def _write_document(self, document: Dict[str, Any]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(
+            prefix="remote_hosts-", suffix=".json", dir=str(self.path.parent)
+        )
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                json.dump(document, handle, ensure_ascii=False, indent=2)
+            os.replace(temporary, self.path)
+        except OSError as error:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+            raise RemoteConfigError("无法保存远端主机配置：{0}".format(error)) from error
+
+    def load(self) -> Tuple[RemoteHost, ...]:
+        data = self._read_document()
+        entries = data.get("hosts", [])
         hosts: List[RemoteHost] = []
         for entry in entries:
             if isinstance(entry, dict):
@@ -271,24 +321,27 @@ class RemoteHostStore:
         return tuple(hosts)
 
     def save(self, hosts: Sequence[RemoteHost]) -> None:
-        payload = {
-            "version": 1,
-            "hosts": [host.to_mapping() for host in hosts],
-        }
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        descriptor, temporary = tempfile.mkstemp(
-            prefix="remote_hosts-", suffix=".json", dir=str(self.path.parent)
-        )
-        try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                json.dump(payload, handle, ensure_ascii=False, indent=2)
-            os.replace(temporary, self.path)
-        except OSError as error:
-            try:
-                os.unlink(temporary)
-            except OSError:
-                pass
-            raise RemoteConfigError("无法保存远端主机配置：{0}".format(error)) from error
+        document = self._read_document()
+        document["version"] = 1
+        document["hosts"] = [host.to_mapping() for host in hosts]
+        self._write_document(document)
+
+    def targets(self, host_id: str) -> Dict[str, List[str]]:
+        document = self._read_document()
+        entry = document.get("targets", {}).get(host_id, {})
+        paths = [str(item) for item in entry.get("paths", []) if isinstance(item, str)]
+        disabled = [str(item) for item in entry.get("disabled", []) if isinstance(item, str)]
+        return {"paths": paths, "disabled": disabled}
+
+    def save_targets(
+        self, host_id: str, paths: Sequence[str], disabled: Sequence[str]
+    ) -> Dict[str, List[str]]:
+        self.get(host_id)
+        document = self._read_document()
+        normalized = normalize_remote_targets(paths, disabled)
+        document.setdefault("targets", {})[host_id] = normalized
+        self._write_document(document)
+        return normalized
 
     def upsert(self, data: Dict[str, Any]) -> RemoteHost:
         hosts = list(self.load())
@@ -312,8 +365,14 @@ class RemoteHostStore:
         raise RemoteConfigError("远端主机不存在")
 
     def delete(self, host_id: str) -> None:
-        hosts = [host for host in self.load() if host.host_id != host_id]
-        self.save(hosts)
+        document = self._read_document()
+        document["hosts"] = [
+            entry
+            for entry in document.get("hosts", [])
+            if not (isinstance(entry, dict) and str(entry.get("id", "")) == host_id)
+        ]
+        document.get("targets", {}).pop(host_id, None)
+        self._write_document(document)
 
     def set_fingerprint(self, host_id: str, fingerprint: str) -> RemoteHost:
         hosts = list(self.load())

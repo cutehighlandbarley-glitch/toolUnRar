@@ -355,9 +355,9 @@ def run_desktop(
                                 controls_in_document_flow: ['.quick-navigation', '.task-status-strip', '.connection-banner'].every(
                                     selector => getComputedStyle(document.querySelector(selector)).position === 'static'
                                 ),
-                                folder_lists_available: ['target-path', 'cleanup-target-paths', 'folder-tool-targets', 'queue-targets'].every(
+                                folder_lists_available: ['target-path', 'cleanup-target-paths', 'folder-tool-targets', 'queue-targets', 'remote-target-path'].every(
                                     id => document.getElementById(id)?.tagName === 'UL') &&
-                                    document.querySelectorAll('.folder-list-editor').length === 4 &&
+                                    document.querySelectorAll('.folder-list-editor').length === 5 &&
                                     Object.values(folderEditors).every(editor => Array.isArray(editor.values)),
                                 folder_switches_available: Object.values(folderEditors).every(editor =>
                                     Array.isArray(editor.disabledValues) && Array.isArray(editor.activeValues) &&

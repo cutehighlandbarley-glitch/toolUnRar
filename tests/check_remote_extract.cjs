@@ -37,6 +37,8 @@ async function main() {
     let extractPayload = null;
     let scanPayload = null;
     let savePayload = null;
+    let targets = { paths: [], disabled: [] };
+    let targetsPayload = null;
     const waitFor = async (predicate, timeout = 8000) => {
       const start = Date.now();
       while (Date.now() - start < timeout) {
@@ -70,6 +72,14 @@ async function main() {
             ],
           },
         });
+      }
+      if (name === "/api/remote/targets") {
+        if (request.method() === "GET") {
+          return route.fulfill({ json: { host_id: "h1", ...targets } });
+        }
+        targetsPayload = body;
+        targets = { paths: body.paths, disabled: body.disabled };
+        return route.fulfill({ json: { host_id: body.host_id, ...targets } });
       }
       if (name === "/api/remote/scan") {
         scanPayload = body;
@@ -120,6 +130,9 @@ async function main() {
     const dialogs = [];
     const localPickCalls = [];
     page.on("pageerror", (error) => errors.push(error.message));
+    page.on("console", (message) => {
+      if (message.type() === "error") console.error("浏览器错误:", message.text());
+    });
     page.on("dialog", (dialog) => { dialogs.push(dialog.message()); dialog.dismiss(); });
     page.on("request", (request) => {
       if (request.url().includes("/api/pick")) localPickCalls.push(request.url());
@@ -137,33 +150,39 @@ async function main() {
     assert.match(await page.locator("#remote-tools-state").textContent(), /7z/);
     assert.deepEqual(listRequests.slice(0, 1), ["/home/root"]);
 
-    // 连接成功后自动切到远端模式：本地待扫描列表隐藏，主按钮改为远端解压。
+    // 连接成功后自动切到远端模式：本地列表隐藏，远端列表复用同一套编辑器。
     assert.equal(await page.evaluate(() => document.body.classList.contains("extract-remote-mode")), true);
     assert.equal(await page.locator("#target-path-editor").isVisible(), false);
+    assert.equal(await page.locator("#remote-target-path-editor").isVisible(), true);
     assert.equal((await page.locator("#start-button").textContent()).trim(), "开始远端解压");
     assert.equal(await page.locator("#remote-mode-note").isVisible(), true);
     assert.deepEqual(localPickCalls, []);
 
     await page.getByRole("button", { name: "添加当前文件夹", exact: true }).click();
-    assert.match(await page.locator("#remote-folder-list").innerText(), /\/home\/root/);
+    await waitFor(() => targetsPayload !== null);
+    assert.deepEqual(targetsPayload.paths, ["/home/root"]);
+    assert.deepEqual(targetsPayload.disabled, []);
+    assert.match(await page.locator("#remote-target-path").innerText(), /\/home\/root/);
     assert.match(await page.locator("#remote-selection-count").textContent(), /1 个文件夹/);
 
-    await page.getByRole("checkbox", { name: "选择压缩包 a.7z", exact: true }).check();
     await page.waitForFunction(() => !document.querySelector("#start-button").disabled);
     await page.locator("#start-button").click();
     await page.waitForFunction(() => document.querySelectorAll("#remote-results .remote-result").length === 1);
+    await page.waitForFunction(() => document.querySelector("#summary-success").textContent === "1");
     assert.match(await page.locator("#remote-results").innerText(), /解压成功/);
-    assert.deepEqual(scanPayload.folders, ["/home/root"]);
-    assert.equal(scanPayload.recursive, true);
-    assert.deepEqual(extractPayload.paths, ["/home/root/a.7z"]);
+    assert.match(await page.locator("#event-log").innerText(), /解压成功/);
+    assert.equal(scanPayload, null);
+    assert.deepEqual(extractPayload.folders, ["/home/root"]);
+    assert.deepEqual(extractPayload.paths, []);
     assert.equal(extractPayload.host_id, "h1");
     assert.match(await page.locator("#remote-state-text").textContent(), /成功 1 个/);
     await page.screenshot({ path: path.join(output, "remote-mode.png") });
 
-    // 切回本地后，本地列表恢复，浏览添加重新走本地系统对话框。
+    // 切回本地后，本地列表恢复，远端列表隐藏。
     await page.waitForFunction(() => !document.querySelector('input[name="extract-mode"][value="local"]').disabled);
     await page.check('input[name="extract-mode"][value="local"]');
     assert.equal(await page.locator("#target-path-editor").isVisible(), true);
+    assert.equal(await page.locator("#remote-target-path-editor").isVisible(), false);
     assert.equal((await page.locator("#start-button").textContent()).trim(), "开始解压");
     assert.equal(await page.locator("#remote-mode-note").isVisible(), false);
 

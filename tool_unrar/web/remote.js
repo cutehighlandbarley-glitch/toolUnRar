@@ -8,13 +8,17 @@
     parent: "/",
     entries: [],
     selected: new Set(),
-    folders: [],
+    editor: null,
+    targetsTimer: null,
     mode: "local",
     localHint: "",
     busy: false,
     taskId: null,
     after: 0,
     timer: null,
+    succeeded: 0,
+    failed: 0,
+    total: 0,
     tools: null,
     toolName: "",
     fingerprint: "",
@@ -58,9 +62,6 @@
       up: "remote-up",
       refresh: "remote-refresh",
       addFolder: "remote-add-folder",
-      folderList: "remote-folder-list",
-      folderCount: "remote-folder-count",
-      recursive: "remote-recursive",
       toolsState: "remote-tools-state",
       selectAll: "remote-select-all",
       clearSelection: "remote-clear-selection",
@@ -258,8 +259,7 @@
     try {
       const probe = await request("/api/remote/probe", { host_id: host.id });
       if (!remote.host || remote.host.id !== host.id) {
-        remote.folders = [];
-        renderFolders();
+        if (remote.editor) remote.editor.setValues([]);
       }
       remote.host = host;
       remote.tools = probe.tools || {};
@@ -289,6 +289,7 @@
       setState("已连接", "success");
       report(`已连接 ${host.address}；指纹 ${String(probe.fingerprint || "").slice(0, 24)}…`, "success");
       setMode("remote");
+      loadTargets();
     } catch (error) {
       handleError(error);
       if (error.status === 409 || /指纹/.test(error.message)) {
@@ -395,61 +396,73 @@
     }
   }
 
+  function targetFolders() {
+    return remote.editor ? remote.editor.activeValues : [];
+  }
+
   function updateSelection() {
-    el.selectionCount.textContent = `已选 ${remote.selected.size} 个压缩包 · ${remote.folders.length} 个文件夹`;
+    const folders = targetFolders().length;
+    el.selectionCount.textContent = `已选 ${remote.selected.size} 个压缩包 · ${folders} 个文件夹`;
     el.start.disabled = remote.busy
-      || (remote.selected.size + remote.folders.length) === 0
+      || (remote.selected.size + folders) === 0
       || !remote.toolName;
     updateMainButtons();
   }
 
-  function renderFolders() {
-    el.folderList.replaceChildren();
-    el.folderCount.textContent = `${remote.folders.length} 个`;
-    if (!remote.folders.length) {
-      const empty = document.createElement("li");
-      empty.className = "remote-empty";
-      empty.textContent = "尚未添加远端文件夹；连接服务器后点击“添加当前文件夹”，或直接勾选下方压缩包。";
-      el.folderList.append(empty);
-    } else {
-      for (const folder of remote.folders) {
-        const item = document.createElement("li");
-        item.className = "remote-folder-item";
-        const code = document.createElement("code");
-        code.textContent = folder;
-        code.title = folder;
-        const remove = createButton(
-          `移除远端文件夹 ${folder}`,
-          "移除",
-          () => removeFolder(folder),
-        );
-        item.append(code, remove);
-        el.folderList.append(item);
-      }
+  function scheduleSaveTargets() {
+    if (remote.targetsTimer !== null) window.clearTimeout(remote.targetsTimer);
+    remote.targetsTimer = window.setTimeout(() => {
+      remote.targetsTimer = null;
+      saveTargets();
+    }, 400);
+    updateSelection();
+  }
+
+  async function saveTargets() {
+    if (!remote.host || !remote.editor) return;
+    try {
+      await request("/api/remote/targets", {
+        host_id: remote.host.id,
+        paths: remote.editor.values,
+        disabled: remote.editor.disabledValues,
+      });
+    } catch (error) {
+      report(`远端文件夹保存失败：${error.message}`, "error");
+    }
+  }
+
+  async function loadTargets() {
+    if (!remote.host || !remote.editor) return;
+    try {
+      const data = await api(
+        `/api/remote/targets?host_id=${encodeURIComponent(remote.host.id)}`,
+      );
+      remote.editor.setValues(data.paths || [], data.disabled || []);
+    } catch (error) {
+      report(`远端文件夹读取失败：${error.message}`, "error");
     }
     updateSelection();
   }
 
   function addCurrentFolder() {
-    if (!remote.host) return;
+    if (!remote.host || !remote.editor) return;
     const folder = remote.path || el.path.value.trim();
     if (!folder) return;
-    if (!remote.folders.includes(folder)) remote.folders.push(folder);
-    renderFolders();
-    report(`已添加远端文件夹 ${folder}；开始解压时会先扫描其中的压缩包。`, "success");
-  }
-
-  function removeFolder(folder) {
-    remote.folders = remote.folders.filter((item) => item !== folder);
-    renderFolders();
-    report(`已从远端列表移除 ${folder}，不会删除服务器文件。`, "success");
+    remote.editor.addPaths([folder]);
+    report(
+      `已加入远端待扫描列表：${folder}；开始解压时会先扫描其中的压缩包。`,
+      "success",
+    );
   }
 
   async function startExtract() {
     if (!remote.host || remote.busy) return;
-    const folders = [...remote.folders];
-    let paths = [...remote.selected];
-    if (!folders.length && !paths.length) return;
+    const folders = targetFolders();
+    const paths = [...remote.selected];
+    if (!folders.length && !paths.length) {
+      report("请先在远端列表添加文件夹，或勾选要解压的压缩包。", "error");
+      return;
+    }
     setBusy(true);
     setState("解压中", "running");
     el.progress.hidden = false;
@@ -457,29 +470,16 @@
     el.progressValue.textContent = `0 / ${paths.length}`;
     el.progressBar.style.width = "0%";
     el.results.replaceChildren();
+    resetRemoteTaskPanel(folders.length ? "正在扫描远端文件夹" : "准备远端解压");
     remote.after = 0;
+    remote.succeeded = 0;
+    remote.failed = 0;
+    remote.total = paths.length;
     try {
-      if (folders.length) {
-        setState("扫描远端", "running");
-        const scan = await request("/api/remote/scan", {
-          host_id: remote.host.id,
-          folders,
-          recursive: el.recursive.checked,
-        });
-        paths = [...new Set(paths.concat((scan.archives || []).map((item) => item.path)))];
-        if (!paths.length) {
-          el.progress.hidden = true;
-          report("这些远端文件夹里没有找到压缩包；可勾选“包含子文件夹”或改选其他目录。", "error");
-          setState("已连接", "success");
-          setBusy(false);
-          return;
-        }
-        el.progressLabel.textContent = `已找到 ${paths.length} 个压缩包，准备解压`;
-        el.progressValue.textContent = `0 / ${paths.length}`;
-      }
       const task = await request("/api/remote/extract", {
         host_id: remote.host.id,
         paths,
+        folders,
       });
       remote.taskId = task.task_id;
       pollTask();
@@ -488,6 +488,56 @@
       finishTask();
     }
   }
+
+  function remoteTaskElements() {
+    return {
+      state: document.getElementById("task-state"),
+      label: document.getElementById("progress-label"),
+      value: document.getElementById("progress-value"),
+      bar: document.getElementById("progress-bar"),
+      total: document.getElementById("summary-total"),
+      success: document.getElementById("summary-success"),
+      failed: document.getElementById("summary-failed"),
+      log: document.getElementById("event-log"),
+    };
+  }
+
+  function resetRemoteTaskPanel(label) {
+    const nodes = remoteTaskElements();
+    if (!nodes.state) return;
+    nodes.state.textContent = "远端解压中";
+    nodes.state.dataset.state = "running";
+    nodes.label.textContent = label || "准备远端解压";
+    nodes.value.textContent = "0 / 0";
+    nodes.bar.style.width = "0%";
+    nodes.total.textContent = "0";
+    nodes.success.textContent = "0";
+    nodes.failed.textContent = "0";
+    if (nodes.log) nodes.log.replaceChildren();
+  }
+
+  function updateRemoteTaskPanel(stage, current, total) {
+    const nodes = remoteTaskElements();
+    if (!nodes.state) return;
+    if (stage) nodes.label.textContent = stage;
+    if (total > 0) {
+      nodes.value.textContent = `${current} / ${total}`;
+      nodes.bar.style.width = `${Math.min(100, Math.round((current / total) * 100))}%`;
+    } else {
+      nodes.value.textContent = "—";
+      nodes.bar.style.width = "0%";
+    }
+    nodes.total.textContent = String(Math.max(remote.total, total));
+    nodes.success.textContent = String(remote.succeeded);
+    nodes.failed.textContent = String(remote.failed);
+  }
+
+  function appendRemoteLog(message, tone, label) {
+    if (typeof appendLog === "function") {
+      appendLog(message, tone, { label: label });
+    }
+  }
+
 
   async function pollTask() {
     if (!remote.taskId) return;
@@ -506,9 +556,16 @@
       if (snapshot.status === "failed") {
         report(snapshot.error || "远端解压失败", "error");
         setState("失败", "error");
+        const nodes = remoteTaskElements();
+        nodes.state.textContent = "远端解压失败";
+        nodes.state.dataset.state = "error";
+        appendRemoteLog(snapshot.error || "远端解压失败", "error", "远端解压失败");
       } else if (snapshot.status === "cancelled") {
         report("已取消远端解压；已经完成的压缩包不受影响。", "neutral");
         setState("已取消", "idle");
+        const nodes = remoteTaskElements();
+        nodes.state.textContent = "已取消";
+        nodes.state.dataset.state = "idle";
       } else {
         setState("完成", "success");
       }
@@ -521,23 +578,41 @@
 
   function applyEvent(event) {
     if (event.type === "remote_progress") {
-      el.progressLabel.textContent = `${event.stage}：${(event.path || "").split("/").pop()}`;
+      const label = `${event.stage || "远端解压"}${event.path ? `：${String(event.path).split("/").pop()}` : ""}`;
+      el.progressLabel.textContent = label;
       el.progressValue.textContent = `${Number(event.index) + 1} / ${Number(event.total) || 0}`;
       const total = Number(event.total) || 1;
       el.progressBar.style.width = `${Math.round(((Number(event.index) + 1) / total) * 100)}%`;
+      updateRemoteTaskPanel(label, Number(event.index) + 1, Number(event.total) || 0);
+    } else if (event.type === "remote_scan_done") {
+      remote.total = Number(event.total) || 0;
+      updateRemoteTaskPanel(`找到 ${remote.total} 个压缩包`, 0, remote.total);
+      appendRemoteLog(`已扫描到 ${remote.total} 个压缩包`, "neutral", "远端扫描");
     } else if (event.type === "remote_result") {
+      if (event.status === "success") remote.succeeded += 1;
+      else remote.failed += 1;
+      remote.total = Math.max(remote.total, remote.succeeded + remote.failed);
+      const name = String(event.path || "").split("/").pop();
+      appendRemoteLog(
+        event.status === "success"
+          ? `${name} 解压成功 → ${event.output_directory || "已解压"}`
+          : `${name} 失败：${event.message || "未知错误"}`,
+        event.status === "success" ? "success" : "error",
+        event.status === "success" ? "解压成功" : "解压失败",
+      );
+      updateRemoteTaskPanel("", remote.succeeded + remote.failed, remote.total);
       const item = document.createElement("li");
       item.className = "remote-result";
       item.dataset.state = event.status;
       const header = document.createElement("div");
       header.className = "remote-result-header";
-      const name = document.createElement("strong");
-      name.textContent = String(event.path || "").split("/").pop();
-      name.title = event.path || "";
+      const title = document.createElement("strong");
+      title.textContent = name;
+      title.title = event.path || "";
       const status = document.createElement("span");
       status.className = "remote-result-status";
       status.textContent = event.status === "success" ? "解压成功" : "失败";
-      header.append(name, status);
+      header.append(title, status);
       const meta = document.createElement("div");
       meta.className = "remote-result-meta";
       meta.textContent = event.status === "success"
@@ -547,6 +622,18 @@
       el.results.append(item);
     } else if (event.type === "remote_done") {
       report(`远端解压完成：成功 ${event.succeeded} 个，失败 ${event.failed} 个。`, event.failed ? "error" : "success");
+      remote.succeeded = Number(event.succeeded) || remote.succeeded;
+      remote.failed = Number(event.failed) || remote.failed;
+      remote.total = Number(event.total) || remote.total;
+      const nodes = remoteTaskElements();
+      nodes.state.textContent = event.failed ? "完成（有失败）" : "远端解压完成";
+      nodes.state.dataset.state = event.failed ? "error" : "success";
+      nodes.success.textContent = String(remote.succeeded);
+      nodes.failed.textContent = String(remote.failed);
+      nodes.total.textContent = String(remote.total);
+      nodes.label.textContent = "远端解压完成";
+      nodes.value.textContent = `${remote.succeeded + remote.failed} / ${remote.total}`;
+      nodes.bar.style.width = "100%";
     }
   }
 
@@ -570,12 +657,12 @@
     remote.toolName = "";
     remote.entries = [];
     remote.selected.clear();
-    remote.folders = [];
+    if (remote.editor) remote.editor.setValues([]);
     el.browser.hidden = true;
     el.results.replaceChildren();
     el.progress.hidden = true;
-    renderFolders();
     setState("未连接", "idle");
+    updateSelection();
     updateMainButtons();
   }
 
@@ -640,7 +727,13 @@
       const observer = new MutationObserver(() => updateMainButtons());
       observer.observe(el.startButton, { attributes: true, attributeFilter: ["disabled"] });
     }
-    // 远端模式下“浏览添加”只走服务器；本地模式保留系统对话框。
+    if (typeof FolderListEditor !== "undefined") {
+      remote.editor = new FolderListEditor(
+        document.getElementById("remote-target-path-editor"),
+        { onChange: scheduleSaveTargets },
+      );
+    }
+    // 远端模式下“浏览添加”打开服务器面板；本地模式保留系统对话框。
     document.addEventListener(
       "click",
       (event) => {
@@ -660,7 +753,7 @@
         }
         if (remote.mode !== "remote") return;
         const button = event.target.closest?.(".picker-button");
-        if (!button || button.dataset.target !== "target-path") return;
+        if (!button || button.dataset.target !== "remote-target-path") return;
         event.preventDefault();
         event.stopImmediatePropagation();
         setOpen(true);
@@ -669,14 +762,14 @@
           return;
         }
         report(
-          "当前为远端解压：请用“添加当前文件夹”把服务器目录加入远端列表；切回本地解压后会恢复本地选择。",
+          "当前为远端解压：请在服务器目录中导航，然后点击“添加当前文件夹”。",
           "neutral",
         );
         el.addFolder.focus();
       },
       true,
     );
-    renderFolders();
+    updateSelection();
     loadHosts();
     updateMainButtons();
   }
@@ -700,7 +793,7 @@
     const ready = Boolean(
       remote.host
       && remote.toolName
-      && remote.selected.size + remote.folders.length > 0
+      && remote.selected.size + targetFolders().length > 0
       && !remote.busy
     );
     if (el.startButton.disabled !== !ready) el.startButton.disabled = !ready;
@@ -720,6 +813,8 @@
     remote.mode = mode === "remote" ? "remote" : "local";
     document.body.classList.toggle("extract-remote-mode", remote.mode === "remote");
     el.modeNote.hidden = remote.mode !== "remote";
+    const editorRoot = document.getElementById("remote-target-path-editor");
+    if (editorRoot) editorRoot.hidden = remote.mode !== "remote";
     const radio = document.querySelector(
       `input[name="extract-mode"][value="${remote.mode}"]`,
     );
@@ -730,10 +825,15 @@
       setOpen(true);
       if (!remote.host) {
         report("请先连接服务器；本地待扫描路径不会参与远端解压。", "neutral");
+      } else {
+        loadTargets();
       }
-    } else {
-      el.modeHint.textContent = remote.localHint;
+    } else if (remote.targetsTimer !== null) {
+      window.clearTimeout(remote.targetsTimer);
+      remote.targetsTimer = null;
+      saveTargets();
     }
+    updateSelection();
     updateMainButtons();
   }
 

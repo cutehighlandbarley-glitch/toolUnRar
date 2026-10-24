@@ -55,7 +55,7 @@
           <div class="system-status">
             <span class="status-pulse" aria-hidden="true"></span>
             <span><small>本机服务</small><strong>连接正常</strong></span>
-            <b>v5.16.0</b>
+            <b>v{{APP_VERSION}}</b>
           </div>
           <div class="archive-visual" aria-hidden="true">
             <span class="archive-sheet archive-sheet-back"></span>
@@ -351,7 +351,18 @@
               </p>
             </div>
 
-            <p id="remote-mode-note" class="extension-state remote-mode-note" role="status" hidden>当前为远端解压：请在“远程解压”面板选择服务器和文件夹；本地待扫描路径不参与本次任务。<button id="remote-mode-open" class="inline-action" type="button">打开远程面板</button></p>
+            <p id="remote-mode-note" class="extension-state remote-mode-note" role="status" hidden>当前为远端解压：在下方列表添加服务器文件夹；设置与本地一致。<button id="remote-mode-open" class="inline-action" type="button">打开远程面板</button></p>
+
+            <div id="remote-target-path-editor" class="field field-wide folder-list-editor extension-editor task-target-field" hidden>
+              <div class="extension-heading"><label for="remote-target-path-add-input">远端待扫描文件夹</label><span id="remote-target-path-hint" class="extension-count">0 个路径 · 最多 50 个</span></div>
+              <ul id="remote-target-path" class="extension-list folder-path-list" aria-label="远端待扫描文件夹列表"></ul>
+              <div class="folder-path-add-action">
+                <textarea id="remote-target-path-add-input" class="extension-add-input" rows="2" spellcheck="false" maxlength="65536" placeholder="输入或粘贴远端路径，回车添加" aria-describedby="remote-target-path-state"></textarea>
+                <button class="button button-secondary extension-add-button" type="button">添加路径</button>
+                <button class="button button-secondary picker-button" data-kind="target" data-target="remote-target-path" data-append-lines="true" type="button">浏览添加</button>
+              </div>
+              <p id="remote-target-path-state" class="extension-state" role="status">按服务器分别记住；关闭的路径不参与远端扫描，编辑只改列表。</p>
+            </div>
 
             <div id="target-path-editor" class="field field-wide folder-list-editor extension-editor task-target-field">
               <div class="extension-heading"><label for="target-path-add-input">待扫描文件夹</label><span id="target-path-hint" class="extension-count">0 个路径 · 最多 50 个</span><button id="remote-toggle" class="inline-action remote-toggle" type="button" aria-expanded="false" aria-controls="remote-section">远程解压（SSH/SFTP）</button></div>
@@ -411,14 +422,7 @@
                     <button id="remote-add-folder" class="button button-secondary" type="button">添加当前文件夹</button>
                   </div>
                   <p id="remote-tools-state" class="extension-state" role="status"></p>
-                  <div class="remote-folder-targets">
-                    <div class="extension-heading">
-                      <label>远端待处理文件夹</label>
-                      <span id="remote-folder-count" class="extension-count">0 个</span>
-                      <label class="remote-check"><input id="remote-recursive" type="checkbox" checked /> 包含子文件夹</label>
-                    </div>
-                    <ul id="remote-folder-list" class="remote-folder-list" aria-label="远端待处理文件夹"></ul>
-                  </div>
+                  <p class="extension-state remote-options-note">点击“添加当前文件夹”会加入左侧“远端待扫描文件夹”列表，并按服务器记住；是否包含子文件夹、覆盖方式和密码本等沿用本地解压设置。</p>
                   <div class="remote-entry-toolbar">
                     <button id="remote-select-all" class="inline-action" type="button">全选压缩包</button>
                     <button id="remote-clear-selection" class="inline-action" type="button">清空选择</button>
