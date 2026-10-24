@@ -31,6 +31,7 @@ async function main() {
       id: "h1", name: "测试服务器", address: "192.0.2.10", port: 22, username: "root",
       password: "secret", key_path: "", default_path: "~", output_mode: "subdir",
       output_directory: "", delete_after_success: false, fingerprint: "SHA256:abc",
+      tool_path: "", auto_install_tool: true, tool_directory: "~/.local/bin",
     }];
     const listRequests = [];
     let extractPayload = null;
@@ -52,7 +53,7 @@ async function main() {
         return route.fulfill({ json: { hosts } });
       }
       if (name === "/api/remote/probe") {
-        return route.fulfill({ json: { fingerprint: "SHA256:abc", server: "OpenSSH_9.6", home: "/home/root", tools: { "7z": "/usr/bin/7z" }, tool: "7z" } });
+        return route.fulfill({ json: { fingerprint: "SHA256:abc", server: "OpenSSH_9.6", home: "/home/root", tools: { "7z": "/usr/bin/7z" }, tool: "7z", tool_path: "/usr/bin/7z", installed: false, install_message: "使用远端已有工具" } });
       }
       if (name === "/api/remote/list") {
         listRequests.push(body.path);
@@ -129,9 +130,14 @@ async function main() {
 
     await page.getByRole("button", { name: "编辑 测试服务器", exact: true }).click();
     await page.locator("#remote-host-default-path").fill("/data/in");
+    await page.locator("#remote-host-tool-path").fill("/opt/7z/7zz");
+    await page.uncheck("#remote-host-auto-install");
+    await page.locator("#remote-host-tool-dir-field").waitFor({ state: "hidden" });
     await page.locator("#remote-host-form").getByRole("button", { name: "保存服务器", exact: true }).click();
     await waitFor(() => savePayload !== null);
     assert.equal(savePayload.default_path, "/data/in");
+    assert.equal(savePayload.tool_path, "/opt/7z/7zz");
+    assert.equal(savePayload.auto_install_tool, false);
     assert.equal(savePayload.password, "secret");
 
     await page.getByRole("button", { name: "添加服务器", exact: true }).click();

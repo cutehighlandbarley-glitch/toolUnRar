@@ -8,6 +8,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from tool_unrar.remote import (
     CommandResult,
@@ -41,13 +42,18 @@ class FakeConnection:
         file_exists=True,
         extract_exit=0,
         extract_stderr="",
+        executables=None,
+        upload_error=None,
     ) -> None:
         self.tools = {"7z": "/usr/bin/7z"} if tools is None else tools
         self.entries = entries or []
         self.file_exists = file_exists
         self.extract_exit = extract_exit
         self.extract_stderr = extract_stderr
+        self.executables = set(executables or ())
+        self.upload_error = upload_error
         self.commands = []
+        self.uploads = []
         self.closed = False
 
     def fingerprint(self) -> str:
@@ -64,17 +70,27 @@ class FakeConnection:
             raise OSError("no such directory")
         return list(self.entries)
 
+    def upload(self, local_path, remote_path):
+        if self.upload_error is not None:
+            raise self.upload_error
+        self.uploads.append((Path(local_path), remote_path))
+
     def run(self, command, timeout=60.0, cancel=None):
         self.commands.append(command)
         if command.startswith("for t in"):
             output = "".join("{0}={1}\n".format(name, path) for name, path in self.tools.items())
             return CommandResult(0, output, "")
+        if command.startswith("test -x"):
+            target = command.split("test -x", 1)[1].split("&&", 1)[0].strip().strip("'\"")
+            return CommandResult(0, "OK" if target in self.executables else "NO", "")
         if command.startswith("test -f"):
             return CommandResult(0, "OK" if self.file_exists else "MISSING", "")
         if " x " in command:
             return CommandResult(self.extract_exit, "", self.extract_stderr)
         if command.startswith("rm -f"):
             return CommandResult(0, "", "")
+        if " i < /dev/null" in command:
+            return CommandResult(0, "7-Zip", "")
         return CommandResult(0, "", "")
 
     def close(self) -> None:
@@ -141,9 +157,15 @@ class RemoteHostTests(unittest.TestCase):
                     "address": "10.0.0.5",
                     "username": "root",
                     "password": "p@ss word",
+                    "tool_path": "/opt/7z/7zz",
+                    "auto_install_tool": False,
+                    "tool_directory": "~/bin",
                 }
             )
             self.assertEqual(updated.fingerprint, "SHA256:abc")
+            self.assertEqual(updated.tool_path, "/opt/7z/7zz")
+            self.assertFalse(updated.auto_install_tool)
+            self.assertEqual(updated.tool_directory, "~/bin")
             self.assertEqual(len(store.load()), 1)
             store.delete(host.host_id)
             self.assertEqual(store.load(), ())
@@ -277,7 +299,93 @@ class RemoteServiceTests(unittest.TestCase):
             connector=lambda host: FakeConnection(tools={})
         )
         with self.assertRaises(RemoteToolError):
-            service.extract(make_host(), ["/home/tester/a.7z"], RemoteExtractOptions())
+            service.extract(
+                make_host(auto_install_tool=False),
+                ["/home/tester/a.7z"],
+                RemoteExtractOptions(),
+            )
+
+
+class ToolInstallTests(unittest.TestCase):
+    def test_explicit_tool_path_is_used(self) -> None:
+        connection = FakeConnection(
+            tools={}, executables={"/opt/7z/7zz"}
+        )
+        service = RemoteExtractionService(connector=lambda host: connection)
+        result = service.probe(make_host(tool_path="/opt/7z/7zz"))
+        self.assertEqual(result["tool"], "7z")
+        self.assertEqual(result["tool_path"], "/opt/7z/7zz")
+        self.assertFalse(result["installed"])
+
+    def test_invalid_explicit_tool_path_is_rejected(self) -> None:
+        service = RemoteExtractionService(
+            connector=lambda host: FakeConnection(tools={})
+        )
+        with self.assertRaises(RemoteToolError):
+            service.extract(
+                make_host(tool_path="/opt/missing/7zz"),
+                ["/home/tester/a.7z"],
+                RemoteExtractOptions(),
+            )
+
+    def test_missing_tool_is_uploaded_to_configured_directory(self) -> None:
+        connection = FakeConnection(tools={})
+        service = RemoteExtractionService(connector=lambda host: connection)
+        result = service.probe(
+            make_host(tool_directory="~/.local/bin", auto_install_tool=True)
+        )
+        self.assertTrue(result["installed"])
+        self.assertEqual(result["tool"], "7z")
+        self.assertEqual(result["tool_path"], "/home/tester/.local/bin/7zzs")
+        self.assertIn("已上传", result["install_message"])
+        self.assertEqual(len(connection.uploads), 1)
+        self.assertEqual(connection.uploads[0][1], "/home/tester/.local/bin/7zzs")
+        self.assertEqual(connection.uploads[0][0].name, "7zzs")
+        self.assertTrue(
+            any(command.startswith("mkdir -p") for command in connection.commands)
+        )
+        self.assertTrue(
+            any(command.startswith("chmod 755") for command in connection.commands)
+        )
+
+    def test_already_installed_upload_is_skipped(self) -> None:
+        connection = FakeConnection(
+            tools={}, executables={"/home/tester/.local/bin/7zzs"}
+        )
+        service = RemoteExtractionService(connector=lambda host: connection)
+        result = service.probe(make_host(tool_directory="~/.local/bin"))
+        self.assertTrue(result["installed"])
+        self.assertEqual(result["install_message"], "使用上次安装的 7zzs")
+        self.assertEqual(connection.uploads, [])
+
+    def test_upload_failure_is_reported(self) -> None:
+        from tool_unrar.remote import RemoteError
+
+        connection = FakeConnection(tools={}, upload_error=RemoteError("无法写入"))
+        service = RemoteExtractionService(connector=lambda host: connection)
+        with self.assertRaises(RemoteError):
+            service.probe(make_host())
+
+    def test_missing_local_binary_is_reported(self) -> None:
+        service = RemoteExtractionService(
+            connector=lambda host: FakeConnection(tools={})
+        )
+        with patch("tool_unrar.remote.local_tool_binary", return_value=None):
+            with self.assertRaises(RemoteToolError):
+                service.extract(
+                    make_host(tool_directory="~/.local/bin"),
+                    ["/home/tester/a.7z"],
+                    RemoteExtractOptions(),
+                )
+
+    def test_probe_without_tool_keeps_browsing_available(self) -> None:
+        service = RemoteExtractionService(
+            connector=lambda host: FakeConnection(tools={})
+        )
+        with patch("tool_unrar.remote.local_tool_binary", return_value=None):
+            result = service.probe(make_host(tool_directory="~/.local/bin"))
+        self.assertEqual(result["tool"], "")
+        self.assertIn("7zzs", result["install_message"])
 
     def test_cancel_stops_before_next_archive(self) -> None:
         connection = FakeConnection()

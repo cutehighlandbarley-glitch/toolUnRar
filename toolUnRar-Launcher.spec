@@ -37,6 +37,8 @@ analysis = Analysis(
         (str(project_directory / "config.json"), "launcher_defaults"),
         (str(project_directory / "passwords.txt"), "launcher_defaults"),
         (str(project_directory / "cleanup_rules.json"), "launcher_defaults"),
+        # 远端缺少 7-Zip 时上传这个 Linux x64 静态版本。
+        (str(project_directory / "7zzs"), "."),
     ] + copy_metadata("pillow") + copy_metadata("zxing-cpp"),
     hiddenimports=["PIL.JpegImagePlugin", "PIL.PngImagePlugin", "PIL.GifImagePlugin",
                    "PIL.WebPImagePlugin", "PIL.BmpImagePlugin", "zxingcpp.zxingcpp"],

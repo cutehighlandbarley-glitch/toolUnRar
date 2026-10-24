@@ -40,6 +40,10 @@
       password: "remote-host-password",
       key: "remote-host-key",
       defaultPath: "remote-host-default-path",
+      toolPath: "remote-host-tool-path",
+      autoInstall: "remote-host-auto-install",
+      toolDirField: "remote-host-tool-dir-field",
+      toolDir: "remote-host-tool-dir",
       outputMode: "remote-host-output-mode",
       outputField: "remote-host-output-field",
       outputDir: "remote-host-output-dir",
@@ -169,6 +173,9 @@
       output_mode: "subdir",
       output_directory: "",
       delete_after_success: false,
+      tool_path: "",
+      auto_install_tool: true,
+      tool_directory: "~/.local/bin",
       id: "",
     };
     el.hostId.value = values.id || "";
@@ -179,6 +186,10 @@
     el.password.value = values.password || "";
     el.key.value = values.key_path || "";
     el.defaultPath.value = values.default_path || "~";
+    el.toolPath.value = values.tool_path || "";
+    el.autoInstall.checked = values.auto_install_tool !== false;
+    el.toolDir.value = values.tool_directory || "~/.local/bin";
+    el.toolDirField.hidden = !el.autoInstall.checked;
     el.outputMode.value = values.output_mode || "subdir";
     el.outputDir.value = values.output_directory || "";
     el.hostDelete.checked = Boolean(values.delete_after_success);
@@ -208,6 +219,9 @@
         password: el.password.value,
         key_path: el.key.value.trim(),
         default_path: el.defaultPath.value.trim() || "~",
+        tool_path: el.toolPath.value.trim(),
+        auto_install_tool: el.autoInstall.checked,
+        tool_directory: el.toolDir.value.trim() || "~/.local/bin",
         output_mode: el.outputMode.value,
         output_directory: el.outputDir.value.trim(),
         delete_after_success: el.hostDelete.checked,
@@ -248,10 +262,18 @@
       remote.toolName = probe.tool || "";
       remote.fingerprint = probe.fingerprint || "";
       el.browser.hidden = false;
-      el.toolsState.textContent = probe.tool
-        ? `远端工具：${probe.tool}（${probe.tools[probe.tool]}）`
-        : "远端未找到 7z / 7zz / 7za / unrar / bsdtar，无法在服务器上解压。";
-      el.toolsState.dataset.state = probe.tool ? "success" : "error";
+      if (probe.tool) {
+        const toolLocation = probe.tool_path || probe.tools[probe.tool] || "";
+        const prefix = probe.installed ? "已安装远端工具" : "远端工具";
+        el.toolsState.textContent = probe.install_message
+          ? `${prefix}：${probe.tool}（${toolLocation}） · ${probe.install_message}`
+          : `${prefix}：${probe.tool}（${toolLocation}）`;
+        el.toolsState.dataset.state = "success";
+      } else {
+        el.toolsState.textContent = probe.install_message
+          || "远端未找到 7z / 7zz / 7za / unrar / bsdtar，无法在服务器上解压。";
+        el.toolsState.dataset.state = "error";
+      }
       const target = host.default_path && host.default_path !== "~"
         ? host.default_path
         : (probe.home || "~");
@@ -518,6 +540,9 @@
     el.form.addEventListener("submit", saveHost);
     el.outputMode.addEventListener("change", () => {
       el.outputField.hidden = el.outputMode.value !== "custom";
+    });
+    el.autoInstall.addEventListener("change", () => {
+      el.toolDirField.hidden = !el.autoInstall.checked;
     });
     el.trust.addEventListener("click", trustHost);
     el.up.addEventListener("click", () => listPath(remote.parent || "/"));

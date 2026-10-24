@@ -561,6 +561,7 @@ body.is-compact :is(.extraction-input-panel, .folder-tools-workspace > .configur
 .remote-host-form { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: #f8fbff; }
 .remote-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
 .remote-form-grid label { display: grid; gap: 4px; font-size: .75rem; }
+.remote-form-grid .remote-span { grid-column: 1 / -1; }
 .remote-form-grid input, .remote-form-grid select, .remote-run-options input { min-width: 0; min-height: 32px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 7px; font: inherit; font-size: .8125rem; background: #fff; }
 .remote-check { display: flex; align-items: center; gap: 6px; font-size: .75rem; color: var(--muted); }
 .remote-check input { min-height: 0; width: 16px; height: 16px; }
@@ -588,7 +589,7 @@ body.is-compact :is(.extraction-input-panel, .folder-tools-workspace > .configur
 .remote-result-header { display: flex; justify-content: space-between; gap: 8px; }
 .remote-result-status { color: var(--muted); font-size: .75rem; }
 .remote-result-meta { color: var(--muted); font-size: .75rem; overflow-wrap: anywhere; }
-#remote-host-form[hidden], #remote-browser[hidden], #remote-progress[hidden], #remote-host-output-field[hidden], #remote-trust[hidden] { display: none; }
+#remote-host-form[hidden], #remote-browser[hidden], #remote-progress[hidden], #remote-host-output-field[hidden], #remote-host-tool-dir-field[hidden], #remote-trust[hidden] { display: none; }
 @media (max-width: 640px) {
   .remote-form-grid { grid-template-columns: minmax(0, 1fr); }
   .remote-host-item { flex-direction: column; align-items: stretch; }

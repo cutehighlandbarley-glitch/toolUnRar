@@ -15,6 +15,7 @@ import os
 import posixpath
 import shlex
 import stat
+import sys
 import tempfile
 import threading
 import time
@@ -52,7 +53,12 @@ ARCHIVE_SUFFIXES = (
 
 OUTPUT_MODES = ("subdir", "beside", "custom")
 TOOL_CANDIDATES = ("7z", "7zz", "7za", "unrar", "bsdtar")
+DEFAULT_TOOL_DIRECTORY = "~/.local/bin"
 MAX_OUTPUT_BYTES = 64 * 1024
+TOOL_DETECT_COMMAND = (
+    'for t in 7z 7zz 7za unrar bsdtar; do p=$(command -v "$t" 2>/dev/null) '
+    '&& printf "%s=%s\\n" "$t" "$p"; done'
+)
 CONNECT_TIMEOUT = 12.0
 LIST_TIMEOUT = 20.0
 EXTRACT_TIMEOUT = 3600.0
@@ -147,6 +153,9 @@ class RemoteHost:
     output_directory: str = ""
     delete_after_success: bool = False
     fingerprint: str = ""
+    tool_path: str = ""
+    auto_install_tool: bool = True
+    tool_directory: str = DEFAULT_TOOL_DIRECTORY
 
     def to_mapping(self) -> Dict[str, Any]:
         return {
@@ -162,6 +171,9 @@ class RemoteHost:
             "output_directory": self.output_directory,
             "delete_after_success": self.delete_after_success,
             "fingerprint": self.fingerprint,
+            "tool_path": self.tool_path,
+            "auto_install_tool": self.auto_install_tool,
+            "tool_directory": self.tool_directory,
         }
 
 
@@ -207,6 +219,13 @@ def host_from_mapping(data: Dict[str, Any]) -> RemoteHost:
         raise RemoteConfigError("主机名称过长")
     if any(ord(character) < 32 or ord(character) == 127 for character in name):
         raise RemoteConfigError("主机名称不能包含控制字符")
+    tool_path = str(data.get("tool_path", "")).strip()
+    if tool_path:
+        tool_path = normalize_remote_path(tool_path, "远端工具路径")
+    tool_directory = normalize_remote_path(
+        str(data.get("tool_directory", "")).strip() or DEFAULT_TOOL_DIRECTORY,
+        "工具安装目录",
+    )
     return RemoteHost(
         host_id=str(data.get("id", "")).strip() or uuid.uuid4().hex,
         name=name,
@@ -220,6 +239,9 @@ def host_from_mapping(data: Dict[str, Any]) -> RemoteHost:
         output_directory=output_directory,
         delete_after_success=bool(data.get("delete_after_success", False)),
         fingerprint=str(data.get("fingerprint", "")).strip(),
+        tool_path=tool_path,
+        auto_install_tool=bool(data.get("auto_install_tool", True)),
+        tool_directory=tool_directory,
     )
 
 
@@ -335,6 +357,7 @@ class SshConnection(Protocol):
     def server_version(self) -> str: ...
     def home(self) -> str: ...
     def listdir(self, path: str) -> List[RemoteEntry]: ...
+    def upload(self, local_path: Path, remote_path: str) -> None: ...
     def run(
         self, command: str, timeout: float = EXTRACT_TIMEOUT, cancel: Optional[threading.Event] = None
     ) -> CommandResult: ...
@@ -448,6 +471,13 @@ class ParamikoConnection:
         entries.sort(key=lambda item: (not item.is_directory, item.name.casefold()))
         return entries
 
+    def upload(self, local_path: Path, remote_path: str) -> None:
+        sftp = self._open_sftp()
+        try:
+            sftp.put(str(local_path), remote_path)
+        except OSError as error:
+            raise RemoteError("上传 7zzs 到远端失败：{0}".format(error)) from error
+
     def run(
         self, command: str, timeout: float = EXTRACT_TIMEOUT, cancel: Optional[threading.Event] = None
     ) -> CommandResult:
@@ -520,6 +550,33 @@ def tool_for_archive(tools: Dict[str, str]) -> Optional[str]:
     for name in ("7z", "7zz", "7za", "unrar", "bsdtar"):
         if tools.get(name):
             return name
+    return None
+
+
+def tool_name_from_path(path: str) -> str:
+    """按可执行文件名判断命令语法（7zzs 与 7zz 都使用 7z 参数）。"""
+
+    name = posixpath.basename(path).casefold()
+    if name.startswith("unrar"):
+        return "unrar"
+    if name.startswith("bsdtar"):
+        return "bsdtar"
+    return "7z"
+
+
+def local_tool_binary() -> Optional[Path]:
+    """定位随程序提供的 Linux x64 7zzs，用于上传到远端。"""
+
+    roots: List[Path] = []
+    meipass = getattr(sys, "_MEIPASS", "")
+    if meipass:
+        roots.append(Path(meipass))
+    roots.append(Path(sys.executable).resolve().parent)
+    roots.append(Path(__file__).resolve().parent.parent)
+    for root in roots:
+        candidate = root / "7zzs"
+        if candidate.is_file():
+            return candidate
     return None
 
 
@@ -600,22 +657,101 @@ class RemoteExtractionService:
     def _connect(self, host: RemoteHost) -> SshConnection:
         return self._connector(host)
 
+    @staticmethod
+    def _detect_tools(connection: SshConnection) -> Dict[str, str]:
+        return parse_tools(connection.run(TOOL_DETECT_COMMAND, timeout=LIST_TIMEOUT).stdout)
+
+    @staticmethod
+    def _remote_directory(connection: SshConnection, value: str) -> str:
+        text = (value or DEFAULT_TOOL_DIRECTORY).strip()
+        if text == "~":
+            return connection.home()
+        if text.startswith("~/"):
+            return posixpath.join(connection.home(), text[2:])
+        return text.rstrip("/") or "/"
+
+    def _resolve_tool(
+        self,
+        connection: SshConnection,
+        host: RemoteHost,
+        tools: Optional[Dict[str, str]] = None,
+    ) -> Tuple[str, str, bool, str]:
+        """返回（命令语法、路径、是否由本程序安装、说明）。"""
+
+        if host.tool_path:
+            result = connection.run(
+                "test -x {0} && echo OK || echo NO".format(quote(host.tool_path)),
+                timeout=LIST_TIMEOUT,
+            )
+            if "OK" not in result.stdout:
+                raise RemoteToolError(
+                    "指定的远端工具不存在或不可执行：{0}".format(host.tool_path)
+                )
+            return (
+                tool_name_from_path(host.tool_path),
+                host.tool_path,
+                False,
+                "使用指定工具",
+            )
+        available = tools if tools is not None else self._detect_tools(connection)
+        name = tool_for_archive(available)
+        if name is not None:
+            return name, available[name], False, "使用远端已有工具"
+        if not host.auto_install_tool:
+            raise RemoteToolError(
+                "远端未找到可用解压工具；请安装 7z/unrar，或在主机设置中指定工具路径、启用自动安装"
+            )
+        local = local_tool_binary()
+        if local is None:
+            raise RemoteToolError("本机未找到可上传的 7zzs，请使用完整安装包")
+        directory = self._remote_directory(connection, host.tool_directory)
+        remote_path = posixpath.join(directory, local.name)
+        existing = connection.run(
+            "test -x {0} && echo OK || echo NO".format(quote(remote_path)),
+            timeout=LIST_TIMEOUT,
+        )
+        if "OK" in existing.stdout:
+            return "7z", remote_path, True, "使用上次安装的 7zzs"
+        connection.run("mkdir -p {0}".format(quote(directory)), timeout=LIST_TIMEOUT)
+        connection.upload(local, remote_path)
+        connection.run("chmod 755 {0}".format(quote(remote_path)), timeout=LIST_TIMEOUT)
+        check = connection.run(
+            "{0} i < /dev/null".format(quote(remote_path)), timeout=LIST_TIMEOUT
+        )
+        if check.exit_code != 0:
+            raise RemoteToolError(
+                "已上传 7zzs，但远端无法执行（可能是 CPU 架构不支持 x86_64）：{0}".format(
+                    (check.stderr or check.stdout).strip()[:200]
+                )
+            )
+        return "7z", remote_path, True, "已上传并安装 7zzs"
+
     def probe(self, host: RemoteHost) -> Dict[str, Any]:
         connection = self._connect(host)
         try:
-            command = (
-                'for t in 7z 7zz 7za unrar bsdtar; do p=$(command -v "$t" 2>/dev/null) '
-                '&& printf "%s=%s\\n" "$t" "$p"; done'
-            )
-            result = connection.run(command, timeout=LIST_TIMEOUT)
-            tools = parse_tools(result.stdout)
+            tools = self._detect_tools(connection)
+            tool_name = ""
+            tool_path = ""
+            installed = False
+            install_message = ""
+            try:
+                tool_name, tool_path, installed, install_message = self._resolve_tool(
+                    connection, host, tools
+                )
+                if tool_path:
+                    tools = {**tools, tool_name: tool_path}
+            except RemoteToolError as error:
+                install_message = str(error)
             home = connection.home()
             return {
                 "fingerprint": connection.fingerprint(),
                 "server": connection.server_version(),
                 "home": home,
                 "tools": tools,
-                "tool": tool_for_archive(tools),
+                "tool": tool_name,
+                "tool_path": tool_path,
+                "installed": installed,
+                "install_message": install_message,
             }
         finally:
             connection.close()
@@ -655,19 +791,18 @@ class RemoteExtractionService:
         results: List[Dict[str, Any]] = []
         succeeded = failed = 0
         try:
-            tools = parse_tools(
-                connection.run(
-                    'for t in 7z 7zz 7za unrar bsdtar; do p=$(command -v "$t" 2>/dev/null) '
-                    '&& printf "%s=%s\\n" "$t" "$p"; done',
-                    timeout=LIST_TIMEOUT,
-                ).stdout
-            )
-            tool_name = tool_for_archive(tools)
-            if tool_name is None:
-                raise RemoteToolError(
-                    "远端未找到 7z、7zz、7za、unrar 或 bsdtar，无法在服务器上解压"
+            tools = self._detect_tools(connection)
+            if emit and host.auto_install_tool and not tool_for_archive(tools) and not host.tool_path:
+                emit(
+                    {
+                        "type": "remote_progress",
+                        "index": 0,
+                        "total": len(selected),
+                        "path": "",
+                        "stage": "远端缺少工具，正在上传 7zzs",
+                    }
                 )
-            tool_path = tools[tool_name]
+            tool_name, tool_path, _, _ = self._resolve_tool(connection, host, tools)
             for index, archive in enumerate(selected):
                 if cancel is not None and cancel.is_set():
                     raise RemoteCancelled("已取消远端解压")
