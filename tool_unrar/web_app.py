@@ -18,7 +18,7 @@ from dataclasses import replace
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import (
     Any,
     BinaryIO,
@@ -79,6 +79,8 @@ from .models import (
     CancellationToken,
     EventKind,
     ExtractionEvent,
+    ExtractionResult,
+    ResultStatus,
 )
 from .netdisk import (
     NetdiskError,
@@ -210,6 +212,7 @@ class TaskState:
         self._events: List[Dict[str, Any]] = []
         self._sequence = 0
         self._lock = threading.Lock()
+
         self.pause_gate = PauseGate()
         self.queue_id = self.task_id
 
@@ -569,6 +572,7 @@ class WebTaskController:
         return self._start_with_settings(
             settings,
             persist_settings=False,
+            allow_queue=True,
         ).task_id
 
     def get_settings_model(self) -> AppSettings:
@@ -1713,8 +1717,9 @@ class NativeDirectoryOpener:
 class RemoteTask:
     """远端解压后台任务：缓冲事件供页面按序号增量读取。"""
 
-    def __init__(self) -> None:
-        self.task_id = uuid.uuid4().hex
+    def __init__(self, task_id: Optional[str] = None, host_id: str = "") -> None:
+        self.task_id = task_id or uuid.uuid4().hex
+        self.host_id = host_id
         self.created_at = time.time()
         self.events: List[Dict[str, Any]] = []
         self.sequence = 0
@@ -1723,6 +1728,7 @@ class RemoteTask:
         self.cancel = threading.Event()
         self.thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
+        self.summary = {"total": 0, "succeeded": 0, "failed": 0, "cancelled": 0}
 
     def emit(self, event: Dict[str, Any]) -> None:
         with self._lock:
@@ -1732,6 +1738,17 @@ class RemoteTask:
             if len(self.events) > 4000:
                 self.events = self.events[-2000:]
             kind = item.get("type")
+            if kind == "remote_result":
+                key = {"success": "succeeded", "failed": "failed", "cancelled": "cancelled"}.get(item.get("status"))
+                if key:
+                    self.summary[key] += 1
+                self.summary["total"] = max(self.summary["total"], sum(self.summary[key] for key in ("succeeded", "failed", "cancelled")))
+            elif kind in ("remote_scan_done", "remote_discovered"):
+                self.summary["total"] = int(item.get("total", 0))
+            elif kind in ("remote_done", "remote_cancelled"):
+                for key in self.summary:
+                    if key in item:
+                        self.summary[key] = int(item[key])
             if kind == "remote_done":
                 self.status = "completed"
             elif kind == "remote_error":
@@ -1746,6 +1763,7 @@ class RemoteTask:
                 "task_id": self.task_id,
                 "status": self.status,
                 "error": self.error,
+                "summary": dict(self.summary),
                 "events": [event for event in self.events if event["sequence"] > after],
             }
 
@@ -1759,6 +1777,7 @@ class RemoteWebController:
         service: Optional[RemoteExtractionService] = None,
         keep_tasks: int = 8,
         settings_provider: Optional[Callable[[], AppSettings]] = None,
+        history: Optional[ExtractionHistory] = None,
     ) -> None:
         self.store = store
         self.service = service or RemoteExtractionService()
@@ -1766,6 +1785,7 @@ class RemoteWebController:
         self._lock = threading.Lock()
         self._keep_tasks = max(1, int(keep_tasks))
         self._settings_provider = settings_provider
+        self._history = history
 
     def hosts(self) -> Dict[str, Any]:
         return {"hosts": [host.to_mapping() for host in self.store.load()]}
@@ -1782,16 +1802,24 @@ class RemoteWebController:
 
     def trust_host(self, data: Mapping[str, Any]) -> Dict[str, Any]:
         host = self._host(data)
-        probe = self.service.probe(host)
-        self.store.set_fingerprint(host.host_id, str(probe.get("fingerprint", "")))
-        return {"fingerprint": probe.get("fingerprint", ""), "message": "已信任新的主机指纹"}
+        fingerprint = self.service.probe_fingerprint(host)
+        self.store.set_fingerprint(host.host_id, fingerprint)
+        return {"fingerprint": fingerprint, "message": "已信任新的主机指纹"}
 
     def probe(self, data: Mapping[str, Any]) -> Dict[str, Any]:
-        return self.service.probe(self._host(data))
+        host = self._host(data)
+        result = self.service.probe(host)
+        if not host.fingerprint and result.get("fingerprint"):
+            self.store.set_fingerprint(host.host_id, str(result["fingerprint"]))
+        return result
 
     def list_directory(self, data: Mapping[str, Any]) -> Dict[str, Any]:
         host = self._host(data)
-        return self.service.list_directory(host, str(data.get("path", "~")))
+        settings = self._settings_provider() if self._settings_provider else None
+        return self.service.list_directory(host, str(data.get("path", "~")),
+            extensions=settings.extensions if settings else None,
+            excluded_extensions=settings.excluded_extensions if settings else (),
+            include_extensionless_files=settings.include_extensionless_files if settings else False)
 
     def targets(self, host_id: str) -> Dict[str, Any]:
         host = self.store.get(host_id)
@@ -1816,18 +1844,34 @@ class RemoteWebController:
         folders = data.get("folders")
         if not isinstance(folders, list) or not folders:
             raise RemoteError("请至少添加一个远端文件夹")
+        settings = self._settings_provider() if self._settings_provider else None
         return self.service.scan_folders(
             host,
             [str(item) for item in folders],
-            bool(data.get("recursive", True)),
+            settings.recursive if settings else bool(data.get("recursive", True)),
+            disabled_folders=tuple(data.get("disabled_folders") or ()),
+            extensions=settings.extensions if settings else None,
+            excluded_extensions=settings.excluded_extensions if settings else (),
+            include_extensionless_files=settings.include_extensionless_files if settings else False,
+            follow_symlinks=settings.follow_symlinks if settings else False,
         )
 
     def start_extract(self, data: Mapping[str, Any]) -> Dict[str, Any]:
+        submission_id = str(data.get("submission_id", ""))
+        if submission_id:
+            try:
+                if uuid.UUID(submission_id).hex != submission_id:
+                    raise ValueError
+            except ValueError as error:
+                raise RemoteError("远端任务提交编号格式不正确") from error
         host = self._host(data)
         paths = data.get("paths") or []
         folders = data.get("folders") or []
+        disabled_folders = data.get("disabled_folders") or []
         if not isinstance(paths, list) or not isinstance(folders, list):
             raise RemoteError("压缩包或文件夹列表格式不正确")
+        if not isinstance(disabled_folders, list) or any(not isinstance(item, str) for item in disabled_folders):
+            raise RemoteError("关闭的远端文件夹列表格式不正确")
         if not paths and not folders:
             raise RemoteError("请至少添加一个远端文件夹或压缩包")
         settings = self._settings_provider() if self._settings_provider else None
@@ -1843,9 +1887,8 @@ class RemoteWebController:
                     include_no_password=settings.try_empty_password,
                 )
                 passwords = tuple(candidate.value for candidate in book)
-            except ValueError:
-                # 密码本缺失时仍允许解压无密码压缩包。
-                passwords = ("",) if settings.try_empty_password else ()
+            except ValueError as error:
+                raise RemoteError(str(error)) from error
             overwrite_mode = settings.overwrite_mode.value
             extract_to_subdirectory = settings.extract_to_subdirectory
             delete_after_success = settings.delete_after_success
@@ -1856,14 +1899,62 @@ class RemoteWebController:
             delete_after_success=delete_after_success,
             overwrite_mode=overwrite_mode,
             extract_to_subdirectory=extract_to_subdirectory,
+            disabled_folders=tuple(disabled_folders),
+            extensions=settings.extensions if settings else None,
+            excluded_extensions=settings.excluded_extensions if settings else (),
+            include_extensionless_files=settings.include_extensionless_files if settings else False,
+            extract_generated_archives=settings.extract_generated_archives if settings else False,
+            follow_symlinks=settings.follow_symlinks if settings else False,
+            password_file=settings.password_file if settings else None,
+            password_origin_url=settings.password_origin_url if settings else "",
+            scan_roots=tuple(str(item) for item in folders),
         )
-        task = RemoteTask()
+        task = RemoteTask(submission_id or None, host.host_id)
         with self._lock:
+            if submission_id in self._tasks:
+                existing = self._tasks[submission_id]
+                if existing.host_id != host.host_id:
+                    raise RemoteError("任务提交编号已经用于另一台服务器")
+                return {"task_id": existing.task_id, "status": existing.status}
+            if any(item.status == "running" and item.host_id == host.host_id for item in self._tasks.values()):
+                raise RemoteError("该服务器已有远端解压任务，请等待完成后再开始")
             self._tasks[task.task_id] = task
             self._prune_locked()
 
         def worker() -> None:
+            history_results = []
+            history_warnings = []
+            terminal = None
+
+            def history_call(method, *values, **keywords):
+                if self._history is not None:
+                    try:
+                        getattr(self._history, method)(*values, **keywords)
+                    except ExtractionHistoryError as error:
+                        task.emit({"type": "remote_warning", "message": "运行记录写入数据库失败：{0}".format(error)})
+
+            def record_event(event):
+                nonlocal terminal
+                kind = event.get("type")
+                if kind == "remote_result":
+                    result = ExtractionResult(
+                        archive=PurePosixPath(event["path"]), status=ResultStatus(event["status"]),
+                        attempts=int(event.get("attempts", 0)),
+                        output_directory=PurePosixPath(event["output_directory"]) if event.get("output_directory") else None,
+                        message=str(event.get("message", "")),
+                        deleted_sources=tuple(PurePosixPath(path) for path in event.get("deleted_sources", ())),
+                    )
+                    history_results.append(result)
+                    history_call("record_result", task.task_id, len(history_results), result)
+                elif kind == "remote_warning":
+                    history_warnings.append(str(event.get("message", "")))
+                elif kind in ("remote_done", "remote_cancelled"):
+                    terminal = event
+                    return
+                task.emit(event)
+
             try:
+                history_call("start_run", task.task_id, [*folders, *paths], execution_host="{0}@{1}:{2}".format(host.username, host.address, host.port))
                 selected = [str(item) for item in paths]
                 if folders:
                     task.emit(
@@ -1876,30 +1967,41 @@ class RemoteWebController:
                         }
                     )
                     scan = self.service.scan_folders(
-                        host, [str(item) for item in folders], recursive
+                        host, [str(item) for item in folders], recursive,
+                        disabled_folders=disabled_folders,
+                        extensions=settings.extensions if settings else None,
+                        excluded_extensions=settings.excluded_extensions if settings else (),
+                        include_extensionless_files=settings.include_extensionless_files if settings else False,
+                        follow_symlinks=settings.follow_symlinks if settings else False,
+                        cancel=task.cancel, emit=record_event,
                     )
                     selected.extend(item["path"] for item in scan["archives"])
                     selected = list(dict.fromkeys(selected))
                     task.emit({"type": "remote_scan_done", "total": len(selected)})
                     if not selected:
-                        task.emit(
-                            {
-                                "type": "remote_error",
-                                "message": "这些远端文件夹里没有找到压缩包",
-                            }
-                        )
+                        history_call("complete_run", task.task_id, BatchSummary(()))
+                        task.emit({"type": "remote_done", "succeeded": 0, "failed": 0, "total": 0})
                         return
                 self.service.extract(
                     host,
                     selected,
                     options,
-                    emit=task.emit,
+                    emit=record_event,
                     cancel=task.cancel,
                 )
+                interrupted = bool(task.cancel.is_set() or (terminal and terminal.get("type") == "remote_cancelled"))
+                summary = BatchSummary(tuple(history_results), tuple(history_warnings), interrupted=interrupted)
+                history_call("complete_run", task.task_id, summary)
+                task.emit(terminal or {"type": "remote_done", "succeeded": summary.succeeded, "failed": summary.failed, "total": summary.total})
             except RemoteError as error:
                 kind = "remote_cancelled" if task.cancel.is_set() else "remote_error"
+                if task.cancel.is_set():
+                    history_call("complete_run", task.task_id, BatchSummary(tuple(history_results), tuple(history_warnings), interrupted=True))
+                else:
+                    history_call("fail_run", task.task_id, str(error))
                 task.emit({"type": kind, "message": str(error)})
             except Exception as error:  # pragma: no cover - 防御未知远端异常
+                history_call("fail_run", task.task_id, str(error))
                 task.emit(
                     {
                         "type": "remote_error",
@@ -1912,6 +2014,17 @@ class RemoteWebController:
         )
         task.thread.start()
         return {"task_id": task.task_id, "status": task.status}
+
+    def retry_failed(self, data: Mapping[str, Any]) -> Dict[str, Any]:
+        if self._history is None:
+            raise RemoteError("远端历史记录不可用")
+        identity, paths = self._history.remote_failed_archives(str(data.get("run_id", "")))
+        host = self._host(data)
+        if identity != "{0}@{1}:{2}".format(host.username, host.address, host.port):
+            raise RemoteError("当前服务器与历史记录不一致，未提交任务")
+        if not paths:
+            raise RemoteError("没有可重试的远端失败压缩包")
+        return self.start_extract({**data, "paths": list(paths), "folders": []})
 
     def task_snapshot(self, task_id: str, after: int = 0) -> Dict[str, Any]:
         task = self._task(task_id)
@@ -1937,7 +2050,10 @@ class RemoteWebController:
 
     def _prune_locked(self) -> None:
         while len(self._tasks) > self._keep_tasks:
-            oldest = min(self._tasks.values(), key=lambda item: item.created_at)
+            finished = [task for task in self._tasks.values() if task.status != "running"]
+            if not finished:
+                break
+            oldest = min(finished, key=lambda item: item.created_at)
             self._tasks.pop(oldest.task_id, None)
 
 
@@ -1970,6 +2086,7 @@ class ToolUnRarHTTPServer(ThreadingHTTPServer):
         self.local_tools = None
         self.file_analysis = None
         self.operation_progress = OperationProgress()
+        self.nas_runtime = None
         super().__init__(address, ToolUnRarRequestHandler)
 
     def server_close(self) -> None:
@@ -1977,6 +2094,10 @@ class ToolUnRarHTTPServer(ThreadingHTTPServer):
 
         self.folder_monitor.close()
         self.controller.cancel_current()
+        if self.nas_runtime is not None:
+            task = self.controller._current_task
+            if task is not None and task.thread is not None and task.thread is not threading.current_thread():
+                task.thread.join(timeout=10)
         super().server_close()
 
 
@@ -1988,6 +2109,22 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
+        if parsed.path in ("/api/nas", "/api/nas/browse"):
+            if not self._require_authorization():
+                return
+            runtime = self.server.nas_runtime
+            try:
+                if parsed.path == "/api/nas":
+                    payload = runtime.overview() if runtime else {"enabled": False}
+                else:
+                    if runtime is None:
+                        raise ValueError("当前不是 NAS 常驻模式")
+                    query = parse_qs(parsed.query)
+                    payload = runtime.browse(query.get("path", [""])[0], query.get("kind", ["directory"])[0])
+                self._send_json(HTTPStatus.OK, payload)
+            except (OSError, ValueError) as error:
+                self._send_error_json(HTTPStatus.BAD_REQUEST, str(error))
+            return
         if parsed.path == "/api/cleanup/thumbnail":
             if not self._require_authorization():
                 return
@@ -2229,7 +2366,27 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
                 operation_id = data.pop("_progress_id")
                 progress_token = self.server.operation_progress.begin(operation_id, parsed.path)
                 self._progress_id = operation_id
-            if parsed.path == "/api/pick":
+            if self.server.nas_runtime is not None and parsed.path in (
+                "/api/config", "/api/start", "/api/queue/enqueue", "/api/cleanup/rules", "/api/cleanup/scan",
+                "/api/folder-tools/scan", "/api/local-tools/scan", "/api/file-analysis/scan", "/api/file-analysis/hash",
+            ):
+                self.server.nas_runtime.map_target_paths(data)
+            if parsed.path == "/api/downloads/completed":
+                if self.server.nas_runtime is None:
+                    raise ValueError("下载回调仅用于 NAS 常驻模式")
+                data["path"] = self.server.nas_runtime.map_download_path(str(data.get("path", "")))
+                self._send_json(HTTPStatus.OK, self.server.folder_monitor.notify_download_complete(data))
+            elif parsed.path == "/api/nas/learn-samples":
+                if self.server.nas_runtime is None:
+                    raise ValueError("当前不是 NAS 常驻模式")
+                paths = data.get("paths")
+                if not isinstance(paths, list):
+                    raise ValueError("垃圾样本列表格式不正确")
+                paths = tuple(self.server.nas_runtime.allowed_path(str(path)) for path in paths)
+                self._send_json(HTTPStatus.OK, self.server.cleanup_controller.add_local_samples(paths))
+            elif parsed.path == "/api/pick":
+                if self.server.nas_runtime is not None:
+                    raise ValueError("NAS 模式请使用网页目录选择器")
                 value = self.server.path_picker.choose(
                     str(data.get("kind", "")), str(data.get("initial_path", ""))
                 )
@@ -2427,6 +2584,8 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
                     HTTPStatus.ACCEPTED,
                     self.server.remote_controller.start_extract(data),
                 )
+            elif parsed.path == "/api/remote/retry":
+                self._send_json(HTTPStatus.OK, self.server.remote_controller.retry_failed(data))
             elif parsed.path == "/api/remote/cancel":
                 self._send_json(
                     HTTPStatus.OK,
@@ -2529,6 +2688,14 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
         return morsel.value if morsel is not None else ""
 
     def _require_authorization(self) -> bool:
+        if self.server.nas_runtime is not None:
+            origin = self.headers.get("Origin", "")
+            if self.command == "POST" and origin and (urlparse(origin).scheme not in ("http", "https") or urlparse(origin).netloc.casefold() != self.headers.get("Host", "").casefold()):
+                self._send_error_json(HTTPStatus.FORBIDDEN, "请求来源与当前 NAS 页面不一致")
+                return False
+            download_key = self.headers.get("X-Tool-Download-Key", "")
+            if urlparse(self.path).path == "/api/downloads/completed" and download_key and hmac.compare_digest(download_key, self.server.nas_runtime.download_key):
+                return True
         supplied = self.headers.get("X-Tool-Token", "") or self._session_cookie_value()
         if not hmac.compare_digest(supplied, self.server.session_token):
             if self.command == "POST":
@@ -2635,14 +2802,16 @@ def create_web_server(
     folder_monitor_start_worker: bool = True,
     netdisk_controller: Optional[NetdiskWebController] = None,
     folder_tool_service: Optional[FolderToolService] = None,
+    nas_runtime=None,
 ) -> ToolUnRarHTTPServer:
     """创建服务实例，便于生产入口和自动化测试共用。"""
 
-    if host not in ("127.0.0.1", "localhost"):
+    if host not in ("127.0.0.1", "localhost") and nas_runtime is None:
         raise WebAppError("网页服务只能监听本机回环地址")
     if port < 0 or port > 65535:
         raise WebAppError("端口必须在 0 到 65535 之间")
     config_directory = Path(config_path).resolve().parent
+    nas_managed = (nas_runtime.data_directory,) if nas_runtime else ()
     active_backups = LocalBackups(config_directory, settings.password_file)
     if active_backups.apply_pending_restore():
         settings = load_settings(config_path)
@@ -2697,6 +2866,7 @@ def create_web_server(
         initial_target=(settings.scan_targets[0] if settings.scan_targets else None),
         service=cleanup_service,
         managed_paths=(
+            *nas_managed,
             *active_history.managed_paths(),
             *controller.password_statistics_paths(),
             *controller.queue.managed_paths(),
@@ -2714,8 +2884,9 @@ def create_web_server(
         repository=active_monitor_repository,
         settings_provider=controller.get_settings_model,
         start_archives=controller.start_monitored_archives,
-        start_worker=folder_monitor_start_worker,
+        start_worker=False,
         managed_paths=(
+            *nas_managed,
             *active_history.managed_paths(),
             *controller.password_statistics_paths(),
             *controller.queue.managed_paths(),
@@ -2731,10 +2902,11 @@ def create_web_server(
     remote_controller = RemoteWebController(
         RemoteHostStore(config_directory / "remote_hosts.json"),
         settings_provider=controller.get_settings_model,
+        history=active_history,
     )
     active_folder_tools = folder_tool_service or FolderToolService(journal=journal)
     local_tools = LocalFileTools(journal, active_junk_library.get_quarantine_directory,
-                                excluded=(*journal.managed_paths(), *controller.queue.managed_paths(), *controller.password_statistics_paths(),
+                                excluded=(*nas_managed, *journal.managed_paths(), *controller.queue.managed_paths(), *controller.password_statistics_paths(),
                                           *active_history.managed_paths(), *active_monitor_repository.managed_paths(), *active_junk_library.managed_paths(),
                                           *active_netdisk_controller.history.managed_paths(), *account_managed_paths,
                                           config_directory / "backups", config_directory / "config.json", settings.password_file,
@@ -2757,7 +2929,10 @@ def create_web_server(
             remote_controller,
         )
         server.local_tools = local_tools
+        server.nas_runtime = nas_runtime
         server.file_analysis = FileAnalysisService(lambda: (*local_tools.protected_paths, active_junk_library.get_quarantine_directory()))
+        if folder_monitor_start_worker:
+            folder_monitor.start()
         return server
     except OSError as error:
         folder_monitor.close()

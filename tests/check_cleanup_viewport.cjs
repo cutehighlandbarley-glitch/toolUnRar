@@ -119,7 +119,7 @@ async function main() {
     }
     assert.equal(await page.locator(".cleanup-candidate-checkbox").count(), 111);
     assert.equal(await page.locator(".cleanup-candidate-checkbox:checked").count(), 0);
-    assert.equal(await page.locator("[data-secondary-panel]").count(), 9);
+    assert.equal(await page.locator("[data-secondary-panel]").count(), 10);
     assert.ok(!posts.some((url) => /\/api\/cleanup\/(scan|clean)/.test(url)), "排版与展开不能触发扫描或清理");
     assert.deepEqual(errors, []);
     console.log("清理同屏排版、尺寸适配、折叠提醒、键盘操作和滚动稳定性检查通过");

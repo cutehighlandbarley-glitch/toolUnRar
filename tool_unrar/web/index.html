@@ -15,6 +15,7 @@
     <script src="/workspace-layout.js" defer></script>
     <script src="/report-export.js" defer></script>
     <script src="/cleanup-results.js" defer></script>
+    <script src="/nas.js" defer></script>
     <script src="/app.js" defer></script>
     <script src="/workbench.js" defer></script>
     <script src="/file-analysis.js" defer></script>
@@ -348,6 +349,7 @@
                   <label><input type="radio" name="extract-mode" value="local" checked /> 本地解压</label>
                   <label><input type="radio" name="extract-mode" value="remote" /> 远端解压</label>
                 </span>
+                <button id="remote-toggle" class="inline-action" type="button" aria-expanded="false" aria-controls="remote-section">服务器与文件浏览</button>
               </p>
             </div>
 
@@ -365,7 +367,7 @@
             </div>
 
             <div id="target-path-editor" class="field field-wide folder-list-editor extension-editor task-target-field">
-              <div class="extension-heading"><label for="target-path-add-input">待扫描文件夹</label><span id="target-path-hint" class="extension-count">0 个路径 · 最多 50 个</span><button id="remote-toggle" class="inline-action remote-toggle" type="button" aria-expanded="false" aria-controls="remote-section">远程解压（SSH/SFTP）</button></div>
+              <div class="extension-heading"><label for="target-path-add-input">待扫描文件夹</label><span id="target-path-hint" class="extension-count">0 个路径 · 最多 50 个</span></div>
               <ul id="target-path" class="extension-list folder-path-list" aria-label="待扫描文件夹列表"></ul>
               <div class="folder-path-add-action">
                 <textarea id="target-path-add-input" class="extension-add-input" rows="2" spellcheck="false" maxlength="65536" placeholder="输入或粘贴文件夹路径，回车添加" aria-describedby="target-path-state"></textarea>
@@ -375,13 +377,13 @@
               <p id="target-path-state" class="extension-state" role="status">添加、编辑或移除后自动记住；仅修改任务列表，不删除文件夹。</p>
             </div>
 
-            <section id="remote-section" class="remote-section" hidden aria-label="远程解压">
-              <div class="remote-section-header">
-                <span class="remote-summary-title"><strong>远程解压（SSH/SFTP）</strong><small>登录服务器后直接在远端解压，压缩包不下载</small></span>
+            <section id="remote-section" class="panel remote-section" aria-labelledby="remote-title">
+              <div class="section-heading">
+                <div class="heading-copy"><span class="step-number">05</span><span class="heading-text"><h2 id="remote-title">远端连接</h2><small>SSH/SFTP 连接和文件选择；解压进度统一显示在任务面板</small></span></div>
                 <span id="remote-state" class="state-pill" data-state="idle">未连接</span>
-                <button id="remote-close" class="inline-action" type="button">收起</button>
               </div>
               <div class="remote-content">
+                <div class="remote-hosts-column">
                 <div class="remote-host-header">
                   <span id="remote-host-count" class="extension-count">0 台服务器</span>
                   <button id="remote-add-host" class="button button-secondary" type="button">添加服务器</button>
@@ -394,30 +396,32 @@
 
                 <form id="remote-host-form" class="remote-host-form" hidden>
                   <input type="hidden" id="remote-host-id" />
-                  <div class="remote-form-grid">
-                    <label>名称<input id="remote-host-name" maxlength="80" placeholder="可选，默认使用地址" autocomplete="off" /></label>
-                    <label>IP / 域名<input id="remote-host-address" required autocomplete="off" spellcheck="false" /></label>
+                  <div class="field-grid remote-form-grid">
+                    <label>名称<input id="remote-host-name" type="text" maxlength="80" placeholder="可选，默认使用地址" autocomplete="off" /></label>
+                    <label>IP / 域名<input id="remote-host-address" type="text" required autocomplete="off" spellcheck="false" /></label>
                     <label>端口<input id="remote-host-port" type="number" min="1" max="65535" value="22" /></label>
-                    <label>用户名<input id="remote-host-username" required autocomplete="off" spellcheck="false" /></label>
+                    <label>用户名<input id="remote-host-username" type="text" required autocomplete="off" spellcheck="false" /></label>
                     <label>密码<input id="remote-host-password" type="text" autocomplete="off" spellcheck="false" /></label>
-                    <label>私钥文件（可选）<input id="remote-host-key" autocomplete="off" spellcheck="false" placeholder="C:\Users\...\id_rsa" /></label>
-                    <label>默认目录<input id="remote-host-default-path" value="~" autocomplete="off" spellcheck="false" /></label>
-                    <label>远端工具路径（可选）<input id="remote-host-tool-path" autocomplete="off" spellcheck="false" placeholder="例如 /usr/bin/7z；留空自动检测" /></label>
+                    <label>私钥文件（可选）<input id="remote-host-key" type="text" autocomplete="off" spellcheck="false" placeholder="C:\Users\...\id_rsa" /></label>
+                    <label>默认目录<input id="remote-host-default-path" type="text" value="~" autocomplete="off" spellcheck="false" /></label>
+                    <label>远端输出目录（可选）<input id="remote-host-output-directory" type="text" autocomplete="off" spellcheck="false" placeholder="留空时在源包旁解压" /></label>
+                    <label>远端工具路径（可选）<input id="remote-host-tool-path" type="text" autocomplete="off" spellcheck="false" placeholder="例如 /usr/bin/7z；留空自动检测" /></label>
                     <label class="remote-check remote-span"><input id="remote-host-auto-install" type="checkbox" checked /> 远端没有工具时自动上传并安装 7zzs（Linux x64）</label>
-                    <label id="remote-host-tool-dir-field">工具安装目录<input id="remote-host-tool-dir" value="~/.local/bin" autocomplete="off" spellcheck="false" /></label>
+                    <label id="remote-host-tool-dir-field">工具安装目录<input id="remote-host-tool-dir" type="text" value="~/.local/bin" autocomplete="off" spellcheck="false" /></label>
                   </div>
-                  <p class="extension-state">输出子目录、覆盖方式、密码本、空密码尝试和“成功后删除源包”均与本地解压设置一致。</p>
+                  <p class="extension-state">密码排序、后缀规则、嵌套解压、输出子目录、覆盖方式和成功后删源均沿用本地设置；远端输出位置按服务器单独保存。</p>
                   <div class="remote-form-actions">
-                    <button type="submit" class="button">保存服务器</button>
+                    <button type="submit" class="button button-primary">保存服务器</button>
                     <button id="remote-host-cancel" class="button button-secondary" type="button">取消</button>
                   </div>
                   <p id="remote-form-state" class="extension-state" role="status"></p>
                 </form>
 
+                </div>
                 <div id="remote-browser" class="remote-browser" hidden>
                   <div class="remote-path-row">
                     <button id="remote-up" class="button button-secondary" type="button">上级</button>
-                    <input id="remote-path" class="remote-path-input" aria-label="远端目录" autocomplete="off" spellcheck="false" />
+                    <input id="remote-path" type="text" aria-label="远端目录" autocomplete="off" spellcheck="false" />
                     <button id="remote-refresh" class="button button-secondary" type="button">刷新</button>
                     <button id="remote-add-folder" class="button button-secondary" type="button">添加当前文件夹</button>
                   </div>
@@ -428,17 +432,11 @@
                     <button id="remote-clear-selection" class="inline-action" type="button">清空选择</button>
                     <span id="remote-selection-count" class="extension-count">已选 0 个</span>
                   </div>
-                  <ul id="remote-entry-list" class="remote-entry-list" aria-label="远端目录内容"></ul>
+                  <ul id="remote-entry-list" class="candidate-list remote-entry-list" aria-label="远端目录内容" tabindex="0"></ul>
                   <div class="remote-run-options">
-                    <p class="extension-state remote-options-note">使用与本地解压一致的设置：输出子目录、覆盖方式、密码本与空密码尝试、成功后删除源包。</p>
-                    <button id="remote-start" class="button button-primary" type="button" disabled>开始远端解压</button>
-                    <button id="remote-cancel" class="button button-danger" type="button" hidden>停止</button>
+                    <p class="extension-state remote-options-note">目录和压缩包选择会合并提交；使用页面上方的开始／停止按钮，右侧统一显示进度和结果。</p>
+                    <button id="remote-return" class="button button-secondary" type="button">返回解压操作</button>
                   </div>
-                  <div id="remote-progress" class="remote-progress" hidden>
-                    <div class="progress-copy"><span id="remote-progress-label">准备中</span><strong id="remote-progress-value">0 / 0</strong></div>
-                    <div class="progress-track" aria-hidden="true"><div id="remote-progress-bar" class="progress-bar"></div></div>
-                  </div>
-                  <ul id="remote-results" class="remote-results" aria-label="远端解压结果"></ul>
                 </div>
               </div>
             </section>
@@ -617,6 +615,14 @@
                   <button id="scan-monitor-button" class="button button-secondary" type="button">立即检查</button>
                 </div>
                 <p class="monitor-safety-note">首次启用只记录已有文件；新文件连续稳定至少 10 秒后才会进入队列。监控仅在本机服务运行期间生效。</p>
+                <details id="nas-runtime-tools" class="monitor-events" hidden>
+                  <summary>NAS 常驻与下载回调</summary>
+                  <p id="nas-runtime-state" class="extension-state"></p>
+                  <label>下载完成回调地址<input id="nas-callback-url" type="text" readonly></label>
+                  <label>回调密钥（保存在 NAS）<input id="nas-callback-key" type="text" readonly></label>
+                  <p class="extension-state">下载器路径前缀：<code id="nas-source-prefix"></code>。回调会去重，并在整组文件稳定后复用当前解压队列。</p>
+                  <button id="nas-copy-hook" class="button button-secondary" type="button">复制回调配置</button>
+                </details>
                 <dl class="monitor-facts">
                   <div><dt>监控目录</dt><dd id="monitor-target-count">0</dd></div>
                   <div><dt>等待稳定</dt><dd id="monitor-observing-count">0</dd></div>

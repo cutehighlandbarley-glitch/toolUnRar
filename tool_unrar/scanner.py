@@ -171,6 +171,12 @@ class ArchiveScanner:
 
         with Path(path).open("rb") as source:
             header = source.read(cls._SIGNATURE_READ_BYTES)
+        return cls.has_archive_header(header)
+
+    @classmethod
+    def has_archive_header(cls, header: bytes) -> bool:
+        """本地与远端共用文件头识别规则。"""
+
         if any(header.startswith(prefix) for prefix in cls._ARCHIVE_PREFIXES):
             return True
         if len(header) >= 262 and header[257:262] == b"ustar":

@@ -241,6 +241,7 @@ const WorkspaceLayout = (() => {
     collapsePanel(".cleanup-library-panel", "junk-library-panel");
     collapsePanel(".netdisk-connector-panel", "netdisk-connection-panel");
     collapsePanel(".local-tools-panel", "batch-tools-panel");
+    collapsePanel(".remote-section", "remote-section");
     collapseGroup("#cleanup-form", ".local-sample-picker-card", ".cleanup-settings-section",
       "cleanup-detection-settings", "识别设置", "样本、下载识别与名称规则，按需展开");
     collapseGroup("#folder-tool-form", ":scope > .field-grid", ":scope > .workbench-actions",
@@ -285,7 +286,7 @@ const WorkspaceLayout = (() => {
       tools.className = "extraction-secondary-tools";
       tools.setAttribute("aria-label", "解压辅助功能，按需展开");
       history.classList.add("panel");
-      tools.append(queue, history, settings, monitor);
+      tools.append(queue, history, settings, monitor, document.getElementById("remote-section"));
       workspace.append(tools);
     }
     document.addEventListener("change", refresh);

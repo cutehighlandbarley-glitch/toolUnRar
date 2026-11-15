@@ -37,8 +37,17 @@ async function main() {
     let extractPayload = null;
     let scanPayload = null;
     let savePayload = null;
-    let targets = { paths: [], disabled: [] };
+    const targetsByHost = new Map();
     let targetsPayload = null;
+    let delayedTask = false;
+    let interruptPoll = false;
+    let dropSubmission = false;
+    let cancelled = false;
+    let submissionCount = 0;
+    let rejectFingerprint = false;
+    let trustCount = 0;
+    let retryPayload = null;
+    let missingTask = false;
     const waitFor = async (predicate, timeout = 8000) => {
       const start = Date.now();
       while (Date.now() - start < timeout) {
@@ -56,7 +65,12 @@ async function main() {
         return route.fulfill({ json: { hosts } });
       }
       if (name === "/api/remote/probe") {
+        if (rejectFingerprint) { rejectFingerprint = false; return route.fulfill({ status: 409, json: { error: "主机指纹发生变化，已阻止连接" } }); }
         return route.fulfill({ json: { fingerprint: "SHA256:abc", server: "OpenSSH_9.6", home: "/home/root", tools: { "7z": "/usr/bin/7z" }, tool: "7z", tool_path: "/usr/bin/7z", installed: false, install_message: "使用远端已有工具" } });
+      }
+      if (name === "/api/remote/hosts/trust") {
+        trustCount += 1;
+        return route.fulfill({ json: { fingerprint: "SHA256:abc" } });
       }
       if (name === "/api/remote/list") {
         listRequests.push(body.path);
@@ -75,10 +89,12 @@ async function main() {
       }
       if (name === "/api/remote/targets") {
         if (request.method() === "GET") {
-          return route.fulfill({ json: { host_id: "h1", ...targets } });
+          const hostId = url.searchParams.get("host_id");
+          return route.fulfill({ json: { host_id: hostId, ...(targetsByHost.get(hostId) || { paths: [], disabled: [] }) } });
         }
         targetsPayload = body;
-        targets = { paths: body.paths, disabled: body.disabled };
+        const targets = { paths: body.paths, disabled: body.disabled };
+        targetsByHost.set(body.host_id, targets);
         return route.fulfill({ json: { host_id: body.host_id, ...targets } });
       }
       if (name === "/api/remote/scan") {
@@ -96,9 +112,20 @@ async function main() {
       }
       if (name === "/api/remote/extract") {
         extractPayload = body;
-        return route.fulfill({ status: 202, json: { task_id: "task-1", status: "running" } });
+        submissionCount += 1;
+        if (dropSubmission) { dropSubmission = false; return route.abort("failed"); }
+        return route.fulfill({ status: 202, json: { task_id: body.submission_id, status: "running" } });
+      }
+      if (name === "/api/remote/retry") {
+        retryPayload = body;
+        if (dropSubmission) { dropSubmission = false; return route.abort("failed"); }
+        return route.fulfill({ status: 202, json: { task_id: body.submission_id, status: "running" } });
       }
       if (name === "/api/remote/task") {
+        if (missingTask) return route.fulfill({ status: 404, json: { error: "远端解压任务不存在或已过期" } });
+        if (interruptPoll) { interruptPoll = false; return route.abort("failed"); }
+        if (delayedTask) return route.fulfill({ json: { status: "running", events: [{ sequence: 1, type: "remote_progress", index: 0, total: 1, path: "/home/root/a.7z", stage: "正在远端解压" }] } });
+        if (cancelled) return route.fulfill({ json: { status: "cancelled", events: [{ sequence: 2, type: "remote_cancelled", message: "已停止" }] } });
         return route.fulfill({
           json: {
             task_id: "task-1",
@@ -111,6 +138,11 @@ async function main() {
             ],
           },
         });
+      }
+      if (name === "/api/remote/cancel") {
+        delayedTask = false;
+        cancelled = true;
+        return route.fulfill({ json: { status: "cancelled" } });
       }
       if (name === "/api/remote/hosts/save") {
         savePayload = body;
@@ -167,16 +199,60 @@ async function main() {
 
     await page.waitForFunction(() => !document.querySelector("#start-button").disabled);
     await page.locator("#start-button").click();
-    await page.waitForFunction(() => document.querySelectorAll("#remote-results .remote-result").length === 1);
+    await page.waitForFunction(() => document.querySelectorAll("#event-log .archive-result-card").length === 1);
     await page.waitForFunction(() => document.querySelector("#summary-success").textContent === "1");
-    assert.match(await page.locator("#remote-results").innerText(), /解压成功/);
+    assert.equal(await page.locator("#remote-results, #remote-progress").count(), 0, "远端不再保留重复的结果与进度组件");
+    assert.equal(await page.locator("#event-log button", { hasText: "打开输出目录" }).count(), 0, "远端目录不能交给本机文件管理器打开");
     assert.match(await page.locator("#event-log").innerText(), /解压成功/);
+    assert.equal(await page.locator("#log-count-success").innerText(), "1", "远端结果复用公共成功筛选计数");
     assert.equal(scanPayload, null);
     assert.deepEqual(extractPayload.folders, ["/home/root"]);
     assert.deepEqual(extractPayload.paths, []);
     assert.equal(extractPayload.host_id, "h1");
     assert.match(await page.locator("#remote-state-text").textContent(), /成功 1 个/);
     await page.screenshot({ path: path.join(output, "remote-mode.png") });
+
+    // 任务提交与轮询丢失响应后，只读取同一编号；表单、目录和主按钮共同锁定。
+    delayedTask = true;
+    dropSubmission = true;
+    interruptPoll = true;
+    await page.locator("#remote-target-path-add-input").fill("/home/root/草稿目录");
+    await page.locator("#start-button").click();
+    await page.waitForFunction(() => document.querySelector("#task-state").textContent.includes("连接中断"));
+    assert.equal(extractPayload.folders.includes("/home/root/草稿目录"), true, "开始前自动提交路径草稿");
+    assert.equal(submissionCount, 2, "响应丢失不得重复发送解压请求");
+    assert.match(extractPayload.submission_id, /^[a-f0-9]{32}$/);
+    assert.equal(await page.locator("#start-button").isDisabled(), true);
+    assert.equal(await page.locator("#remote-target-path .folder-path-edit").first().isDisabled(), true);
+    assert.equal(await page.locator('[data-view="extract"]').getAttribute("data-busy"), "true");
+    await page.locator("#cancel-button").click();
+    await page.waitForFunction(() => !extractionRunning);
+
+    assert.match(await page.locator("#task-state").textContent(), /已停止/);
+    assert.equal(submissionCount, 2);
+
+    // 主界面与连接编辑区分别检查多种尺寸，不依赖另一套远端任务界面。
+    await page.locator("#remote-return").click();
+    for (const width of [1440, 1280, 900, 640, 360]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.locator("#remote-toggle").click();
+      await page.getByRole("button", { name: "编辑 测试服务器", exact: true }).click();
+      const issues = await page.evaluate(() => {
+        const problems = [];
+        if (document.documentElement.scrollWidth > innerWidth + 1) problems.push("页面横向溢出");
+        for (const node of document.querySelectorAll("#remote-section input:not([type=hidden]), #remote-section button, #remote-section summary")) {
+          if (!node.getClientRects().length) continue;
+          const box = node.getBoundingClientRect();
+          if (box.left < 0 || box.right > innerWidth + 1) problems.push(node.id || node.className);
+        }
+        return problems;
+      });
+      assert.deepEqual(issues, [], `${width} 远端表单与按钮不得溢出`);
+      await page.screenshot({ path: path.join(output, `remote-shared-${width}.png`) });
+      await page.locator("#remote-host-cancel").click();
+      await page.locator("#remote-return").click();
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
 
     // 切回本地后，本地列表恢复，远端列表隐藏。
     await page.waitForFunction(() => !document.querySelector('input[name="extract-mode"][value="local"]').disabled);
@@ -185,7 +261,9 @@ async function main() {
     assert.equal(await page.locator("#remote-target-path-editor").isVisible(), false);
     assert.equal((await page.locator("#start-button").textContent()).trim(), "开始解压");
     assert.equal(await page.locator("#remote-mode-note").isVisible(), false);
+    assert.ok(!(await page.locator("#extract-mode-hint").innerText()).includes("远端"), "切回本地恢复本地说明与按钮状态");
 
+    await page.locator("#remote-toggle").click();
     await page.getByRole("button", { name: "编辑 测试服务器", exact: true }).click();
     await page.locator("#remote-host-default-path").fill("/data/in");
     await page.locator("#remote-host-tool-path").fill("/opt/7z/7zz");
@@ -193,10 +271,12 @@ async function main() {
     await page.locator("#remote-host-tool-dir-field").waitFor({ state: "hidden" });
     await page.locator("#remote-host-form").getByRole("button", { name: "保存服务器", exact: true }).click();
     await waitFor(() => savePayload !== null);
+    await page.waitForFunction(() => document.querySelector("#remote-host-form").hidden);
     assert.equal(savePayload.default_path, "/data/in");
     assert.equal(savePayload.tool_path, "/opt/7z/7zz");
     assert.equal(savePayload.auto_install_tool, false);
     assert.equal(savePayload.password, "secret");
+    assert.equal(await page.locator("#remote-browser").isVisible(), false, "修改已连接主机后必须重新验证连接");
 
     await page.getByRole("button", { name: "添加服务器", exact: true }).click();
     await page.locator("#remote-host-address").fill("192.0.2.20");
@@ -206,6 +286,55 @@ async function main() {
     await waitFor(() => savePayload && savePayload.address === "192.0.2.20");
     assert.equal(savePayload.password, "p@ss");
     await page.getByText("backup@192.0.2.20:22", { exact: true }).waitFor();
+
+    // 防抖尚未发送时切换服务器，旧目录必须先保存到旧主机，不能串到新主机。
+    await page.getByRole("button", { name: "连接 测试服务器", exact: true }).click();
+    await page.waitForFunction(() => !document.querySelector("#remote-target-path-add-input").disabled);
+    await page.locator("#remote-target-path-add-input").fill("/host-a/即将保存的目录");
+    await page.locator("#remote-target-path-add-input").press("Enter");
+    await page.getByRole("button", { name: "连接 192.0.2.20", exact: true }).click();
+    await page.waitForFunction(() => !document.querySelector("#remote-target-path-add-input").disabled && document.querySelector("#remote-state-text").textContent.includes("backup@"));
+    assert.equal(targetsPayload.host_id, "h1");
+    assert.ok(targetsByHost.get("h1").paths.includes("/host-a/即将保存的目录"));
+    assert.equal(await page.locator("#remote-target-path .folder-path-item").count(), 0);
+    await page.getByRole("button", { name: "连接 测试服务器", exact: true }).click();
+    await page.waitForFunction(() => !document.querySelector("#remote-target-path-add-input").disabled && document.querySelector("#remote-target-path").textContent.includes("即将保存的目录"));
+    rejectFingerprint = true;
+    await page.getByRole("button", { name: "连接 192.0.2.20", exact: true }).click();
+    await page.locator("#remote-trust").waitFor({ state: "visible" });
+    assert.equal(await page.locator("#remote-browser").isVisible(), false, "指纹失败不能沿用之前的主机浏览结果");
+    assert.equal(await page.locator("#start-button").isDisabled(), true);
+    assert.equal(trustCount, 0, "主机指纹变化不可自动信任");
+    await page.locator("#remote-trust").click();
+    await page.waitForFunction(() => !document.querySelector("#remote-target-path-add-input").disabled && document.querySelector("#remote-state-text").textContent.includes("backup@"));
+    assert.equal(trustCount, 1);
+    assert.equal(submissionCount, 2, "重新信任与连接不得自动执行解压");
+
+    // 历史保留服务器身份，失败重试沿用当前远端任务入口，输出目录只允许复制。
+    cancelled = false;
+    await page.evaluate(() => {
+      renderExtractionHistory({ run_count: 1, runs: [{ run_id: "remote-history-fixture", status: "completed",
+        execution_host: "backup@192.0.2.20:22", total: 1, succeeded: 0, failed: 1, cancelled: 0,
+        target_paths: ["/srv/downloads"], started_at: new Date().toISOString(), results: [{ position: 1,
+          archive_path: "/srv/downloads/失败.7z", output_directory: "/srv/downloads/失败", status: "failed",
+          execution_host: "backup@192.0.2.20:22", attempts: 2, message: "未找到匹配密码" }] }] });
+      WorkspaceLayout.reveal(elements.extractionHistoryList);
+    });
+    assert.match(await page.locator("#extraction-history-list .history-run-summary").textContent(), /远端 backup@/);
+    assert.equal(await page.locator("#extraction-history-list").getByRole("button", { name: "打开输出目录", exact: true }).count(), 0);
+    await page.locator("#extraction-history-list").getByRole("button", { name: "仅重试失败压缩包", exact: true }).click();
+    await waitFor(() => retryPayload !== null);
+    assert.equal(retryPayload.run_id, "remote-history-fixture");
+    assert.equal(retryPayload.host_id, "h2");
+    assert.deepEqual(retryPayload.folders, [], "失败重试不能重新扫描全部目录");
+    await page.waitForFunction(() => !extractionRunning);
+
+    // 提交在到达服务前中断时，核对不存在的任务后退出等待，不永久锁住界面。
+    missingTask = true;
+    dropSubmission = true;
+    await page.evaluate(() => RemoteExtraction.retry({ run_id: "remote-history-fixture", execution_host: "backup@192.0.2.20:22" }));
+    await page.waitForFunction(() => !extractionRunning && document.querySelector("#task-state").textContent.includes("无法恢复"));
+    assert.match(await page.locator("#remote-state-text").textContent(), /未找到本次任务/);
 
     await page.screenshot({ path: path.join(output, "remote-extract.png"), fullPage: false });
     assert.deepEqual(dialogs, []);

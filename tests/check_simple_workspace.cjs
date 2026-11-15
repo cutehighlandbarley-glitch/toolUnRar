@@ -38,7 +38,7 @@ async function main() {
     await page.goto(data.url);
     await page.waitForFunction(() => applicationStarted && loadedFeatures.has("extract"));
     async function checkDefault() {
-      assert.equal(await page.locator("[data-secondary-panel]").count(), 9);
+      assert.equal(await page.locator("[data-secondary-panel]").count(), 10);
       assert.equal(await page.locator("[data-secondary-panel][open]").count(), 0);
       assert.equal(await page.locator("#start-button").isVisible(), true);
       assert.equal(await page.locator("#target-path-add-input").isVisible(), true);

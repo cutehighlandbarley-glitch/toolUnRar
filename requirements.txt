@@ -2,5 +2,5 @@
 Pillow>=12.0,<13
 zxing-cpp>=3.0,<4
 
-# Ô¶¶Ë SSH/SFTP ½âÑ¹ÒÀÀµ
+# è¿œç«¯ SSH/SFTP è§£åŽ‹ä¾èµ–ã€‚
 paramiko>=3,<4

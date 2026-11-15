@@ -497,9 +497,17 @@ function renderOperationProgress(panel, snapshot) {
   nodes.detail.hidden = !nodes.detail.textContent;
 }
 
+function createOperationId() {
+  // 局域网 HTTP 页面可以使用随机字节生成 UUID，保持与服务端约定的格式。
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 async function apiWithProgress(path, options, panelId, onProgress = null) {
   const panel = document.getElementById(panelId);
-  const operationId = crypto.randomUUID().replaceAll("-", "");
+  const operationId = createOperationId();
   panel.dataset.operationId = operationId;
   const started = performance.now();
   let settled = false, outcome, postError, snapshot, unavailable = 0, candidateCursor = 0;
@@ -1346,6 +1354,7 @@ async function copyText(value, successMessage = "已复制") {
 }
 
 async function openDirectory(path) {
+  if (window.NasIntegration?.enabled) return NasIntegration.showDirectory(path);
   if (!path) return;
   try {
     const result = await api("/api/open-directory", {
@@ -1432,6 +1441,7 @@ function createArchiveResultCard(result, position = 0, total = 0, context = "liv
   if (result.completed_at) {
     meta.append(createResultMeta(formatTimestamp(result.completed_at)));
   }
+  if (result.execution_host) meta.append(createResultMeta(`远端 · ${result.execution_host}`));
 
   card.append(header, createResultPath("压缩包", archivePath), meta);
   if (result.output_directory) {
@@ -1457,8 +1467,11 @@ function createArchiveResultCard(result, position = 0, total = 0, context = "liv
   if (result.output_directory) {
     const openButton = document.createElement("button");
     openButton.type = "button";
-    openButton.textContent = "打开输出目录";
-    openButton.addEventListener("click", () => openDirectory(result.output_directory));
+    openButton.textContent = result.execution_host ? "复制输出目录" : "打开输出目录";
+    openButton.addEventListener("click", () => {
+      if (result.execution_host) copyText(result.output_directory, "远端输出路径已复制").catch((error) => toast(error.message, "error"));
+      else openDirectory(result.output_directory);
+    });
     actions.append(openButton);
   }
   if (result.status === "failed" && result.message) {
@@ -1638,7 +1651,7 @@ function renderExtractionHistory(data) {
     const copy = document.createElement("span");
     copy.className = "history-run-copy";
     const title = document.createElement("strong");
-    title.textContent = status.label;
+    title.textContent = run.execution_host ? `${status.label} · 远端 ${run.execution_host}` : status.label;
     const time = document.createElement("small");
     time.textContent = formatTimestamp(run.started_at);
     copy.append(title, time);
@@ -1692,7 +1705,10 @@ function renderExtractionHistory(data) {
         const retryButton = document.createElement("button");
         retryButton.type = "button";
         retryButton.textContent = "仅重试失败压缩包";
-        retryButton.addEventListener("click", () => retryFailedRun(run));
+        retryButton.addEventListener("click", () => {
+          if (run.execution_host) RemoteExtraction.retry(run).catch((error) => toast(error.message, "error"));
+          else retryFailedRun(run);
+        });
         tools.append(retryButton);
       }
       const errorText = [
@@ -3092,9 +3108,13 @@ async function pickLocalJunkSamples() {
 
   setCleanupBusy(true);
   elements.localJunkLearnState.dataset.state = "working";
-  elements.localJunkLearnState.textContent = "系统文件选择框已打开，可按 Ctrl 或 Shift 多选。";
+  elements.localJunkLearnState.textContent = window.NasIntegration?.enabled ? "在网页中选择 NAS 垃圾样本，支持跨目录多选。" : "系统文件选择框已打开，可按 Ctrl 或 Shift 多选。";
   try {
-    const result = await api("/api/cleanup/library/pick-samples", {
+    let result;
+    if (window.NasIntegration?.enabled) {
+      const selected = await NasIntegration.pick({ kind: "file", multiple: true, initial_path: targetPaths[0] });
+      result = selected.cancelled ? selected : await api("/api/nas/learn-samples", { method: "POST", body: JSON.stringify({ paths: selected.paths }) });
+    } else result = await api("/api/cleanup/library/pick-samples", {
       method: "POST",
       body: JSON.stringify({ initial_path: targetPaths[0] }),
     });
@@ -4053,6 +4073,7 @@ document.addEventListener("keydown", async (event) => {
   }
   try {
     if (activeFeatureName() === "extract") {
+      await window.RemoteExtraction?.flush();
       folderEditors.extract.commitDraft();
       if (passwordBookAddRequest) await passwordBookAddRequest;
       await saveConfiguration(false);
@@ -4080,13 +4101,18 @@ document.addEventListener("keydown", async (event) => {
 
 document.querySelectorAll(".picker-button").forEach((button) => {
   button.addEventListener("click", async () => {
+    if (button.dataset.target === "remote-target-path") { window.RemoteExtraction?.browse(); return; }
     const target = document.querySelector(`#${button.dataset.target}`);
     const appendLines = button.dataset.appendLines === "true";
     const editor = folderEditorFor(target);
     const existingPaths = appendLines ? editor.activeValues : [];
     button.disabled = true;
     try {
-      const result = await api("/api/pick", {
+      const pickOptions = {
+        kind: button.dataset.kind,
+        initial_path: appendLines ? existingPaths[existingPaths.length - 1] || "" : target.value,
+      };
+      const result = window.NasIntegration?.enabled ? await NasIntegration.pick(pickOptions) : await api("/api/pick", {
         method: "POST",
         body: JSON.stringify({
           kind: button.dataset.kind,
@@ -4285,6 +4311,7 @@ elements.passwordQuickAddInput.addEventListener("keydown", (event) => {
 });
 
 elements.startButton.addEventListener("click", async () => {
+  if (window.RemoteExtraction?.isRemote()) { await window.RemoteExtraction.start(); return; }
   elements.startButton.disabled = true;
   try {
     folderEditors.extract.commitDraft();
@@ -4319,6 +4346,7 @@ elements.startButton.addEventListener("click", async () => {
 });
 
 elements.cancelButton.addEventListener("click", async () => {
+  if (window.RemoteExtraction?.isRemote()) { await window.RemoteExtraction.cancel(); return; }
   if (!currentTaskId) return;
   elements.cancelButton.disabled = true;
   try {
@@ -5130,6 +5158,7 @@ async function loadApplication() {
   updateFeatureActivity();
   try {
     await loadConfiguration();
+    await window.NasIntegration?.initialize();
   } catch (error) {
     setTaskState("配置加载失败", "error");
     setSaveState(elements.settingsSaveState, "加载失败", "error");

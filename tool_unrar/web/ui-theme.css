@@ -165,6 +165,9 @@ textarea:focus { border-color: var(--brand); box-shadow: 0 0 0 3px rgba(37, 99, 
 .feature-tab:focus-visible,
 summary:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
 
+.extension-state { margin: 0; color: var(--muted); font-size: .75rem; line-height: 1.7; overflow-wrap: anywhere; }
+.extension-state[data-state="error"] { color: var(--danger); }
+.extension-state[data-state="success"] { color: var(--success); }
 .extension-editor { padding: 12px; border-color: var(--line); border-radius: 12px; background: var(--brand-pale); }
 .extension-heading { flex-wrap: wrap; gap: 6px 10px; }
 .extension-heading label { margin: 0; font-size: .8125rem; font-weight: 650; }
@@ -442,6 +445,10 @@ summary:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
 .workspace-secondary-tools > details:not([open]) > summary h2 { margin: 0; font-size: .875rem; }
 .workspace-secondary-tools > details > summary > .disclosure-copy { flex: 1 1 auto; min-width: 0; }
 .workspace-secondary-tools > details > summary > .disclosure-indicator { flex: 0 0 auto; }
+.extraction-secondary-tools > details:not([open]) > summary,
+.workspace-secondary-tools > details:not([open]) > summary { flex-wrap: nowrap; }
+.extraction-secondary-tools > details:not([open]) > summary > .heading-copy,
+.workspace-secondary-tools > details:not([open]) > summary > .heading-copy { flex: 1 1 0; min-width: 0; }
 .workspace-secondary-tools > details[open] { grid-column: 1 / -1; padding: var(--panel-padding); }
 .folder-secondary-tools { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .cleanup-secondary-tools { grid-template-columns: minmax(0, 1fr); }
@@ -539,68 +546,48 @@ body.is-compact :is(.extraction-input-panel, .folder-tools-workspace > .configur
   .button { padding-inline: 12px; }
 }
 
-/* 远程 SSH/SFTP 解压：主机列表、目录浏览和结果保持普通文档流，不悬浮遮挡。 */
-.remote-section { margin-top: 12px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
-.remote-section[hidden] { display: none; }
-.remote-section-header { display: flex; align-items: center; gap: 10px; padding: 10px 14px 0; }
-.remote-toggle { margin-left: auto; }
-.remote-summary-title { display: flex; flex-direction: column; gap: 2px; margin-right: auto; }
-.remote-summary-title strong { font-size: .875rem; }
-.remote-summary-title small { color: var(--muted); font-size: .75rem; }
-.remote-content { display: grid; gap: 12px; padding: 10px 14px 14px; }
+/* 远端只增加连接与文件选择的布局，按钮、输入框、目录行与结果沿用公共组件。 */
+.remote-content { display: grid; grid-template-columns: minmax(280px, .8fr) minmax(0, 1.2fr); gap: var(--workspace-gap); }
+.remote-hosts-column { display: grid; align-content: start; gap: 12px; min-width: 0; }
 .remote-host-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.remote-host-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.remote-host-list { display: grid; gap: 8px; max-height: 260px; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
 .remote-host-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--brand-pale); }
 .remote-host-copy { display: grid; gap: 2px; min-width: 0; }
 .remote-host-copy strong { font-size: .8125rem; overflow-wrap: anywhere; }
 .remote-host-copy code { color: var(--muted); font-size: .75rem; overflow-wrap: anywhere; }
 .remote-host-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.remote-host-actions .button { min-height: 32px; padding: 4px 8px; }
 .remote-empty { padding: 12px; border: 1px dashed var(--line); border-radius: 10px; color: var(--muted); font-size: .8125rem; background: #fbfdff; }
-.remote-state-row { display: flex; align-items: flex-start; gap: 10px; }
+.remote-state-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px; }
 .remote-state-row .extension-state { flex: 1 1 auto; }
 .remote-host-form { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: #f8fbff; }
 .remote-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
-.remote-form-grid label { display: grid; gap: 4px; font-size: .75rem; }
+.remote-form-grid label { display: grid; min-width: 0; gap: 4px; font-size: .75rem; }
 .remote-form-grid .remote-span { grid-column: 1 / -1; }
-.remote-form-grid input, .remote-form-grid select, .remote-run-options input { min-width: 0; min-height: 32px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 7px; font: inherit; font-size: .8125rem; background: #fff; }
-.remote-check { display: flex; align-items: center; gap: 6px; font-size: .75rem; color: var(--muted); }
-.remote-check input { min-height: 0; width: 16px; height: 16px; }
-.remote-form-actions { display: flex; gap: 8px; }
-.remote-browser { display: grid; gap: 10px; }
+.remote-form-grid input:not([type="checkbox"]) { width: 100%; }
+.remote-form-grid .remote-check { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+.remote-check input { flex: 0 0 auto; min-height: 0; width: 16px; height: 16px; }
+.remote-form-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.remote-browser { display: grid; min-width: 0; align-content: start; gap: 10px; }
 .remote-path-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 8px; }
-.remote-folder-targets { display: grid; gap: 6px; }
-.remote-folder-targets .extension-heading { align-items: center; }
-.remote-folder-targets .remote-check { margin-left: auto; }
-.remote-folder-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
-.remote-folder-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--brand-pale); }
-.remote-folder-item code { min-width: 0; font-size: .75rem; overflow-wrap: anywhere; }
-.remote-path-input { min-height: 34px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 7px; font: inherit; font-size: .8125rem; }
 .remote-entry-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
-.remote-entry-list { display: grid; gap: 6px; max-height: 260px; overflow: auto; margin: 0; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: #fff; list-style: none; }
-.remote-entry { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 7px 8px; border: 1px solid transparent; border-radius: 8px; }
-.remote-entry:hover { background: var(--brand-pale); }
-.remote-entry-name { justify-self: start; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--brand-dark); font: inherit; font-size: .8125rem; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
-.remote-entry-name::before { content: "📁 "; }
+.remote-entry-list { display: grid; align-content: start; gap: 6px; min-height: 160px; max-height: min(50vh, 500px); margin: 0; padding: 6px; list-style: none; }
+.remote-entry { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; margin: 0; padding: 8px; }
+.remote-entry > .button { justify-self: start; min-width: 0; max-width: 100%; text-align: left; white-space: normal; overflow-wrap: anywhere; }
 .remote-entry-check { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: .8125rem; }
-.remote-entry-check span { overflow-wrap: anywhere; }
+.remote-entry-check input { flex: 0 0 auto; }
+.remote-entry-check span { min-width: 0; overflow-wrap: anywhere; }
 .remote-entry-file { color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
 .remote-entry-meta { color: var(--muted); font-size: .75rem; white-space: nowrap; }
 .remote-run-options { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
-.remote-run-options > label:first-child { display: grid; gap: 4px; font-size: .75rem; min-width: 180px; }
-.remote-progress { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--brand-pale); }
-.remote-results { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
-.remote-result { display: grid; gap: 3px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; font-size: .8125rem; }
-.remote-result[data-state="failed"] { border-color: #f0c8cc; background: var(--danger-soft); }
-.remote-result[data-state="success"] { border-color: #bfe6d4; background: var(--success-soft); }
-.remote-result-header { display: flex; justify-content: space-between; gap: 8px; }
-.remote-result-status { color: var(--muted); font-size: .75rem; }
-.remote-result-meta { color: var(--muted); font-size: .75rem; overflow-wrap: anywhere; }
-#remote-host-form[hidden], #remote-browser[hidden], #remote-progress[hidden], #remote-host-output-field[hidden], #remote-host-tool-dir-field[hidden], #remote-trust[hidden] { display: none; }
+.remote-host-form[hidden], .remote-browser[hidden], #remote-host-tool-dir-field[hidden], #remote-trust[hidden], #remote-mode-note[hidden] { display: none; }
+@media (min-width: 1101px) { .extraction-secondary-tools { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+@media (max-width: 900px) { .remote-content { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 640px) {
   .remote-form-grid { grid-template-columns: minmax(0, 1fr); }
   .remote-host-item { flex-direction: column; align-items: stretch; }
   .remote-path-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .remote-path-row .remote-path-input { grid-column: 1 / -1; order: -1; }
+  .remote-path-row input { grid-column: 1 / -1; order: -1; }
 }
 
 /* 解压方式选择：本地与远端互斥，远端模式隐藏本地待扫描列表。 */
@@ -616,3 +603,20 @@ body.extract-remote-mode #target-path-editor { display: none; }
 /* 远端待扫描列表与本地列表同款；仅远端模式显示。 */
 #remote-target-path-editor[hidden] { display: none; }
 #remote-target-path-editor { margin-top: 0; }
+
+/* NAS 文件选择复用公共按钮、字段和候选列表，只定义弹层的排版。 */
+.nas-path-dialog { width: min(760px, calc(100vw - 24px)); max-width: none; max-height: calc(100dvh - 24px); padding: 20px; border: 1px solid var(--line); border-radius: 18px; background: var(--surface, #fff); color: var(--text); box-sizing: border-box; }
+.nas-path-dialog::backdrop { background: rgb(16 42 78 / 24%); }
+.nas-path-dialog .section-heading { margin-bottom: 12px; }
+.nas-path-dialog h3 { margin: 0; }
+.nas-path-navigation { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; }
+.nas-path-navigation input { min-width: 0; width: 100%; box-sizing: border-box; }
+.nas-path-list { height: min(48dvh, 420px); min-height: 160px; overflow: auto; padding: 8px; border: 1px solid var(--line); border-radius: 12px; }
+.nas-path-entry { display: block; padding: 6px; overflow-wrap: anywhere; }
+.nas-path-entry > button { width: 100%; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.nas-path-choice { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+.nas-path-choice input { width: 18px; height: 18px; min-height: 0; flex: 0 0 18px; margin: 0; }
+.nas-path-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
+#nas-runtime-tools label { display: block; margin: 10px 0; }
+#nas-runtime-tools input { display: block; width: 100%; box-sizing: border-box; margin-top: 5px; }
+@media (max-width: 480px) { .nas-path-dialog { padding: 12px; } .nas-path-navigation { grid-template-columns: repeat(2, minmax(0, 1fr)); } .nas-path-navigation input { grid-column: 1 / -1; grid-row: 1; } }

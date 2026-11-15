@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import posixpath
+import re
 import shlex
 import stat
 import sys
@@ -21,8 +22,10 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, Iterable, List, Optional, Protocol, Sequence, Tuple
+
+from .scanner import ArchiveScanner
 
 try:  # 远端解压是可选功能，未安装依赖时给出中文提示而不是导入失败。
     import paramiko
@@ -52,12 +55,15 @@ ARCHIVE_SUFFIXES = (
 )
 
 OUTPUT_MODES = ("subdir", "beside", "custom")
-TOOL_CANDIDATES = ("7z", "7zz", "7za", "unrar", "bsdtar")
+FULL_SEVEN_ZIP_TOOLS = ("7z", "7zz", "7zzs")
+TOOL_CANDIDATES = (*FULL_SEVEN_ZIP_TOOLS, "7za", "unrar", "bsdtar")
+UPLOAD_TOOL_NAME = "7zzs"
 DEFAULT_TOOL_DIRECTORY = "~/.local/bin"
 MAX_OUTPUT_BYTES = 64 * 1024
+MAX_SCAN_OUTPUT_BYTES = 16 * 1024 * 1024
 MAX_REMOTE_TARGETS = 50
 TOOL_DETECT_COMMAND = (
-    'for t in 7z 7zz 7za unrar bsdtar; do p=$(command -v "$t" 2>/dev/null) '
+    'for t in ' + " ".join(TOOL_CANDIDATES) + '; do p=$(command -v "$t" 2>/dev/null) '
     '&& printf "%s=%s\\n" "$t" "$p"; done'
 )
 CONNECT_TIMEOUT = 12.0
@@ -400,7 +406,7 @@ class RemoteEntry:
             "is_directory": self.is_directory,
             "size": self.size,
             "modified": self.modified,
-            "is_archive": (not self.is_directory) and is_archive_name(self.name),
+            "is_archive": (not self.is_directory) and is_archive_name(self.name) and ArchiveScanner.is_primary_volume(PurePosixPath(self.name)),
         }
 
 
@@ -409,6 +415,7 @@ class CommandResult:
     exit_code: int
     stdout: str
     stderr: str
+    truncated: bool = False
 
 
 class SshConnection(Protocol):
@@ -420,6 +427,9 @@ class SshConnection(Protocol):
     def listdir(self, path: str) -> List[RemoteEntry]: ...
     def stat(self, path: str) -> int: ...
     def upload(self, local_path: Path, remote_path: str) -> None: ...
+    def read_bytes(self, path: str, limit: int) -> bytes: ...
+    def file_version(self, path: str) -> Tuple[int, float]: ...
+    def realpath(self, path: str) -> str: ...
     def run(
         self, command: str, timeout: float = EXTRACT_TIMEOUT, cancel: Optional[threading.Event] = None
     ) -> CommandResult: ...
@@ -543,6 +553,19 @@ class ParamikoConnection:
         except OSError as error:
             raise RemoteError("上传 7zzs 到远端失败：{0}".format(error)) from error
 
+    def read_bytes(self, path: str, limit: int) -> bytes:
+        """通过 SFTP 只读取文件头，不下载整个压缩包。"""
+
+        with self._open_sftp().open(path, "rb") as source:
+            return source.read(limit)
+
+    def file_version(self, path: str) -> Tuple[int, float]:
+        attribute = self._open_sftp().stat(path)
+        return int(attribute.st_size), float(attribute.st_mtime)
+
+    def realpath(self, path: str) -> str:
+        return str(self._open_sftp().normalize(path))
+
     def run(
         self, command: str, timeout: float = EXTRACT_TIMEOUT, cancel: Optional[threading.Event] = None
     ) -> CommandResult:
@@ -552,44 +575,90 @@ class ParamikoConnection:
         if transport is None:
             raise RemoteError("SSH 连接已断开")
         channel = transport.open_session(timeout=CONNECT_TIMEOUT)
-        channel.settimeout(timeout)
-        channel.exec_command(command)
-        stdout = bytearray()
-        stderr = bytearray()
-        deadline = time.monotonic() + timeout
-        while True:
-            if cancel is not None and cancel.is_set():
-                channel.close()
-                raise RemoteCancelled("已取消远端解压")
-            if channel.recv_ready():
-                stdout.extend(channel.recv(65536))
-            if channel.recv_stderr_ready():
-                stderr.extend(channel.recv_stderr(65536))
-            if channel.exit_status_ready():
-                # 退出状态可能早于最后一段输出到达；等 EOF 再收尾，避免误判命令结果。
-                eof_deadline = time.monotonic() + 2.0
-                while time.monotonic() < eof_deadline and not channel.eof_received:
-                    if channel.recv_ready():
-                        stdout.extend(channel.recv(65536))
-                    if channel.recv_stderr_ready():
-                        stderr.extend(channel.recv_stderr(65536))
+        stdout, stderr = bytearray(), bytearray()
+        limit = MAX_SCAN_OUTPUT_BYTES if command.startswith("find ") else MAX_OUTPUT_BYTES
+        truncated = False
+        marker = "__TOOL_UNRAR_" + uuid.uuid4().hex + "__"
+        marker_pattern = re.compile(re.escape(marker).encode() + rb":([0-9]+):([01])\r?\n")
+
+        def terminate_remote() -> None:
+            """关闭 SSH 通道不保证终止命令，另外终止本次命令的进程组或子树。"""
+
+            receive()
+            match = marker_pattern.search(stderr)
+            identity_deadline = time.monotonic() + 0.5
+            while match is None and not channel.exit_status_ready() and time.monotonic() < identity_deadline:
+                time.sleep(0.02)
+                receive()
+                match = marker_pattern.search(stderr)
+            if match is None or int(match[1]) <= 1:
+                return
+            process_id = int(match[1])
+            if match[2] == b"1":
+                cleanup_command = "kill -TERM -- -{0} 2>/dev/null || true".format(process_id)
+            else:
+                cleanup_command = (
+                    "stop_tree() { for child in $(ps -eo pid=,ppid= | awk -v parent=\"$1\" '$2 == parent {print $1}'); "
+                    "do stop_tree \"$child\"; done; kill -TERM \"$1\" 2>/dev/null || true; }; stop_tree "
+                    + str(process_id)
+                )
+            cleanup_channel = transport.open_session(timeout=3)
+            try:
+                cleanup_channel.exec_command(cleanup_command)
+                stop_deadline = time.monotonic() + 2
+                while not cleanup_channel.exit_status_ready() and time.monotonic() < stop_deadline:
                     time.sleep(0.02)
-                while channel.recv_ready():
-                    stdout.extend(channel.recv(65536))
-                while channel.recv_stderr_ready():
-                    stderr.extend(channel.recv_stderr(65536))
-                break
-            if time.monotonic() > deadline:
-                channel.close()
-                raise RemoteError("远端命令超过 {0} 秒未完成".format(int(timeout)))
-            time.sleep(0.05)
-        exit_code = int(channel.recv_exit_status())
-        channel.close()
-        return CommandResult(
-            exit_code=exit_code,
-            stdout=stdout[:MAX_OUTPUT_BYTES].decode("utf-8", "replace"),
-            stderr=stderr[:MAX_OUTPUT_BYTES].decode("utf-8", "replace"),
-        )
+            finally:
+                cleanup_channel.close()
+
+        def receive() -> None:
+            nonlocal truncated
+            for ready, read, buffer in (
+                (channel.recv_ready, channel.recv, stdout),
+                (channel.recv_stderr_ready, channel.recv_stderr, stderr),
+            ):
+                while ready():
+                    chunk = read(65536)
+                    if not chunk:
+                        break
+                    available = max(0, limit - len(buffer))
+                    buffer.extend(chunk[:available])
+                    truncated = truncated or len(chunk) > available
+
+        try:
+            channel.settimeout(timeout)
+            # 用随机标记回传进程身份，取消只终止本次任务，不匹配服务器上的其他解压进程。
+            grouped = "printf '{0}:%s:1\\n' \"$$\" >&2; {1}".format(marker, command)
+            ungrouped = "printf '{0}:%s:0\\n' \"$$\" >&2; {1}".format(marker, command)
+            # SSH 启动的进程可能已是组长，setsid 会派生子进程。等待子进程才能拿到解压工具的退出码。
+            channel.exec_command("if setsid --help 2>&1 | grep -q -- '--wait'; then exec setsid -w sh -c {0}; else exec sh -c {1}; fi".format(quote(grouped), quote(ungrouped)))
+            deadline = time.monotonic() + timeout
+            while True:
+                receive()
+                if cancel is not None and cancel.is_set():
+                    terminate_remote()
+                    raise RemoteCancelled("已取消远端解压")
+                if channel.exit_status_ready():
+                    eof_deadline = time.monotonic() + 2
+                    while time.monotonic() < eof_deadline and not channel.eof_received:
+                        receive()
+                        time.sleep(0.02)
+                    receive()
+                    break
+                if time.monotonic() > deadline:
+                    terminate_remote()
+                    raise RemoteError("远端命令超过 {0} 秒未完成".format(int(timeout)))
+                time.sleep(0.02)
+            return CommandResult(
+                int(channel.recv_exit_status()), stdout.decode("utf-8", "replace"),
+                marker_pattern.sub(b"", stderr).decode("utf-8", "replace"), truncated,
+            )
+        except RemoteError:
+            raise
+        except (OSError, EOFError) as error:
+            raise RemoteError("远端命令连接中断：{0}".format(error)) from error
+        finally:
+            channel.close()
 
     def close(self) -> None:
         if self._sftp is not None:
@@ -620,7 +689,7 @@ def parse_tools(output: str) -> Dict[str, str]:
 
 
 def tool_for_archive(tools: Dict[str, str]) -> Optional[str]:
-    for name in ("7z", "7zz", "7za", "unrar", "bsdtar"):
+    for name in TOOL_CANDIDATES:
         if tools.get(name):
             return name
     return None
@@ -645,9 +714,10 @@ def local_tool_binary() -> Optional[Path]:
     if meipass:
         roots.append(Path(meipass))
     roots.append(Path(sys.executable).resolve().parent)
-    roots.append(Path(__file__).resolve().parent.parent)
+    app_directory = Path(__file__).resolve().parent.parent
+    roots.extend((app_directory, app_directory / "ssh-assets"))
     for root in roots:
-        candidate = root / "7zzs"
+        candidate = root / UPLOAD_TOOL_NAME
         if candidate.is_file():
             return candidate
     return None
@@ -700,6 +770,20 @@ def build_extract_command(
     raise RemoteToolError("不支持的远端解压工具：{0}".format(tool_name))
 
 
+def build_test_command(tool_name: str, tool_path: str, archive: str, password: str) -> str:
+    """先校验密码和完整性，避免错误密码留下空文件影响跳过模式。"""
+
+    if tool_name in ("7z", "7zz", "7za"):
+        parts = [quote(tool_path), "t", "-y", "-bd", "-bso0", "-bsp0"]
+        if password:
+            parts.append("-p" + quote(password))
+        return " ".join(parts + ["--", quote(archive)]) + " < /dev/null"
+    if tool_name == "unrar":
+        return "{0} t -idq {1} -- {2} < /dev/null".format(
+            quote(tool_path), "-p" + quote(password) if password else "-p-", quote(archive))
+    raise RemoteToolError("当前工具不支持完整的密码校验，请配置 7-Zip 或开启自动安装工具")
+
+
 def output_directory_for(
     host: RemoteHost, archive: str, extract_to_subdirectory: bool = True
 ) -> str:
@@ -733,8 +817,17 @@ class RemoteExtractOptions:
     delete_after_success: bool = False
     overwrite_mode: str = "skip"
     extract_to_subdirectory: bool = True
-    passwords: Tuple[str, ...] = ()
+    passwords: Optional[Tuple[str, ...]] = None
     try_empty_password: bool = False
+    disabled_folders: Tuple[str, ...] = ()
+    extensions: Optional[Tuple[str, ...]] = None
+    excluded_extensions: Tuple[str, ...] = ()
+    include_extensionless_files: bool = False
+    extract_generated_archives: bool = False
+    follow_symlinks: bool = False
+    password_file: Optional[Path] = None
+    password_origin_url: str = ""
+    scan_roots: Tuple[str, ...] = ()
 
 
 class RemoteExtractionService:
@@ -760,11 +853,30 @@ class RemoteExtractionService:
         if text == "~":
             return connection.home()
         if text.startswith("~/"):
-            return posixpath.join(connection.home(), text[2:])
+            return posixpath.normpath(posixpath.join(connection.home(), text[2:]))
         if not text.startswith("/"):
             # 相对路径按远端家目录解析，保证 shell 与 SFTP 看到同一位置。
             return posixpath.normpath(posixpath.join(connection.home(), text))
-        return text.rstrip("/") or "/"
+        return posixpath.normpath(text)
+
+    @classmethod
+    def canonical_path(cls, connection: SshConnection, value: str) -> str:
+        """解析远端符号链接，使关闭目录规则不会被别名路径绕过。"""
+
+        path = cls._remote_directory(connection, value)
+        missing = []
+        candidate = path
+        while True:
+            try:
+                resolved = connection.realpath(candidate)
+                return posixpath.normpath(posixpath.join(resolved, *reversed(missing)))
+            except OSError:
+                # 输出尚未创建时继续解析最近的现有父目录，避免漏过父目录符号链接。
+                parent = posixpath.dirname(candidate)
+                if parent == candidate:
+                    return path
+                missing.append(posixpath.basename(candidate))
+                candidate = parent
 
     def _resolve_tool(
         self,
@@ -790,28 +902,35 @@ class RemoteExtractionService:
                 "使用指定工具",
             )
         available = tools if tools is not None else self._detect_tools(connection)
-        name = tool_for_archive(available)
+        # 自动探测与批量解压共用完整的 7-Zip；其他工具仍可通过显式路径配置。
+        name = tool_for_archive({name: path for name, path in available.items() if name in FULL_SEVEN_ZIP_TOOLS})
         if name is not None:
-            return name, available[name], False, "使用远端已有工具"
-        if not host.auto_install_tool:
-            raise RemoteToolError(
-                "远端未找到可用解压工具；请安装 7z/unrar，或在主机设置中指定工具路径、启用自动安装"
-            )
-        local = local_tool_binary()
-        if local is None:
-            raise RemoteToolError(
-                "本机未找到可上传的 7zzs；请确认安装包完整（EXE 旁的 _desktop_runtime 或单文件包内应包含 7zzs）"
-            )
-        if not local.is_file():
-            raise RemoteToolError("本机 7zzs 不存在：{0}".format(local))
+            return "7z" if name == UPLOAD_TOOL_NAME else name, available[name], False, "使用远端已有工具"
         directory = self._remote_directory(connection, host.tool_directory)
-        remote_path = posixpath.join(directory, local.name)
+        remote_path = posixpath.join(directory, UPLOAD_TOOL_NAME)
+        check_command = "{0} i < /dev/null".format(quote(remote_path))
         existing = connection.run(
             "test -x {0} && echo OK || echo NO".format(quote(remote_path)),
             timeout=LIST_TIMEOUT,
         )
-        if "OK" in existing.stdout:
-            return "7z", remote_path, True, "使用上次安装的 7zzs"
+        if existing.stdout.strip() == "OK":
+            if connection.run(check_command, timeout=LIST_TIMEOUT).exit_code == 0:
+                return "7z", remote_path, True, "使用上次安装的 7zzs"
+            raise RemoteToolError("远端已有的 7zzs 无法运行。请换一个工具安装目录，或指定可用的 7-Zip 路径。")
+        if not host.auto_install_tool:
+            raise RemoteToolError(
+                "远端未找到可用解压工具。请在服务器设置中指定 7-Zip 路径，或启用自动安装。"
+            )
+        local = local_tool_binary()
+        if local is None:
+            raise RemoteToolError(
+                "当前运行环境缺少用于自动安装的 7zzs。请更新安装包或镜像，或在服务器设置中填写已有的 7-Zip 路径。"
+            )
+        if not local.is_file():
+            raise RemoteToolError("本机 7zzs 不存在：{0}".format(local))
+        platform = connection.run("uname -s -m", timeout=LIST_TIMEOUT)
+        if platform.exit_code != 0 or platform.stdout.split() != ["Linux", "x86_64"]:
+            raise RemoteToolError("自动安装支持 Linux x86_64。请在这台服务器上安装 7-Zip，并在服务器设置中填写工具路径。")
         mkdir = connection.run(
             "mkdir -p {0}".format(quote(directory)), timeout=LIST_TIMEOUT
         )
@@ -819,7 +938,7 @@ class RemoteExtractionService:
             raise RemoteToolError(
                 "无法创建远端工具目录 {0}：{1}".format(
                     directory,
-                    (mkdir.stderr or mkdir.stdout).strip()[:300] or "权限不足",
+                    (mkdir.stderr or mkdir.stdout).strip()[:300] or "权限不足，请填写 SSH 账号可写的绝对路径",
                 )
             )
         directory_check = connection.run(
@@ -847,9 +966,7 @@ class RemoteExtractionService:
                     (chmod.stderr or chmod.stdout).strip()[:200] or "权限不足"
                 )
             )
-        check = connection.run(
-            "{0} i < /dev/null".format(quote(remote_path)), timeout=LIST_TIMEOUT
-        )
+        check = connection.run(check_command, timeout=LIST_TIMEOUT)
         if check.exit_code != 0:
             raise RemoteToolError(
                 "已上传 7zzs，但远端无法执行（可能是 CPU 架构不支持 x86_64）：{0}".format(
@@ -857,6 +974,15 @@ class RemoteExtractionService:
                 )
             )
         return "7z", remote_path, True, "已上传并安装 7zzs"
+
+    def probe_fingerprint(self, host: RemoteHost) -> str:
+        """仅在显式重新信任时读取新指纹，不安装工具或执行解压。"""
+
+        connection = self._connect(replace(host, fingerprint=""))
+        try:
+            return connection.fingerprint()
+        finally:
+            connection.close()
 
     def probe(self, host: RemoteHost) -> Dict[str, Any]:
         connection = self._connect(host)
@@ -890,256 +1016,175 @@ class RemoteExtractionService:
             connection.close()
 
     def list_directory(
-        self, host: RemoteHost, path: str
+        self, host: RemoteHost, path: str, *, extensions: Optional[Sequence[str]] = None,
+        excluded_extensions: Sequence[str] = (), include_extensionless_files: bool = False,
     ) -> Dict[str, Any]:
         normalized = normalize_remote_path(path)
         connection = self._connect(host)
         try:
-            current = connection.home() if normalized == "~" else normalized
+            current = self._remote_directory(connection, normalized)
             try:
                 entries = connection.listdir(current)
             except OSError as error:
                 raise RemoteError("无法读取远端目录 {0}：{1}".format(current, error)) from error
+            mapped = []
+            for entry in entries:
+                item = entry.to_mapping()
+                source = PurePosixPath(entry.path)
+                allowed = not entry.is_directory and ArchiveScanner.is_primary_volume(source) and not ArchiveScanner.matches(source, excluded_extensions)
+                matches = ArchiveScanner.matches(source, extensions) if extensions is not None else item["is_archive"]
+                if allowed and not matches and include_extensionless_files and ArchiveScanner.is_extensionless(source):
+                    try:
+                        matches = ArchiveScanner.has_archive_header(connection.read_bytes(entry.path, ArchiveScanner._SIGNATURE_READ_BYTES))
+                    except OSError:
+                        matches = False
+                item["is_archive"] = bool(allowed and matches)
+                mapped.append(item)
             return {
                 "path": current,
                 "parent": posixpath.dirname(current.rstrip("/")) or "/",
-                "entries": [entry.to_mapping() for entry in entries],
+                "entries": mapped,
             }
         finally:
             connection.close()
 
     def scan_folders(
-        self,
-        host: RemoteHost,
-        folders: Sequence[str],
-        recursive: bool = True,
+        self, host: RemoteHost, folders: Sequence[str], recursive: bool = True, *,
+        disabled_folders: Sequence[str] = (), extensions: Optional[Sequence[str]] = None,
+        excluded_extensions: Sequence[str] = (), include_extensionless_files: bool = False,
+        follow_symlinks: bool = False, cancel: Optional[threading.Event] = None,
+        emit: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> Dict[str, Any]:
-        """列出远端文件夹中的压缩包，供“浏览添加”后批量解压。"""
+        """扫描与生成文件盘点共用规则；所有阶段均可取消。"""
 
-        selected = [normalize_remote_path(item, "远端文件夹") for item in folders]
-        if not selected:
-            raise RemoteError("请至少添加一个远端文件夹")
         connection = self._connect(host)
-        archives: List[Dict[str, str]] = []
-        seen = set()
         try:
-            for folder in selected:
-                check = connection.run(
-                    "test -d {0} && echo OK || echo NO".format(quote(folder)),
-                    timeout=LIST_TIMEOUT,
-                )
-                if "OK" not in check.stdout:
-                    raise RemoteError("远端文件夹不存在：{0}".format(folder))
-                depth = " -maxdepth 1" if not recursive else ""
-                result = connection.run(
-                    "find {0}{1} -type f 2>/dev/null".format(quote(folder), depth),
-                    timeout=SCAN_TIMEOUT,
-                )
-                if result.exit_code not in (0, 1):
-                    raise RemoteError(
-                        "扫描远端文件夹失败：{0}".format(
-                            (result.stderr or result.stdout).strip()[:200]
-                        )
-                    )
-                for line in result.stdout.splitlines():
-                    path = line.strip()
-                    if not path or any(ord(character) < 32 for character in path):
-                        continue
-                    if not is_archive_name(path):
-                        continue
-                    normalized = posixpath.normpath(path)
-                    if normalized in seen:
-                        continue
-                    seen.add(normalized)
-                    archives.append(
-                        {
-                            "path": normalized,
-                            "name": posixpath.basename(normalized),
-                            "folder": folder,
-                        }
-                    )
-                    if len(archives) > MAX_SCAN_ARCHIVES:
-                        raise RemoteError(
-                            "远端压缩包超过 {0} 个，请缩小文件夹范围或关闭子文件夹".format(
-                                MAX_SCAN_ARCHIVES
-                            )
-                        )
-            archives.sort(key=lambda item: item["path"].casefold())
-            return {
-                "total": len(archives),
-                "archives": archives,
-                "folders": selected,
-                "recursive": bool(recursive),
-            }
+            return self._scan_connection(
+                connection, folders, recursive, disabled_folders=disabled_folders,
+                extensions=extensions, excluded_extensions=excluded_extensions,
+                include_extensionless_files=include_extensionless_files,
+                follow_symlinks=follow_symlinks, cancel=cancel, emit=emit,
+            )
         finally:
             connection.close()
 
+    def _scan_connection(
+        self, connection: SshConnection, folders: Sequence[str], recursive: bool = True, *,
+        disabled_folders: Sequence[str] = (), extensions: Optional[Sequence[str]] = None,
+        excluded_extensions: Sequence[str] = (), include_extensionless_files: bool = False,
+        follow_symlinks: bool = False, cancel: Optional[threading.Event] = None,
+        emit: Optional[Callable[[Dict[str, Any]], None]] = None, allow_missing: bool = False,
+    ) -> Dict[str, Any]:
+        selected = list(dict.fromkeys(self.canonical_path(
+            connection, normalize_remote_path(item, "远端文件夹")) for item in folders))
+        if not selected:
+            raise RemoteError("请至少添加一个远端文件夹")
+        disabled = tuple(self.canonical_path(connection, normalize_remote_path(item)) for item in disabled_folders)
+        archives, seen = [], set()
+
+        def excluded(path: str) -> bool:
+            return any(path == root or path.startswith(root.rstrip("/") + "/") for root in disabled)
+
+        def check_cancel() -> None:
+            if cancel is not None and cancel.is_set():
+                raise RemoteCancelled("已取消远端扫描")
+
+        for folder in selected:
+            check_cancel()
+            if excluded(folder):
+                continue
+            check = connection.run("test -d {0} && echo OK || echo NO".format(quote(folder)),
+                                   timeout=LIST_TIMEOUT, cancel=cancel)
+            if "OK" not in check.stdout:
+                if allow_missing:
+                    continue
+                raise RemoteError("远端文件夹不存在：{0}".format(folder))
+            if emit:
+                emit({"type": "remote_progress", "stage": "正在扫描远端文件夹", "path": folder,
+                      "index": 0, "total": 0})
+            depth = " -maxdepth 1" if not recursive else ""
+            pruned = [root for root in disabled if root.startswith(folder.rstrip("/") + "/")]
+            expression = " -type f"
+            if pruned:
+                expression = " \\( {0} \\) -prune -o -type f".format(" -o ".join(
+                    "-path " + quote("".join("\\" + char if char in "\\*?[]" else char for char in root))
+                    for root in pruned))
+            # 用空字符划分路径、大小与纳秒时间，避免空格和换行造成错误切分。
+            command = "find {0}{1}{2}{3} -printf '%p\\0%s\\0%T@\\0' 2>/dev/null".format(
+                "-L " if follow_symlinks else "", quote(folder), depth, expression)
+            result = connection.run(command, timeout=SCAN_TIMEOUT, cancel=cancel)
+            if result.truncated:
+                raise RemoteError("远端扫描结果超过读取上限，结果不完整；请缩小目录范围")
+            if result.exit_code != 0:
+                raise RemoteError("远端目录扫描未完整完成，请检查访问权限：{0}".format(
+                    (result.stderr or "目录存在无法读取的项目").strip()[:200]))
+            if "\0" in result.stdout:
+                fields = result.stdout.split("\0")
+                if fields[-1] != "" or (len(fields) - 1) % 3:
+                    raise RemoteError("远端扫描结果格式不完整")
+                records = [tuple(fields[index:index + 3]) for index in range(0, len(fields) - 1, 3)]
+            else:
+                # 兼容旧连接适配器；正式 SSH 连接使用上面的完整元数据格式。
+                records = [(path, "", "") for path in result.stdout.splitlines()]
+            for path, size, modified in records:
+                check_cancel()
+                if not path:
+                    continue
+                normalized = posixpath.normpath(path)
+                if excluded(normalized) or not normalized.startswith(folder.rstrip("/") + "/"):
+                    continue
+                if any(ord(char) < 32 or ord(char) == 127 for char in normalized):
+                    raise RemoteError("远端存在含控制字符的文件名，无法安全处理；请先重命名")
+                pure_path = PurePosixPath(normalized)
+                if normalized in seen or not ArchiveScanner.is_primary_volume(pure_path):
+                    continue
+                if ArchiveScanner.matches(pure_path, excluded_extensions):
+                    continue
+                matches = ArchiveScanner.matches(pure_path, extensions) if extensions is not None else is_archive_name(path)
+                if not matches and include_extensionless_files and ArchiveScanner.is_extensionless(pure_path):
+                    try:
+                        matches = ArchiveScanner.has_archive_header(
+                            connection.read_bytes(normalized, ArchiveScanner._SIGNATURE_READ_BYTES))
+                    except OSError as error:
+                        raise RemoteError("无法识别远端无后缀文件 {0}：{1}".format(normalized, error)) from error
+                if not matches:
+                    continue
+                if follow_symlinks:
+                    normalized = self.canonical_path(connection, normalized)
+                    if excluded(normalized) or normalized in seen:
+                        continue
+                    pure_path = PurePosixPath(normalized)
+                seen.add(normalized)
+                archives.append({"path": normalized, "name": pure_path.name, "folder": folder,
+                                 "fingerprint": (size, modified)})
+                if len(archives) > MAX_SCAN_ARCHIVES:
+                    raise RemoteError("远端压缩包超过 {0} 个，请缩小文件夹范围或关闭子文件夹".format(MAX_SCAN_ARCHIVES))
+        archives.sort(key=lambda item: item["path"].casefold())
+        return {"total": len(archives), "archives": archives, "folders": selected, "recursive": bool(recursive)}
+
     def extract(
-        self,
-        host: RemoteHost,
-        paths: Sequence[str],
-        options: RemoteExtractOptions,
+        self, host: RemoteHost, paths: Sequence[str], options: RemoteExtractOptions,
         emit: Optional[Callable[[Dict[str, Any]], None]] = None,
         cancel: Optional[threading.Event] = None,
     ) -> Dict[str, Any]:
-        selected = [normalize_remote_path(item, "压缩包路径") for item in paths]
-        if not selected:
-            raise RemoteError("请至少选择一个远端压缩包")
-        candidates = [
-            normalize_password(item, "解压密码") for item in options.passwords
-        ]
-        if not candidates:
-            candidates = (
-                [normalize_password(options.password, "解压密码")]
-                if options.password
-                else [""]
-            )
-        if options.try_empty_password and "" not in candidates:
-            candidates.insert(0, "")
-        candidates = candidates[:50]
-        connection = self._connect(host)
-        results: List[Dict[str, Any]] = []
-        succeeded = failed = 0
-        try:
-            tools = self._detect_tools(connection)
-            if emit and host.auto_install_tool and not tool_for_archive(tools) and not host.tool_path:
-                emit(
-                    {
-                        "type": "remote_progress",
-                        "index": 0,
-                        "total": len(selected),
-                        "path": "",
-                        "stage": "远端缺少工具，正在上传 7zzs",
-                    }
-                )
-            tool_name, tool_path, _, _ = self._resolve_tool(connection, host, tools)
-            for index, archive in enumerate(selected):
-                if cancel is not None and cancel.is_set():
-                    raise RemoteCancelled("已取消远端解压")
-                if emit:
-                    emit(
-                        {
-                            "type": "remote_progress",
-                            "index": index,
-                            "total": len(selected),
-                            "path": archive,
-                            "stage": "正在检查远端压缩包",
-                        }
-                    )
-                item: Dict[str, Any] = {
-                    "path": archive,
-                    "status": "failed",
-                    "output_directory": "",
-                    "tool": tool_name,
-                    "message": "",
-                    "command": "",
-                    "attempts": 0,
-                    "duration": 0.0,
-                }
-                started = time.monotonic()
-                try:
-                    self._ensure_remote_file(connection, archive)
-                    output = output_directory_for(
-                        host, archive, options.extract_to_subdirectory
-                    )
-                    item["output_directory"] = output
-                    success = False
-                    message = ""
-                    attempts = 0
-                    for attempt_password in candidates:
-                        if cancel is not None and cancel.is_set():
-                            raise RemoteCancelled("已取消远端解压")
-                        attempts += 1
-                        command = build_extract_command(
-                            tool_name,
-                            tool_path,
-                            archive,
-                            output,
-                            attempt_password,
-                            options.overwrite_mode,
-                        )
-                        item["command"] = command_summary(command)
-                        if emit:
-                            emit(
-                                {
-                                    "type": "remote_progress",
-                                    "index": index,
-                                    "total": len(selected),
-                                    "path": archive,
-                                    "stage": "正在远端解压"
-                                    + (
-                                        "（尝试第 {0} 个密码）".format(attempts)
-                                        if attempts > 1
-                                        else ""
-                                    ),
-                                    "output_directory": output,
-                                }
-                            )
-                        result = connection.run(
-                            command, timeout=EXTRACT_TIMEOUT, cancel=cancel
-                        )
-                        success, message = self._interpret_result(
-                            tool_name, result, attempt_password
-                        )
-                        if success or not self._is_password_failure(result):
-                            break
-                    item["attempts"] = attempts
-                    item["status"] = "success" if success else "failed"
-                    item["message"] = message
-                    if success:
-                        succeeded += 1
-                        if options.delete_after_success:
-                            try:
-                                connection.run(
-                                    "rm -f {0}".format(quote(archive)),
-                                    timeout=LIST_TIMEOUT,
-                                    cancel=cancel,
-                                )
-                                item["message"] += "；已删除源压缩包"
-                            except RemoteError as error:
-                                item["message"] += "；删除源压缩包失败：{0}".format(error)
-                    else:
-                        failed += 1
-                except RemoteCancelled:
-                    raise
-                except RemoteError as error:
-                    failed += 1
-                    item["message"] = str(error)
-                except OSError as error:
-                    failed += 1
-                    item["message"] = "远端访问失败：{0}".format(error)
-                item["duration"] = round(time.monotonic() - started, 2)
-                results.append(item)
-                if emit:
-                    emit({"type": "remote_result", **item})
-        finally:
-            connection.close()
-        if emit:
-            emit(
-                {
-                    "type": "remote_done",
-                    "succeeded": succeeded,
-                    "failed": failed,
-                    "total": len(selected),
-                }
-            )
-        return {
-            "succeeded": succeeded,
-            "failed": failed,
-            "total": len(selected),
-            "results": results,
-        }
+        """独立编排远端队列，密码统计与格式识别沿用本地实现。"""
+
+        from .remote_batch import RemoteBatch
+        return RemoteBatch(self, host, options, emit, cancel).run(paths)
 
     @staticmethod
     def _is_password_failure(result: CommandResult) -> bool:
-        if result.exit_code in (0, 1):
+        if result.exit_code == 0:
             return False
         output = (result.stdout + "\n" + result.stderr).casefold()
         markers = (
             "password", "encrypted", "密码", "口令",
             "break signaled", "user stop", "enter password",
         )
-        return any(marker in output for marker in markers)
+        if any(marker in output for marker in markers):
+            return True
+        fatal = ("no space left", "permission denied", "no such file", "is not archive", "can not open", "cannot open", "unexpected end", "unsupported method")
+        return result.exit_code >= 2 and not any(marker in output for marker in fatal)
 
     @staticmethod
     def _ensure_remote_file(connection: SshConnection, path: str) -> None:
@@ -1154,7 +1199,7 @@ class RemoteExtractionService:
     def _interpret_result(tool_name: str, result: CommandResult, password: str) -> Tuple[bool, str]:
         output = (result.stdout + "\n" + result.stderr).strip()
         folded = output.casefold()
-        if result.exit_code in (0, 1):
+        if result.exit_code == 0:
             return True, "远端解压完成"
         password_markers = (
             "password", "encrypted", "密码", "口令",

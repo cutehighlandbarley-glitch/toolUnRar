@@ -123,6 +123,10 @@ class FolderListEditor extends EditableListEditor {
   }
 
   commitDraft() {
+    if (this._editingPath) {
+      this.commitEdit();
+      if (this._editingPath) throw new Error("请先修正或取消正在编辑的路径。");
+    }
     if (!this.input.value.trim()) return;
     try {
       const incoming = this.normalize(this.input.value);
@@ -275,6 +279,7 @@ class FolderListEditor extends EditableListEditor {
   }
 
   commitEdit() {
+    if (!this.loaded || this.blocked) return;
     const original = this._editingPath;
     if (!original) return;
     const input = this.list.querySelector(".folder-path-input");

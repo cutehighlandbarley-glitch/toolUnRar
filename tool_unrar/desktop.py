@@ -365,7 +365,7 @@ def run_desktop(
                                 extraction_split_workspace: Boolean(document.querySelector('.extraction-input-panel #start-button')) &&
                                     Boolean(document.querySelector('.extraction-input-panel #target-path')) &&
                                     Boolean(document.querySelector('.extraction-workspace > .task-panel #event-log')) &&
-                                    document.querySelectorAll('.extraction-secondary-tools > details').length === 4,
+                                    document.querySelectorAll('.extraction-secondary-tools > details').length === 5,
                                 compact_help_available: document.querySelector('#workspace-navigation > summary')?.textContent.trim() === '!' &&
                                     Boolean(document.querySelector('.brand-lockup #workspace-navigation')) &&
                                     !document.getElementById('workspace-navigation').open,
@@ -381,7 +381,7 @@ def run_desktop(
                                         return heading?.classList.contains('section-heading');
                                     }) &&
                                     document.getElementById('netdisk-scan-button').form?.id === 'netdisk-scan-form',
-                                secondary_panels_collapsed: document.querySelectorAll('[data-secondary-panel]').length === 9 &&
+                                secondary_panels_collapsed: document.querySelectorAll('[data-secondary-panel]').length === 10 &&
                                     [...document.querySelectorAll('[data-secondary-panel]')].every(panel => !panel.open),
                                 viewport: {width: innerWidth, height: innerHeight}
                             };
@@ -406,6 +406,9 @@ def run_desktop(
                                 !document.getElementById('cleanup-scan-notice-panel').open &&
                                 document.getElementById('cleanup-candidate-list').tabIndex === 0 &&
                                 Boolean(document.querySelector('.cleanup-results-panel .task-heading .cleanup-summary'));
+                            checks.remote_shared_workspace_available = Boolean(window.RemoteExtraction) &&
+                                document.getElementById('remote-section').parentElement.classList.contains('extraction-secondary-tools') &&
+                                !document.getElementById('remote-progress') && !document.getElementById('remote-results');
                             checks.shared_workspace_layout_available = document.querySelectorAll('.viewport-fit-panel').length === 5 &&
                                 document.querySelectorAll('.netdisk-secondary-tools > details').length === 3 &&
                                 document.querySelectorAll('.folder-secondary-tools > details').length === 2 &&
@@ -447,7 +450,7 @@ def run_desktop(
                                 checks.extraction_split_workspace && checks.compact_help_available && checks.unified_theme_loaded &&
                                 checks.live_operation_progress_available && checks.live_scan_results_available && checks.interaction_tools_available &&
                                 checks.file_analysis_tools_available && checks.cleanup_compact_layout_available &&
-                                checks.shared_workspace_layout_available;
+                                checks.shared_workspace_layout_available && checks.remote_shared_workspace_available;
                             window.desktopVerification = checks;
                         } catch (error) {
                             window.desktopVerification = {passed: false, error: String(error.message)};

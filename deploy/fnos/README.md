@@ -1,0 +1,90 @@
+# 飞牛 NAS 常驻部署
+
+程序在 NAS 上直接处理文件，电脑与浏览器关闭后任务仍然继续。当前实测 x86_64；Dockerfile 使用对应架构的 Python 和 Debian 7-Zip 软件包，ARM64 可在相应设备构建，但未做 ARM64 实机验证。
+
+## 目录与运行用户
+
+配置、下载、结果和垃圾隔离使用四个独立目录，不挂载整块磁盘或 Docker 控制接口。配置目录保存密码本、数据库和下载回调密钥；镜像中不包含这些数据。
+
+1. 在飞牛启用 Docker，并为本应用创建数据、结果、隔离目录，下载目录使用原有文件夹。
+2. 将项目上传到 NAS，在 `deploy/fnos` 中复制 `.env.example` 为 `.env`，填写实际路径。
+3. `PUID`、`PGID` 分别填写 NAS 用户的 UID 和主组 GID，可通过 `id 用户名` 查询；所选目录需要允许该用户读写。应用不会自动更改其他文件的所有者或权限。
+4. 在该目录执行 `docker compose run --rm --build toolunrar --check` 检查目录和解压工具。
+5. 执行 `docker compose up -d --build`，访问 `http://NAS地址:8765/`。地址不包含 token，密码本保持明文。
+
+已导入本地镜像时可执行 `docker compose up -d --no-build`。默认镜像名为 `toolunrar-fnos:5.26.6`。
+
+如果 Windows 通过共享目录访问同一下载位置，可在 `.env` 设置 `DOWNLOAD_SMB_PREFIX='\\cutefn\Main\Baidu'`。网页任务可继续使用这一共享路径或其子目录，服务会在已挂载的 `/downloads` 中处理。共享前缀填写对应 `DOWNLOADS_DIR` 的完整路径。
+
+需要在网页中浏览和解压下载目录之外的文件时，可在 `compose.yaml` 同目录创建 `compose.override.yaml`。将 `source` 改为飞牛上的实际目录，`target` 和 `TOOL_UNRAR_EXTRA_SCAN_DIR` 填写同一个容器路径。重新创建容器后，可在「本地解压 → 浏览添加」中选择这个目录。
+
+```yaml
+services:
+  toolunrar:
+    environment:
+      TOOL_UNRAR_EXTRA_SCAN_DIR: /Main/待处理/示例
+    volumes:
+      - type: bind
+        source: /vol2/1000/Main/待处理/示例
+        target: /Main/待处理/示例
+        bind:
+          create_host_path: false
+```
+
+可在 `.env` 设置 `NAS_BROWSE_START=/Main`，让「浏览添加」直接进入该容器目录。点击「上级」可回到挂载目录列表。
+
+远端 SSH 解压会优先复用目标服务器上的 7-Zip。镜像内置供 Linux x86_64 目标使用的静态 `7zzs`，启用自动安装后可上传到服务器设置中的工具安装目录。如果 SSH 账号没有可写的家目录，请填写该账号可写的绝对路径。
+
+## 自动处理的范围
+
+新数据目录默认启用监控和自动入队，并开启成功输出中的精确垃圾样本隔离。遇到同名输出会自动改名。第一次扫描为已有文件建立基线。后续新增或变化的压缩包会等待整组分卷稳定。出现 `.aria2` 等下载标记、空文件或中间缺卷时暂缓。
+
+文件暂时不变并不证明下载完成。建议下载器接入下方完成回调；密码和压缩包完整性测试通过、正式解压无警告后才删除源包。垃圾的推测识别保留预览和手动勾选，自动隔离只匹配已经学习的内容特征。
+
+监控目录、每个目录的开关及解压选项都在同一个网页修改。监控可以关闭，自动入队可以独立关闭。停止队列后，监控不会擅自恢复已停止的执行。服务重启后，旧的中断队列需要在网页明确继续，新发现的下载继续按当前监控设置观察。
+
+## 下载完成回调
+
+在“文件夹监控 → NAS 常驻与下载回调”查看地址和明文密钥。下载器调用：
+
+```text
+POST http://NAS地址:8765/api/downloads/completed
+Content-Type: application/json
+X-Tool-Download-Key: 网页显示的回调密钥
+
+{"path":"下载器看到的内容路径","source":"下载器名称","download_id":"任务编号"}
+```
+
+回调仅登记当前启用目录中的文件，不绕过稳定性复核，也不直接启动任意文件操作。相同来源、编号和文件版本重复通知不会重复入队；成功后源包已删除时仍能确认之前的回调。
+
+下载器路径与本容器不同，例如下载器使用 `/vol2/1000/Main/Baidu`，本容器使用 `/downloads`，在 `.env` 的 `DOWNLOAD_SOURCE_PREFIX` 填写下载器前缀。只按完整目录边界替换，不接受越过挂载目录的路径。
+
+项目提供 Python 3 脚本 `download-complete.py`：
+
+```sh
+python3 download-complete.py "/下载完成的内容目录" --url http://NAS地址:8765 --key-file /本地回调密钥文件 --source 下载器 --id 任务编号
+```
+
+也可以将密钥设置为下载器进程的 `TOOL_UNRAR_DOWNLOAD_KEY` 环境变量，省略 `--key-file`。qBittorrent 可配置完成后执行外部程序，内容路径和任务编号参数请以所用版本界面的占位符说明为准；不要将全部下载目录误填为单个任务的内容路径。参考：[qBittorrent 外部程序说明](https://github.com/qbittorrent/qBittorrent/wiki/External-programs-How-to)。
+
+## 迁移已有密码和样本
+
+在原电脑的项目根目录运行：
+
+```sh
+python -m tool_unrar.nas_seed --source dist --destination build/nas-seed
+```
+
+目标目录必须尚不存在。该命令只读原数据，通过 SQLite 一致性快照导出密码统计，并仅导出样本特征；不会复制原来的清理日志、待执行队列、账号、原文件或旧的 Windows 目录。
+
+首次启动 NAS 服务之前，将导出的 `passwords.txt`、`password_stats.sqlite3`、`junk_library.sqlite3` 放入新的数据挂载目录。不要覆盖已经运行过的 NAS 数据目录。首次初始化会把样本隔离位置设置为 `/junk`，以后保留用户在 NAS 网页保存的设置。
+
+## 更新与验证
+
+- 更新应用使用 `docker compose up -d --build`，数据挂载保持不变。使用本地导入镜像时改用 `--no-build`。
+- `docker compose logs --tail 100` 查看启动错误；`docker compose ps` 查看健康状态。
+- 主机上的 Docker 需要正常启动，`restart: unless-stopped` 才能恢复容器。使用可选的 `toolunrar-nas.service` 时，将生产 Compose 配置及环境文件放在 `/etc/toolunrar-nas`，预先导入镜像，并根据实际存储位置填写模板的 `RequiresMountsFor`。
+- `python -m unittest tests.test_nas` 验证初始化、目录边界、分卷与回调。
+- `python -m tests.check_nas_container` 使用新的临时目录验证真实容器中的加密解压、隔离、删源和重启持久化，不读取实际下载目录。
+
+Compose 配置参考：[Docker 官方服务配置](https://docs.docker.com/reference/compose-file/services/)。

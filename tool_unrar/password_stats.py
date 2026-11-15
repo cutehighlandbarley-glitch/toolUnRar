@@ -301,7 +301,7 @@ class PasswordStatistics:
                 (sequence - RECENT_SUCCESS_WINDOW,),
             )
             if directory:
-                connection.execute("INSERT INTO password_contexts (kind, context, password, updated_at, last_sequence) VALUES ('directory', ?, ?, ?, ?) ON CONFLICT(kind, context, password) DO UPDATE SET updated_at=excluded.updated_at, last_sequence=excluded.last_sequence", (str(Path(directory).resolve()), password, now, sequence))
+                connection.execute("INSERT INTO password_contexts (kind, context, password, updated_at, last_sequence) VALUES ('directory', ?, ?, ?, ?) ON CONFLICT(kind, context, password) DO UPDATE SET updated_at=excluded.updated_at, last_sequence=excluded.last_sequence", (self._directory_context(directory), password, now, sequence))
             return self._read_ranking(connection)
 
     def remember_website(self, url: str, passwords: Sequence[str]) -> None:
@@ -313,12 +313,19 @@ class PasswordStatistics:
             for password in dict.fromkeys(passwords):
                 connection.execute("INSERT INTO password_contexts (kind, context, password, updated_at) VALUES ('website', ?, ?, ?) ON CONFLICT(kind, context, password) DO UPDATE SET updated_at=excluded.updated_at", (context, password, datetime.now(timezone.utc).isoformat()))
 
+    @staticmethod
+    def _directory_context(directory) -> str:
+        """远端目录带服务器身份，不能按本机路径解析或跨服务器混用。"""
+
+        value = str(directory)
+        return value if value.startswith("ssh://") else str(Path(directory).resolve())
+
     def context_order(self, directory: Path, url: str, candidates: Sequence[PasswordCandidate]) -> Tuple[PasswordCandidate, ...]:
         """同目录最近成功、明确网页来源、全局加权依次尝试，保留全部候选。"""
 
         from urllib.parse import urldefrag
         with self._lock, self._session() as connection:
-            directory_rows = connection.execute("SELECT password FROM password_contexts WHERE kind='directory' AND context=? ORDER BY last_sequence DESC, updated_at DESC, rowid DESC LIMIT 1", (str(directory.resolve()),)).fetchall()
+            directory_rows = connection.execute("SELECT password FROM password_contexts WHERE kind='directory' AND context=? ORDER BY last_sequence DESC, updated_at DESC, rowid DESC LIMIT 1", (self._directory_context(directory),)).fetchall()
             website_rows = connection.execute("SELECT password FROM password_contexts WHERE kind='website' AND context=? ORDER BY updated_at DESC, rowid DESC", (urldefrag(url.strip())[0],)).fetchall() if url else []
         by_password = {candidate.value: candidate for candidate in candidates}
         ordered = []

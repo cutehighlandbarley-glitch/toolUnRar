@@ -1,0 +1,11 @@
+# 仅允许源码和依赖清单进入构建上下文，不发送本机配置、密码或数据库。
+*
+!tool_unrar/
+!tool_unrar/**
+!requirements.txt
+!7zzs
+!deploy/
+!deploy/fnos/
+!deploy/fnos/Dockerfile
+**/__pycache__/
+**/*.pyc

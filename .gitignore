@@ -27,3 +27,5 @@ task_queue.sqlite3-*
 file_operations.sqlite3
 file_operations.sqlite3-*
 remote_hosts.json
+nas_download_key.txt
+deploy/fnos/.env

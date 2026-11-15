@@ -123,7 +123,7 @@ async function main() {
     await page.locator("#folder-tool-progress summary").press("Enter");
     assert.equal(await page.locator(".folder-tool-checkbox:checked").count(), selected);
     assert.deepEqual(await page.evaluate(() => readSettings()), before);
-    assert.equal(await page.locator("[data-secondary-panel]").count(), 9);
+    assert.equal(await page.locator("[data-secondary-panel]").count(), 10);
     assert.deepEqual(writes, [], "切换排版和展开详情不能写入配置或提交操作");
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);

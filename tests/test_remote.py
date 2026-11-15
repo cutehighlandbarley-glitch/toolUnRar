@@ -53,6 +53,7 @@ class FakeConnection:
         mkdir_exit=0,
         chmod_exit=0,
         password_results=None,
+        platform="Linux x86_64",
     ) -> None:
         self.tools = {"7z": "/usr/bin/7z"} if tools is None else tools
         self.entries = entries or []
@@ -67,6 +68,7 @@ class FakeConnection:
         self.mkdir_exit = mkdir_exit
         self.chmod_exit = chmod_exit
         self.password_results = dict(password_results or {})
+        self.platform = platform
         self.commands = []
         self.uploads = []
         self.closed = False
@@ -90,6 +92,15 @@ class FakeConnection:
             raise FileNotFoundError(path)
         return 0o100644
 
+    def file_version(self, path):
+        return (0, 0.0)
+
+    def realpath(self, path):
+        return path
+
+    def read_bytes(self, path, limit):
+        return b""
+
     def upload(self, local_path, remote_path):
         if self.upload_error is not None:
             raise self.upload_error
@@ -100,6 +111,8 @@ class FakeConnection:
         if command.startswith("for t in"):
             output = "".join("{0}={1}\n".format(name, path) for name, path in self.tools.items())
             return CommandResult(0, output, "")
+        if command == "uname -s -m":
+            return CommandResult(0, self.platform, "")
         if command.startswith("test -x"):
             target = command.split("test -x", 1)[1].split("&&", 1)[0].strip().strip("'\"")
             return CommandResult(0, "OK" if target in self.executables else "NO", "")
@@ -121,7 +134,7 @@ class FakeConnection:
             if self.chmod_exit == 0:
                 return CommandResult(0, "", "")
             return CommandResult(self.chmod_exit, "", "Operation not permitted")
-        if " x " in command:
+        if " x " in command or " t " in command:
             for key, (code, error) in self.password_results.items():
                 if "-p" + quote(key) in command:
                     return CommandResult(code, "", error)
@@ -463,10 +476,27 @@ class ToolInstallTests(unittest.TestCase):
             tools={}, executables={"/home/tester/.local/bin/7zzs"}
         )
         service = RemoteExtractionService(connector=lambda host: connection)
-        result = service.probe(make_host(tool_directory="~/.local/bin"))
+        with patch("tool_unrar.remote.local_tool_binary", return_value=None):
+            result = service.probe(make_host(tool_directory="~/.local/bin", auto_install_tool=False))
         self.assertTrue(result["installed"])
         self.assertEqual(result["install_message"], "使用上次安装的 7zzs")
         self.assertEqual(connection.uploads, [])
+
+    def test_existing_static_tool_on_path_is_used_for_extraction(self) -> None:
+        connection = FakeConnection(tools={"7zzs": "/opt/7zzs"})
+        service = RemoteExtractionService(connector=lambda host: connection)
+        result = service.extract(make_host(), ["/home/tester/a.7z"], RemoteExtractOptions())
+        self.assertEqual(result["succeeded"], 1)
+        self.assertEqual(connection.uploads, [])
+        self.assertTrue(any("/opt/7zzs x " in command for command in connection.commands))
+
+    def test_unsupported_architecture_does_not_upload(self) -> None:
+        connection = FakeConnection(tools={}, platform="Linux aarch64")
+        service = RemoteExtractionService(connector=lambda host: connection)
+        result = service.probe(make_host())
+        self.assertIn("Linux x86_64", result["install_message"])
+        self.assertEqual(connection.uploads, [])
+        self.assertFalse(any(command.startswith("mkdir -p") for command in connection.commands))
 
     def test_upload_failure_is_reported(self) -> None:
         from tool_unrar.remote import RemoteError
@@ -625,9 +655,10 @@ class RemoteControllerSettingsTests(unittest.TestCase):
             captured = {}
 
             class FakeService:
-                def scan_folders(self, host, folders, recursive):
+                def scan_folders(self, host, folders, recursive, **options):
                     captured["folders"] = list(folders)
                     captured["recursive"] = recursive
+                    captured["scan_options"] = options
                     return {
                         "total": 1,
                         "archives": [{"path": "/data/a.7z", "name": "a.7z"}],
@@ -646,7 +677,7 @@ class RemoteControllerSettingsTests(unittest.TestCase):
                 settings_provider=lambda: settings,
             )
             task = controller.start_extract(
-                {"host_id": host.host_id, "paths": [], "folders": ["/data"]}
+                {"host_id": host.host_id, "paths": [], "folders": ["/data"], "disabled_folders": ["/data/closed"]}
             )
             for _ in range(100):
                 snapshot = controller.task_snapshot(task["task_id"])
@@ -656,6 +687,9 @@ class RemoteControllerSettingsTests(unittest.TestCase):
             options = captured["options"]
             self.assertEqual(captured["folders"], ["/data"])
             self.assertTrue(captured["recursive"])
+            self.assertEqual(captured["scan_options"]["disabled_folders"], ["/data/closed"])
+            self.assertEqual(captured["scan_options"]["extensions"], settings.extensions)
+            self.assertEqual(options.disabled_folders, ("/data/closed",))
             self.assertEqual(captured["paths"], ["/data/a.7z"])
             self.assertEqual(options.passwords, ("pw-one",))
             self.assertEqual(options.overwrite_mode, "overwrite")

@@ -71,10 +71,12 @@ class ExtractionRunRecord:
     result_count: int
     results_truncated: bool
     results: Tuple[ExtractionHistoryEntry, ...]
+    execution_host: str = ""
 
     def to_mapping(self) -> Dict[str, object]:
         return {
             "run_id": self.run_id,
+            "execution_host": self.execution_host,
             "status": self.status,
             "target_paths": list(self.target_paths),
             "started_at": self.started_at,
@@ -88,7 +90,7 @@ class ExtractionRunRecord:
             "scan_warnings": list(self.scan_warnings),
             "result_count": self.result_count,
             "results_truncated": self.results_truncated,
-            "results": [item.to_mapping() for item in self.results],
+            "results": [{**item.to_mapping(), "execution_host": self.execution_host} for item in self.results],
         }
 
 
@@ -141,8 +143,21 @@ class ExtractionHistory:
         """读取完整失败明细，不受网页每次最多显示 500 条的限制。"""
 
         with self._lock, self._session() as connection:
+            run = connection.execute("SELECT execution_host FROM extraction_runs WHERE run_id=?", (run_id,)).fetchone()
+            if run is not None and run[0]:
+                raise ExtractionHistoryError("远端任务请从远端界面重试，不能作为本机文件执行")
             rows = connection.execute("SELECT archive_path FROM extraction_results WHERE run_id=? AND status='failed' ORDER BY position", (run_id,)).fetchall()
         return tuple(dict.fromkeys(Path(row[0]) for row in rows if Path(row[0]).is_file()))
+
+    def remote_failed_archives(self, run_id: str) -> Tuple[str, Tuple[str, ...]]:
+        """返回完整远端失败列表，保持 POSIX 路径，不检查本机文件是否存在。"""
+
+        with self._lock, self._session() as connection:
+            run = connection.execute("SELECT execution_host FROM extraction_runs WHERE run_id=?", (run_id,)).fetchone()
+            if run is None or not run[0]:
+                raise ExtractionHistoryError("没有对应的远端任务记录")
+            rows = connection.execute("SELECT archive_path FROM extraction_results WHERE run_id=? AND status='failed' ORDER BY position", (run_id,)).fetchall()
+        return str(run[0]), tuple(dict.fromkeys(str(row[0]) for row in rows))
 
     @contextmanager
     def _session(self) -> Iterator[sqlite3.Connection]:
@@ -217,6 +232,9 @@ class ExtractionHistory:
                     ON extraction_results (status, completed_at DESC)
                     """
                 )
+                columns = {row[1] for row in connection.execute("PRAGMA table_info(extraction_runs)")}
+                if "execution_host" not in columns:
+                    connection.execute("ALTER TABLE extraction_runs ADD COLUMN execution_host TEXT NOT NULL DEFAULT ''")
                 now = _utc_now()
                 connection.execute(
                     """
@@ -237,11 +255,11 @@ class ExtractionHistory:
         except (OSError, sqlite3.Error) as error:
             raise ExtractionHistoryError("无法初始化解压历史数据库") from error
 
-    def start_run(self, run_id: str, target_paths: Sequence[Path]) -> None:
+    def start_run(self, run_id: str, target_paths: Sequence[Path], execution_host: str = "") -> None:
         """登记一次即将开始的批量解压任务。"""
 
         targets_json = json.dumps(
-            [str(Path(path)) for path in target_paths],
+            [str(path) if execution_host else str(Path(path)) for path in target_paths],
             ensure_ascii=False,
         )
         try:
@@ -249,10 +267,10 @@ class ExtractionHistory:
                 connection.execute(
                     """
                     INSERT INTO extraction_runs (
-                        run_id, status, target_paths_json, started_at
-                    ) VALUES (?, 'running', ?, ?)
+                        run_id, status, target_paths_json, started_at, execution_host
+                    ) VALUES (?, 'running', ?, ?, ?)
                     """,
-                    (run_id, targets_json, _utc_now()),
+                    (run_id, targets_json, _utc_now(), execution_host),
                 )
         except sqlite3.Error as error:
             raise ExtractionHistoryError("无法创建解压任务记录") from error
@@ -417,6 +435,7 @@ class ExtractionHistory:
                     records.append(
                         ExtractionRunRecord(
                             run_id=str(row["run_id"]),
+                            execution_host=str(row["execution_host"]),
                             status=str(row["status"]),
                             target_paths=_text_list(row["target_paths_json"]),
                             started_at=str(row["started_at"]),

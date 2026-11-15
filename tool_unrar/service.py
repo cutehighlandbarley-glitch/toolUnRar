@@ -545,8 +545,10 @@ class BatchExtractionService:
                 ),
                 matched,
             )
-        if not command_result.succeeded:
+        if not command_result.succeeded or command_result.return_code == 1:
             message = self._concise_message(command_result.output)
+            if command_result.return_code == 1:
+                message = "7-Zip 返回警告，未确认完整解压，源压缩包已保留供核对" + ("：" + message if message else "")
             return (
                 ExtractionResult(
                     archive=archive,
@@ -565,8 +567,6 @@ class BatchExtractionService:
 
         deleted: Tuple[Path, ...] = ()
         warnings: List[str] = []
-        if command_result.return_code == 1:
-            warnings.append("7-Zip 返回警告")
         if settings.delete_after_success:
             deleted, delete_warnings = self._delete_archive_sources(archive, settings.disabled_target_paths)
             warnings.extend(delete_warnings)
@@ -642,7 +642,7 @@ class BatchExtractionService:
         return tuple(deleted), tuple(warnings)
 
     @staticmethod
-    def _volume_sources(archive: Path) -> Tuple[Path, ...]:
+    def _volume_sources(archive: Path, directory_entries: Optional[Sequence[Path]] = None) -> Tuple[Path, ...]:
         """返回与当前文件属于同一分卷压缩包的准确同级文件集合。"""
 
         name = archive.name
@@ -677,9 +677,9 @@ class BatchExtractionService:
             return (archive,)
         sources = [
             child
-            for child in archive.parent.iterdir()
-            if child.is_file()
-            and any(pattern.match(child.name) for pattern in patterns)
+            for child in (directory_entries if directory_entries is not None else archive.parent.iterdir())
+            if any(pattern.match(child.name) for pattern in patterns)
+            and child.is_file()
         ]
         if archive not in sources and archive.exists():
             sources.append(archive)

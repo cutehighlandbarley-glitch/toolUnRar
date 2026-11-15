@@ -1,0 +1,17 @@
+[Unit]
+Description=toolUnRar NAS 常驻文件处理
+Requires=docker.service
+After=network-online.target docker.service
+RequiresMountsFor=/vol2/1000/Documents/toolUnRar/nas
+
+[Service]
+Type=simple
+WorkingDirectory=/etc/toolunrar-nas
+ExecStart=/usr/bin/docker compose -p toolunrar-nas up --no-build --pull never
+ExecStop=/usr/bin/docker compose -p toolunrar-nas stop -t 20
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=45
+
+[Install]
+WantedBy=multi-user.target

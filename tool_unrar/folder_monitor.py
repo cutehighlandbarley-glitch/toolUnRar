@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import hashlib
+import json
 import sqlite3
 import threading
 import time
@@ -15,6 +17,7 @@ from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Seque
 from .models import AppSettings, CancellationToken
 from .scanner import ArchiveScanner
 from .path_selection import PathExclusions
+from .download_readiness import DownloadReadiness, inspect_download
 
 
 MIN_MONITOR_INTERVAL_SECONDS = 5
@@ -206,6 +209,10 @@ class FolderMonitorRepository:
                     """
                 )
                 connection.execute("PRAGMA user_version = 1")
+                columns = {row[1] for row in connection.execute("PRAGMA table_info(monitor_candidates)")}
+                if "group_fingerprint" not in columns:
+                    connection.execute("ALTER TABLE monitor_candidates ADD COLUMN group_fingerprint TEXT NOT NULL DEFAULT ''")
+                connection.execute("CREATE TABLE IF NOT EXISTS download_notifications (notification_key TEXT PRIMARY KEY, source TEXT NOT NULL, download_id TEXT NOT NULL, archive_path TEXT NOT NULL, created_at TEXT NOT NULL)")
                 connection.execute("PRAGMA optimize")
         except sqlite3.Error as error:
             raise FolderMonitorError("无法初始化文件夹监控数据库") from error
@@ -268,6 +275,7 @@ class FolderMonitorRepository:
         files: Sequence[Tuple[Path, Path, int, int]],
         warnings: Sequence[str],
         now: float,
+        readiness: Optional[Mapping[str, DownloadReadiness]] = None,
     ) -> Dict[str, int]:
         """在单个事务中合并扫描结果，并把稳定文件转为待处理。"""
 
@@ -306,9 +314,10 @@ class FolderMonitorRepository:
                 for archive_path, root_path, file_size, mtime_ns in files:
                     path_key = _path_key(archive_path)
                     root_key = _path_key(root_path)
+                    group = (readiness or {}).get(path_key, DownloadReadiness(""))
                     row = connection.execute(
                         """
-                        SELECT id, file_size, mtime_ns, state, first_seen_ts
+                        SELECT id, file_size, mtime_ns, state, first_seen_ts, group_fingerprint
                         FROM monitor_candidates WHERE path_key = ?
                         """,
                         (path_key,),
@@ -354,15 +363,17 @@ class FolderMonitorRepository:
                                 message,
                                 now_text,
                             )
+                        connection.execute("UPDATE monitor_candidates SET group_fingerprint=? WHERE path_key=?", (group.fingerprint, path_key))
                         continue
 
                     same_fingerprint = (
                         int(row["file_size"]) == int(file_size)
                         and int(row["mtime_ns"]) == int(mtime_ns)
+                        and str(row["group_fingerprint"]) == group.fingerprint
                     )
                     state = str(row["state"])
                     if not same_fingerprint or state in ("missing", "inactive"):
-                        message = "压缩包内容发生变化，正在重新确认稳定"
+                        message = group.blocked or "压缩包或分卷发生变化，正在重新确认整组稳定"
                         connection.execute(
                             """
                             UPDATE monitor_candidates
@@ -388,6 +399,7 @@ class FolderMonitorRepository:
                             ),
                         )
                         changed_count += 1
+                        connection.execute("UPDATE monitor_candidates SET group_fingerprint=? WHERE id=?", (group.fingerprint, int(row["id"])))
                         self._insert_event(
                             connection,
                             "changed",
@@ -397,7 +409,7 @@ class FolderMonitorRepository:
                         )
                     elif state == "observing" and (
                         now - float(row["first_seen_ts"])
-                    ) >= MONITOR_STABLE_SECONDS:
+                    ) >= MONITOR_STABLE_SECONDS and not group.blocked:
                         message = "文件已稳定，可以处理"
                         connection.execute(
                             """
@@ -426,6 +438,8 @@ class FolderMonitorRepository:
                             now_text,
                         )
                     else:
+                        if group.blocked and state in ("observing", "pending"):
+                            connection.execute("UPDATE monitor_candidates SET state='observing', first_seen_ts=?, message=? WHERE id=?", (now, group.blocked, int(row["id"])))
                         connection.execute(
                             """
                             UPDATE monitor_candidates
@@ -573,6 +587,43 @@ class FolderMonitorRepository:
             "WHERE state = 'pending' ORDER BY id ASC LIMIT ?",
             (safe_limit,),
         )
+
+    def group_fingerprint(self, item_id: int) -> str:
+        with self._session() as connection:
+            row = connection.execute("SELECT group_fingerprint FROM monitor_candidates WHERE id=?", (item_id,)).fetchone()
+        return str(row[0]) if row else ""
+
+    def already_notified(self, source: str, download_id: str, archive: Path) -> bool:
+        """源包成功删除后，重复回调仍可得到幂等的确认。"""
+
+        with self._session() as connection:
+            return connection.execute("SELECT 1 FROM download_notifications WHERE source=? AND download_id=? AND archive_path=? LIMIT 1", (source, download_id, str(archive))).fetchone() is not None
+
+    def register_completion(self, files, source: str, download_id: str, now: float) -> int:
+        """回调只登记待观察版本；不覆盖用户忽略状态，也不直接执行解压。"""
+
+        accepted = 0
+        with self._session() as connection:
+            for archive, root, size, mtime_ns, group in files:
+                key = _path_key(archive)
+                notification = hashlib.sha256(json.dumps([source, download_id, key, group], ensure_ascii=False).encode()).hexdigest()
+                inserted = connection.execute("INSERT OR IGNORE INTO download_notifications VALUES (?,?,?,?,?)",
+                    (notification, source, download_id, str(archive), _utc_now(now)))
+                if not inserted.rowcount:
+                    continue
+                row = connection.execute("SELECT id,group_fingerprint,state FROM monitor_candidates WHERE path_key=?", (key,)).fetchone()
+                if row and row["group_fingerprint"] == group and row["state"] in ("observing", "pending", "queued", "ignored"):
+                    continue
+                values = (str(archive), _path_key(root), str(root), size, mtime_ns, now, now, _utc_now(now), _utc_now(now),
+                          "已收到下载完成回调，等待整组文件稳定", group)
+                if row:
+                    connection.execute("UPDATE monitor_candidates SET archive_path=?,root_key=?,root_path=?,file_size=?,mtime_ns=?,first_seen_ts=?,last_seen_ts=?,detected_at=?,updated_at=?,message=?,group_fingerprint=?,state='observing',task_id='' WHERE id=?", (*values, row["id"]))
+                else:
+                    connection.execute("INSERT INTO monitor_candidates (archive_path,root_key,root_path,file_size,mtime_ns,first_seen_ts,last_seen_ts,detected_at,updated_at,message,group_fingerprint,path_key,state) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'observing')", (*values, key))
+                accepted += 1
+                self._insert_event(connection, "download_completed", archive, "收到 {0} 下载完成回调，等待稳定后入队".format(source), _utc_now(now))
+            connection.execute("DELETE FROM download_notifications WHERE notification_key NOT IN (SELECT notification_key FROM download_notifications ORDER BY rowid DESC LIMIT 10000)")
+        return accepted
 
     def selected_items(self, item_ids: Sequence[int]) -> Tuple[Dict[str, Any], ...]:
         """只按数据库项目编号读取候选，不接受客户端文件路径。"""
@@ -816,6 +867,12 @@ class FolderMonitorService:
         self._closed = threading.Event()
         self._thread: Optional[threading.Thread] = None
         if start_worker:
+            self.start()
+
+    def start(self) -> None:
+        """应用装配完成后再启动监控，保证首个任务也能执行后处理流程。"""
+
+        if self._thread is None:
             self._thread = threading.Thread(
                 target=self._worker,
                 name="tool-unrar-folder-monitor",
@@ -868,6 +925,8 @@ class FolderMonitorService:
             settings = self._settings_provider()
             roots: List[Path] = []
             files_by_key: Dict[str, Tuple[Path, Path, int, int]] = {}
+            readiness = {}
+            directory_cache = {}
             warnings: List[str] = []
             for target in settings.scan_targets:
                 path = Path(target)
@@ -904,6 +963,9 @@ class FolderMonitorService:
                         break
                     try:
                         file_stat = archive.stat()
+                        if archive.parent not in directory_cache:
+                            directory_cache[archive.parent] = tuple(archive.parent.iterdir())
+                        readiness[_path_key(archive)] = inspect_download(archive, directory_cache[archive.parent])
                     except OSError as error:
                         warnings.append("无法读取监控文件 {0}：{1}".format(archive, error))
                         continue
@@ -920,6 +982,7 @@ class FolderMonitorService:
                 tuple(files_by_key.values()),
                 warnings,
                 self._clock(),
+                readiness=readiness,
             )
             monitor_settings = self._repository.load_settings()
             auto_result: Optional[Dict[str, Any]] = None
@@ -944,6 +1007,45 @@ class FolderMonitorService:
         payload = self.get_status()
         payload["process_result"] = result
         return payload
+
+    def notify_download_complete(self, data: Mapping[str, Any]) -> Dict[str, Any]:
+        """仅接受当前启用目录内的下载内容，复用监控观察和持久化队列。"""
+
+        raw = data.get("path")
+        if not isinstance(raw, str) or not raw or any(ord(char) < 32 for char in raw):
+            raise FolderMonitorError("下载完成回调需要有效的文件或目录路径")
+        path = Path(raw).expanduser().resolve()
+        settings = self._settings_provider()
+        roots = tuple(root.resolve() for root in settings.scan_targets if root.is_dir())
+        excluded = PathExclusions(settings.disabled_target_paths)
+        root = next((root for root in roots if path == root or root in path.parents), None)
+        if root is None or excluded.contains(path):
+            raise FolderMonitorError("回调路径不在已启用的监控目录内")
+        source = str(data.get("source", "下载器"))[:80]
+        download_id = str(data.get("download_id", ""))[:256]
+        if not path.exists() and self._repository.already_notified(source, download_id, path):
+            return {"accepted": 0, "found": 0, "already_received": True, "message": "该下载内容已登记处理，未重复入队"}
+        result = self._scanner.scan(path, settings.extensions, recursive=settings.recursive,
+            follow_symlinks=settings.follow_symlinks, excluded_extensions=settings.excluded_extensions,
+            include_extensionless_files=settings.include_extensionless_files, excluded_paths=settings.disabled_target_paths)
+        if result.warnings:
+            raise FolderMonitorError("回调目录扫描未完整完成：" + "；".join(result.warnings[:3]))
+        if len(result.archives) > MAX_MONITOR_CANDIDATES:
+            raise FolderMonitorError("回调压缩包过多，请拆分下载内容")
+        files = []
+        directory_cache = {}
+        for archive in result.archives:
+            if excluded.contains(archive) or not (archive == root or root in archive.parents):
+                continue
+            if _path_key(archive) in self._managed_path_keys:
+                continue
+            file_stat = archive.stat()
+            if archive.parent not in directory_cache:
+                directory_cache[archive.parent] = tuple(archive.parent.iterdir())
+            files.append((archive, root, file_stat.st_size, file_stat.st_mtime_ns, inspect_download(archive, directory_cache[archive.parent]).fingerprint))
+        count = self._repository.register_completion(files, source, download_id, self._clock())
+        self._wake.set()
+        return {"accepted": count, "found": len(files), "message": "已登记 {0} 个新版本，监控开启后会在整组稳定时入队".format(count)}
 
     def ignore(self, data: Mapping[str, Any]) -> Dict[str, Any]:
         """忽略选中文件的当前版本。"""
@@ -1013,6 +1115,18 @@ class FolderMonitorService:
                 or int(file_stat.st_mtime_ns) != int(item["mtime_ns"])
             ):
                 rejected.append("{0} 已发生变化，请重新检查".format(archive))
+                continue
+            try:
+                readiness = inspect_download(archive)
+                if readiness.blocked:
+                    rejected.append("{0}：{1}".format(archive, readiness.blocked))
+                    continue
+                stored = self._repository.group_fingerprint(int(item["id"]))
+                if stored and stored != readiness.fingerprint:
+                    rejected.append("{0} 的分卷已变化，请重新检查".format(archive))
+                    continue
+            except OSError:
+                rejected.append("{0} 的分卷无法读取，请重新检查".format(archive))
                 continue
             verified.append(archive)
             item_ids.append(int(item["id"]))

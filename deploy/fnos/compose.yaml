@@ -1,0 +1,54 @@
+services:
+  toolunrar:
+    image: toolunrar-fnos:5.26.6
+    build:
+      context: ../..
+      dockerfile: deploy/fnos/Dockerfile
+    user: "${PUID:-1000}:${PGID:-1000}"
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    ports:
+      - "${WEB_BIND:-0.0.0.0}:${WEB_PORT:-8765}:8765"
+    environment:
+      TZ: Asia/Shanghai
+      TOOL_UNRAR_DATA_DIR: /config
+      TOOL_UNRAR_DOWNLOAD_DIR: /downloads
+      TOOL_UNRAR_OUTPUT_DIR: /output
+      TOOL_UNRAR_JUNK_DIR: /junk
+      TOOL_UNRAR_DOWNLOAD_SOURCE_PREFIX: "${DOWNLOAD_SOURCE_PREFIX:-/downloads}"
+      TOOL_UNRAR_DOWNLOAD_SMB_PREFIX: "${DOWNLOAD_SMB_PREFIX:-}"
+      TOOL_UNRAR_BROWSE_START: "${NAS_BROWSE_START:-}"
+    volumes:
+      - type: bind
+        source: "${DATA_DIR:?请在 .env 中设置数据目录}"
+        target: /config
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${DOWNLOADS_DIR:?请在 .env 中设置下载目录}"
+        target: /downloads
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${OUTPUT_DIR:?请在 .env 中设置解压结果目录}"
+        target: /output
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${JUNK_DIR:?请在 .env 中设置垃圾隔离目录}"
+        target: /junk
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
