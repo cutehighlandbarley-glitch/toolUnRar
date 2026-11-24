@@ -14,7 +14,7 @@ async function checkLayout(page, label) {
   const problems = await page.evaluate(() => {
     const issues = [];
     if (document.documentElement.scrollWidth > innerWidth + 1) issues.push("页面出现横向溢出");
-    document.querySelectorAll(".button, .feature-tab, .quick-navigation, input, textarea, select").forEach((element) => {
+    document.querySelectorAll(".button, .quick-navigation, input, textarea, select").forEach((element) => {
       if (!element.getClientRects().length) return;
       const rectangle = element.getBoundingClientRect();
       if (rectangle.left < -1 || rectangle.right > innerWidth + 1) {
@@ -121,6 +121,7 @@ async function checkReadableDetails(page, selector, label) {
 }
 
 async function checkMonitorWorkspace(page, label) {
+  await page.evaluate(() => WorkspaceLayout.reveal(document.getElementById("monitor-title")));
   await page.evaluate(() => {
     // 只渲染监控快照，不启用监控或提交解压。
     const candidates = Array.from({ length: 6 }, (_, index) => ({
@@ -310,6 +311,7 @@ async function seedLogs(page) {
 
 async function checkPasswordStatistics(page, label) {
   // 测试服务只使用临时密码本，以下追加不会改动真实配置。
+  await page.evaluate(() => WorkspaceLayout.reveal(document.getElementById("configuration-title")));
   await page.locator("#configuration-title").scrollIntoViewIfNeeded();
   const before = await page.evaluate(() => api("/api/password-book"));
   assert.equal(before.mode, "append_only");

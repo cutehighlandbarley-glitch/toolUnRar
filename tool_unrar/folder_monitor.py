@@ -18,6 +18,7 @@ from .models import AppSettings, CancellationToken
 from .scanner import ArchiveScanner
 from .path_selection import PathExclusions
 from .download_readiness import DownloadReadiness, inspect_download
+from .progress import report_progress
 
 
 MIN_MONITOR_INTERVAL_SECONDS = 5
@@ -928,8 +929,9 @@ class FolderMonitorService:
             readiness = {}
             directory_cache = {}
             warnings: List[str] = []
-            for target in settings.scan_targets:
+            for index, target in enumerate(settings.scan_targets):
                 path = Path(target)
+                report_progress("检查监控目录", index, len(settings.scan_targets), path, unit="个目录")
                 if path.is_file():
                     warnings.append("监控只使用文件夹，已忽略单个文件：{0}".format(path))
                     continue

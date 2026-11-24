@@ -22,7 +22,6 @@ function updateFileAnalysisControls() {
 
 function setFileAnalysisBusy(busy) {
   analysisBusy = busy;
-  updateFeatureActivity();
   updateFolderEditorControls();
   updateWorkbenchTools();
   elements.folderToolScan.disabled = folderToolBusy || busy;
@@ -124,18 +123,33 @@ function workbenchButtonForDigest(item) {
   return button;
 }
 
-analysisNode("scan").addEventListener("click", async () => {
-  if (analysisNode("scan").disabled) return;
-  try { folderEditors.tools.commitDraft(); folderEditors.tools.requireActive(); }
-  catch (error) { toast(error.message, "error"); return; }
+function renderRestoredHashResults(result) {
+  const list = analysisNode("list");
+  list.replaceChildren();
+  for (const item of result.results) {
+    const row = workbenchElement("article", undefined, "workbench-item");
+    workbenchPath(row, "文件", item.path);
+    workbenchPath(row, "校验结果", item.error || item.sha256);
+    if (item.sha256) row.append(workbenchButtonForDigest(item));
+    list.append(row);
+  }
+  analysisNode("summary").textContent = `已校验 ${result.results.length} 个文件`;
+}
+
+async function scanFileAnalysis(resumeId = "") {
+  if (analysisBusy || (!resumeId && analysisNode("scan").disabled)) return;
+  if (!resumeId) {
+    try { folderEditors.tools.commitDraft(); folderEditors.tools.requireActive(); }
+    catch (error) { toast(error.message, "error"); return; }
+  }
   invalidateFileAnalysis();
   setFileAnalysisBusy(true);
   analysisNode("state").textContent = "正在分析";
   analysisNode("state").dataset.state = "running";
   try {
-    const scan = await apiWithProgress("/api/file-analysis/scan", { method: "POST", body: JSON.stringify({
+    const scan = await runWorkspaceOperation("/api/file-analysis/scan", "file-analysis-progress", resumeId, {
       target_paths: folderEditors.tools.values, disabled_target_paths: folderEditors.tools.disabledValues,
-    }) }, "file-analysis-progress");
+    });
     fileAnalysis.scan = scan;
     renderAnalysisDistribution(scan);
     renderAnalysisFiles(scan);
@@ -149,13 +163,14 @@ analysisNode("scan").addEventListener("click", async () => {
     analysisNode("state").dataset.state = "error";
     toast(error.message, "error");
   } finally { setFileAnalysisBusy(false); }
-});
+}
+analysisNode("scan").addEventListener("click", () => scanFileAnalysis());
 
-analysisNode("hash").addEventListener("click", async () => {
-  if (analysisNode("hash").disabled || !fileAnalysis.scan) return;
-  const selected = analysisSelection();
+async function hashFileAnalysis(resumeId = "") {
+  if (analysisBusy || (!resumeId && (analysisNode("hash").disabled || !fileAnalysis.scan))) return;
+  const selected = resumeId ? [] : analysisSelection();
   const expected = analysisNode("expected").value.trim();
-  if (expected && (!/^[a-fA-F0-9]{64}$/.test(expected) || selected.length !== 1)) {
+  if (!resumeId && expected && (!/^[a-fA-F0-9]{64}$/.test(expected) || selected.length !== 1)) {
     analysisNode("expected").setAttribute("aria-invalid", "true");
     analysisNode("expected").focus();
     toast("对照校验需要选中一个文件，并提供 64 位 SHA-256", "error");
@@ -175,10 +190,12 @@ analysisNode("hash").addEventListener("click", async () => {
     }
   }
   try {
-    const result = await apiWithProgress("/api/file-analysis/hash", { method: "POST", body: JSON.stringify({
+    const data = resumeId ? null : {
       scan_id: fileAnalysis.scan.scan_id, selected_ids: selected, expected_sha256: expected,
       disabled_target_paths: folderEditors.tools.disabledValues,
-    }) }, "file-analysis-progress");
+    };
+    const result = await runWorkspaceOperation("/api/file-analysis/hash", "file-analysis-progress", resumeId, data);
+    if (!fileAnalysis.scan) renderRestoredHashResults(result);
     renderHashResults(result);
     analysisNode("state").textContent = result.failed ? `无法校验 ${result.failed} 项` : result.mismatched ? `不一致 ${result.mismatched} 项` : "校验完成";
     analysisNode("state").dataset.state = result.failed ? "error" : result.mismatched ? "warning" : "success";
@@ -190,7 +207,8 @@ analysisNode("hash").addEventListener("click", async () => {
     analysisNode("state").dataset.state = "error";
     toast(error.message, "error");
   } finally { setFileAnalysisBusy(false); }
-});
+}
+analysisNode("hash").addEventListener("click", () => hashFileAnalysis());
 
 analysisNode("expected").addEventListener("input", () => analysisNode("expected").setAttribute("aria-invalid", "false"));
 analysisNode("expected").addEventListener("keydown", (event) => {

@@ -2,7 +2,7 @@ const desktopMode = new URLSearchParams(window.location.search).get("desktop") =
 document.body.classList.toggle("is-desktop", desktopMode);
 
 const elements = {
-  featureTabs: Array.from(document.querySelectorAll(".feature-tab")),
+  workspaceMode: document.getElementById("workspace-mode"),
   featureViews: Array.from(document.querySelectorAll(".feature-view")),
   connectionBanner: document.querySelector("#connection-banner"),
   connectionBannerTitle: document.querySelector("#connection-banner-title"),
@@ -111,6 +111,7 @@ const elements = {
   cleanupSelectAll: document.querySelector("#cleanup-select-all"),
   clearCleanupSelectionButton: document.querySelector("#clear-cleanup-selection-button"),
   cleanupCandidateList: document.querySelector("#cleanup-candidate-list"),
+  cleanupResultsPanel: document.querySelector(".cleanup-results-panel"),
   cleanSelectedButton: document.querySelector("#clean-selected-button"),
   cleanupQuarantinePath: document.querySelector("#cleanup-quarantine-path"),
   saveQuarantineButton: document.querySelector("#save-quarantine-button"),
@@ -127,7 +128,6 @@ const elements = {
   libraryViewTabs: Array.from(document.querySelectorAll(".library-view-tab")),
   libraryViewPanels: Array.from(document.querySelectorAll(".library-view-panel")),
   librarySampleTabCount: document.querySelector("#library-sample-tab-count"),
-  libraryLogTabCount: document.querySelector("#library-log-tab-count"),
   junkSignatureListCount: document.querySelector("#junk-signature-list-count"),
   junkSignatureSearch: document.querySelector("#junk-signature-search"),
   junkSignatureList: document.querySelector("#junk-signature-list"),
@@ -230,6 +230,9 @@ let pollTimer = null;
 let taskTotal = 0;
 let taskCurrent = 0;
 let extractionRunning = false;
+let taskPauseState = "";
+let taskPauseRequest = false;
+let localPollFailures = 0;
 const extensionEditors = {
   included: new ExtensionListEditor(document.querySelector("#extensions-editor"), { required: true, onChange: () => scheduleSettingsAutoSave(250) }),
   excluded: new ExtensionListEditor(document.querySelector("#excluded-extensions-editor"), { onChange: () => scheduleSettingsAutoSave(250) }),
@@ -294,6 +297,9 @@ let folderToolScanId = "";
 let folderToolCandidates = [];
 let folderToolBusy = false;
 let connectionRetryTimer = null;
+let connectionRetryDelay = 3000;
+let connectionCheckRunning = false;
+let workspaceSettingsLoaded = false;
 let serviceOnline = true;
 let applicationStarted = false;
 let extractionHistoryData = null;
@@ -323,7 +329,7 @@ function updateFolderEditorControls() {
 
 function saveQueuePathDraft() {
   try {
-    window.localStorage.setItem("toolUnRar.queueDraftPaths", JSON.stringify({ target_paths: folderEditors.queue.values, disabled_target_paths: folderEditors.queue.disabledValues }));
+    window.localStorage.setItem(SshWorkspace.storageKey("toolUnRar.queueDraftPaths"), JSON.stringify({ target_paths: folderEditors.queue.values, disabled_target_paths: folderEditors.queue.disabledValues }));
   } catch {
     folderEditors.queue.report("浏览器无法记住队列草稿，当前列表仍可提交。", "error");
   }
@@ -331,7 +337,7 @@ function saveQueuePathDraft() {
 
 function loadQueuePathDraft() {
   try {
-    const saved = JSON.parse(window.localStorage.getItem("toolUnRar.queueDraftPaths") || "[]");
+    const saved = JSON.parse(window.localStorage.getItem(SshWorkspace.storageKey("toolUnRar.queueDraftPaths")) || "[]");
     folderEditors.queue.setValues(Array.isArray(saved) ? saved : saved.target_paths || [], Array.isArray(saved) ? [] : saved.disabled_target_paths || []);
   } catch {
     folderEditors.queue.setValues([]);
@@ -348,67 +354,92 @@ class LocalServiceError extends Error {
   }
 }
 
-function setConnectionState(online, detail = "") {
+function setConnectionState(online, detail = "", retry = true) {
   const changed = serviceOnline !== online;
   serviceOnline = online;
   elements.connectionBanner.hidden = online;
   document.body.classList.toggle("is-service-offline", !online);
+  SshWorkspace.setOnline(online);
+  if (online || !retry) {
+    window.clearTimeout(connectionRetryTimer);
+    connectionRetryTimer = null;
+    connectionRetryDelay = 3000;
+  }
   const systemLabel = document.querySelector(".system-status strong");
   if (systemLabel) systemLabel.textContent = online ? "连接正常" : "连接中断";
   if (!online) {
-    elements.connectionBannerTitle.textContent = "本机服务连接中断";
+    elements.connectionBannerTitle.textContent = SshWorkspace.active ? "SSH 工作台连接中断" : "本机服务连接中断";
     elements.connectionBannerDetail.textContent = detail || "正在自动重连，当前页面内容不会丢失。";
-    scheduleConnectionCheck();
+    if (retry) scheduleConnectionCheck();
   } else if (changed && applicationStarted) {
-    toast("本机服务已重新连接");
+    toast(SshWorkspace.active ? "SSH 工作台已恢复连接" : "本机服务已重新连接");
   }
 }
 
-function scheduleConnectionCheck(delay = 3000) {
-  if (connectionRetryTimer !== null) return;
+function scheduleConnectionCheck() {
+  if (connectionCheckRunning || connectionRetryTimer !== null) return;
   connectionRetryTimer = window.setTimeout(async () => {
     connectionRetryTimer = null;
-    const connected = await checkServiceHealth(false);
-    if (!connected) scheduleConnectionCheck(Math.min(delay * 1.6, 15000));
-  }, delay);
+    await checkServiceHealth(false);
+  }, connectionRetryDelay);
 }
 
 async function checkServiceHealth(refreshFeature = true) {
+  if (connectionCheckRunning) return;
+  connectionCheckRunning = true;
   elements.connectionRetryButton.disabled = true;
   elements.connectionRetryButton.textContent = "连接中…";
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 4000);
+  const timeout = window.setTimeout(() => controller.abort(), SshWorkspace.active ? 15000 : 4000);
+  let retry = true;
   try {
-    const response = await fetch("/api/health", {
+    const response = await fetch(SshWorkspace.apiPath("/api/health"), {
       cache: "no-store",
       credentials: "same-origin",
       signal: controller.signal,
     });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    if (!response.ok) {
+      const missingSession = SshWorkspace.active && [403, 404, 410].includes(response.status);
+      if (missingSession) {
+        retry = false;
+        setConnectionState(false, "当前 SSH 会话已结束，请重新连接已保存的主机。", false);
+        if (refreshFeature) await SshWorkspace.open();
+        return;
+      }
+      let detail = "";
+      try { detail = (await response.json()).error || ""; } catch { /* 响应可能来自代理。 */ }
+      throw new Error(detail);
+    }
+    const loadSettings = !workspaceSettingsLoaded;
+    if (loadSettings) {
+      await loadWorkspaceSettings();
+      if (elements.taskState.textContent === "配置加载失败") setTaskState("等待开始", "idle");
+    }
     setConnectionState(true);
-    if (connectionRetryTimer !== null) {
-      window.clearTimeout(connectionRetryTimer);
-      connectionRetryTimer = null;
-    }
-    if (refreshFeature && applicationStarted) {
+    if ((refreshFeature || loadSettings) && applicationStarted) {
       await ensureFeatureLoaded(activeFeatureName(), true);
-      if (currentTaskId && extractionRunning && pollTimer === null) pollTask();
     }
-    return true;
-  } catch {
-    setConnectionState(false, "仍无法连接本机服务；请确认启动窗口没有关闭。系统会继续自动重试。");
-    return false;
+    if (currentTaskId && extractionRunning && pollTimer === null) pollTask();
+  } catch (error) {
+    setConnectionState(false, SshWorkspace.active
+      ? error.message || "正在尝试恢复 SSH 连接。已提交的操作可在远端记录中查看。"
+      : "仍无法连接本机服务；请确认启动窗口没有关闭。系统会继续自动重试。");
   } finally {
     window.clearTimeout(timeout);
+    connectionCheckRunning = false;
     elements.connectionRetryButton.disabled = false;
     elements.connectionRetryButton.textContent = "立即重连";
+    if (!serviceOnline && retry) {
+      connectionRetryDelay = Math.min(connectionRetryDelay * 1.6, 15000);
+      scheduleConnectionCheck();
+    }
   }
 }
 
-async function api(path, options = {}) {
+async function api(path, { localWorkspace = false, ...options } = {}) {
   let response;
   try {
-    response = await fetch(path, {
+    response = await fetch(localWorkspace ? path : SshWorkspace.apiPath(path), {
       ...options,
       credentials: "same-origin",
       headers: {
@@ -417,23 +448,33 @@ async function api(path, options = {}) {
       },
     });
   } catch (error) {
-    const message = navigator.onLine === false
+    const message = SshWorkspace.active && !localWorkspace ? "无法读取 SSH 工作台响应，请在顶部检查连接"
+      : navigator.onLine === false
       ? "电脑当前处于离线状态，无法连接本机服务"
       : "无法连接本机服务，可能是服务已关闭或正在重启";
-    setConnectionState(false, `${message}；系统会自动重试。`);
+    if (!localWorkspace) setConnectionState(false, message);
     throw new LocalServiceError(message, { network: true });
   }
-  setConnectionState(true);
   let payload = {};
   try {
     payload = await response.json();
   } catch {
-    payload = {};
+    if (response.ok) {
+      const message = "服务响应未完整返回，请查看运行记录确认处理结果";
+      if (!localWorkspace) setConnectionState(false, message);
+      throw new LocalServiceError(message, { network: true });
+    }
+  }
+  // SSH 的并行请求可能返回旧会话的响应，由健康检查确认新会话已经就绪。
+  if (!localWorkspace && SshWorkspace.active && payload.ssh_workspace_error) {
+    setConnectionState(false, payload.error, response.status !== 410);
+  } else if (!localWorkspace && !SshWorkspace.active && !serviceOnline && response.ok) {
+    setConnectionState(true);
   }
   if (!response.ok) {
     throw new LocalServiceError(
-      payload.error || `本机服务请求失败（${response.status}）`,
-      { status: response.status },
+      payload.error || `工作台请求失败（${response.status}）`,
+      { status: response.status, network: response.status === 502 && Boolean(payload.ssh_workspace_error) },
     );
   }
   return payload;
@@ -495,6 +536,7 @@ function renderOperationProgress(panel, snapshot) {
   nodes.detail.textContent = [snapshot.detail, bytes].filter(Boolean).join(" · ");
   nodes.detail.title = nodes.detail.textContent;
   nodes.detail.hidden = !nodes.detail.textContent;
+  WorkspaceActivity.updateOperation(panel, snapshot);
 }
 
 function createOperationId() {
@@ -505,16 +547,22 @@ function createOperationId() {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-async function apiWithProgress(path, options, panelId, onProgress = null) {
+async function runWorkspaceOperation(path, panelId, resumeId, data, onProgress = null) {
+  if (!WorkspaceActivity.supported && ["/api/monitor/scan", "/api/netdisk/scan"].includes(path)) {
+    return api(path, { method: "POST", body: JSON.stringify(data) });
+  }
   const panel = document.getElementById(panelId);
-  const operationId = createOperationId();
+  const operationId = resumeId || createOperationId();
   panel.dataset.operationId = operationId;
+  panel.dataset.operationKind = path;
   const started = performance.now();
   let settled = false, outcome, postError, snapshot, unavailable = 0, candidateCursor = 0;
   renderOperationProgress(panel, { state: "running", stage: "正在准备", current: 0, total: null, elapsed: 0 });
   // 文件请求只发送一次；进度读取失败时也不自动重放扫描或清理。
-  api(path, { ...options, body: JSON.stringify({ ...JSON.parse(options.body || "{}"), _progress_id: operationId }) })
-    .then((result) => { outcome = result; settled = true; }, (error) => { postError = error; settled = true; });
+  if (!resumeId) {
+    api(path, { method: "POST", body: JSON.stringify({ ...data, _progress_id: operationId }) })
+      .then((result) => { outcome = result; settled = true; }, (error) => { postError = error; settled = true; });
+  }
   try {
     while (true) {
       if (settled && !postError) {
@@ -533,7 +581,8 @@ async function apiWithProgress(path, options, panelId, onProgress = null) {
       } catch (error) {
         if (snapshot?.state === "failed") throw error;
         unavailable += 1;
-        if (settled && postError && unavailable >= 8) {
+        if (resumeId && error.status === 404) throw error;
+        if ((resumeId || (settled && postError)) && unavailable >= 8) {
           throw new LocalServiceError("连接中断，操作结果暂无法确认。请先核对运行记录，不要重复执行", { network: true });
         }
         renderOperationProgress(panel, { ...snapshot, state: "running", stage: snapshot?.stage || "等待服务开始处理",
@@ -548,42 +597,26 @@ async function apiWithProgress(path, options, panelId, onProgress = null) {
 }
 
 async function uploadJunkSample(file) {
-  const response = await fetch("/api/cleanup/sample", {
+  return api("/api/cleanup/sample", {
     method: "POST",
-    credentials: "same-origin",
     headers: {
       "X-File-Name": encodeURIComponent(file.name),
       "Content-Type": file.type || "application/octet-stream",
     },
     body: file,
   });
-  let payload = {};
-  try {
-    payload = await response.json();
-  } catch {
-    payload = {};
-  }
-  if (!response.ok) {
-    throw new Error(payload.error || `样本上传失败（${response.status}）`);
-  }
-  return payload;
 }
 
 function switchFeature(viewName) {
+  if (activeFeatureName() !== viewName) NasIntegration.closeBrowser();
   document.body.dataset.activeFeature = viewName;
-  elements.featureTabs.forEach((tab) => {
-    const active = tab.dataset.view === viewName;
-    tab.classList.toggle("is-active", active);
-    tab.setAttribute("aria-selected", String(active));
-    tab.tabIndex = active ? 0 : -1;
-    tab.id ||= `feature-tab-${tab.dataset.view}`;
-    document.getElementById(tab.getAttribute("aria-controls"))?.setAttribute("aria-labelledby", tab.id);
-  });
+  elements.workspaceMode.value = viewName;
   elements.featureViews.forEach((view) => {
     const active = view.id === `${viewName}-view`;
     view.classList.toggle("is-active", active);
     view.hidden = !active;
   });
+  WorkspaceActivity.showRecords();
   updateQuickNavigation(viewName);
   WorkspaceLayout.refreshViewport();
   if (viewName === "netdisk") {
@@ -602,20 +635,8 @@ function switchFeature(viewName) {
   }
 }
 
-function updateFeatureActivity() {
-  const busy = { extract: extractionRunning, cleanup: cleanupBusy, netdisk: netdiskBusy, tools: folderToolBusy || localToolsBusy || analysisBusy };
-  for (const tab of elements.featureTabs) {
-    tab.dataset.busy = String(Boolean(busy[tab.dataset.view]));
-    const label = tab.querySelector("strong").textContent;
-    tab.setAttribute("aria-label", `${label}${busy[tab.dataset.view] ? "，正在处理，可切换查看" : ""}`);
-  }
-}
-
 function activeFeatureName() {
-  const activeTab = elements.featureTabs.find(
-    (tab) => tab.getAttribute("aria-selected") === "true",
-  );
-  return activeTab?.dataset.view || "extract";
+  return document.body.dataset.activeFeature || "extract";
 }
 
 function updateQuickNavigation(viewName = activeFeatureName()) {
@@ -623,17 +644,6 @@ function updateQuickNavigation(viewName = activeFeatureName()) {
   elements.quickNavigationButtons.forEach((button) => {
     button.hidden = button.dataset.feature !== viewName;
   });
-}
-
-function normalizeExtractionWorkspaceOrder() {
-  const workspace = document.querySelector(".extraction-workspace");
-  const taskPanel = workspace?.querySelector(":scope > .task-panel");
-  const inputPanel = workspace?.querySelector(":scope > .extraction-input-panel");
-  const configurationPanel = workspace?.querySelector(":scope > .configuration-panel");
-  if (workspace && taskPanel && configurationPanel) {
-    workspace.insertBefore(taskPanel, configurationPanel);
-    if (inputPanel) workspace.insertBefore(inputPanel, taskPanel);
-  }
 }
 
 function setCompactMode(enabled) {
@@ -1009,6 +1019,7 @@ function scheduleCleanupAutoSave(delay = 850) {
 function setTaskState(label, state) {
   elements.taskState.textContent = label;
   elements.taskState.dataset.state = state;
+  WorkspaceActivity.updateExtraction();
 }
 
 function setCleanupState(label, state) {
@@ -1016,11 +1027,47 @@ function setCleanupState(label, state) {
   elements.cleanupState.dataset.state = state;
 }
 
+function showTaskPauseState(status = "") {
+  taskPauseState = status;
+  const button = document.getElementById("task-pause-button");
+  button.hidden = !["running", "preparing", "pausing", "paused"].includes(status);
+  button.parentElement.classList.toggle("has-pause", !button.hidden);
+  button.textContent = status === "paused" || status === "pausing" ? "继续任务" : "暂停任务";
+  button.title = status === "pausing" ? "撤销暂停请求" : status === "paused" ? "继续处理剩余压缩包" : "当前压缩包完成后暂停";
+  button.disabled = button.hidden || taskPauseRequest;
+}
+
+async function toggleTaskPause() {
+  const remote = window.RemoteExtraction;
+  const isRemote = remote?.isRemote();
+  const taskId = isRemote ? remote.taskId() : currentTaskId;
+  if (!taskId || !extractionRunning || !taskPauseState || taskPauseRequest) return;
+  const paused = taskPauseState === "paused" || taskPauseState === "pausing";
+  taskPauseRequest = true;
+  showTaskPauseState(taskPauseState);
+  try {
+    const result = await api(`/api/${isRemote ? "remote" : "queue"}/${paused ? "resume" : "pause"}`, {
+      method: "POST", body: JSON.stringify({ task_id: taskId }),
+    });
+    if (extractionRunning && (isRemote ? remote.taskId() : currentTaskId) === taskId) {
+      showTaskPauseState(result.status || (paused ? "running" : "pausing"));
+    }
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    taskPauseRequest = false;
+    showTaskPauseState(taskPauseState);
+  }
+}
+
+document.getElementById("task-pause-button").addEventListener("click", toggleTaskPause);
+
 function setRunning(running) {
   extractionRunning = running;
-  updateFeatureActivity();
+  WorkspaceActivity.updateExtraction();
+  if (!running) showTaskPauseState();
   updateDownloadControls();
-  document.querySelector(".extraction-workspace .task-panel")
+  document.querySelector('[data-workspace-records="extract"] .task-panel')
     ?.classList.toggle("is-running", running);
   elements.startButton.disabled = running || cleanupBusy || passwordBookAdding;
   elements.cancelButton.disabled = !running;
@@ -1055,7 +1102,6 @@ function setRunning(running) {
 
 function setCleanupBusy(busy) {
   cleanupBusy = busy;
-  updateFeatureActivity();
   updateDownloadControls();
   elements.scanCleanupButton.disabled = busy || extractionRunning || analysisBusy;
   elements.saveCleanupRulesButton.disabled = busy;
@@ -1110,11 +1156,13 @@ function setProgress(current, total, label) {
   elements.progressBar.style.width = `${percentage}%`;
   elements.progressValue.textContent = `${current} / ${total}`;
   elements.progressLabel.textContent = label;
+  WorkspaceActivity.updateExtraction();
 }
 
 function setScanning() {
   elements.progressLabel.textContent = "正在扫描压缩包…";
   elements.progressValue.textContent = "—";
+  WorkspaceActivity.updateExtraction();
   elements.progressBar.style.width = "36%";
   elements.progressBar.classList.add("is-scanning");
 }
@@ -1354,17 +1402,8 @@ async function copyText(value, successMessage = "已复制") {
 }
 
 async function openDirectory(path) {
-  if (window.NasIntegration?.enabled) return NasIntegration.showDirectory(path);
   if (!path) return;
-  try {
-    const result = await api("/api/open-directory", {
-      method: "POST",
-      body: JSON.stringify({ path }),
-    });
-    toast(result.message || "已打开目录");
-  } catch (error) {
-    toast(error.message, "error");
-  }
+  return NasIntegration.showDirectory(path);
 }
 
 function parentDirectory(path) {
@@ -1467,12 +1506,19 @@ function createArchiveResultCard(result, position = 0, total = 0, context = "liv
   if (result.output_directory) {
     const openButton = document.createElement("button");
     openButton.type = "button";
-    openButton.textContent = result.execution_host ? "复制输出目录" : "打开输出目录";
+    openButton.textContent = result.execution_host ? "查看远端目录" : "打开输出目录";
     openButton.addEventListener("click", () => {
-      if (result.execution_host) copyText(result.output_directory, "远端输出路径已复制").catch((error) => toast(error.message, "error"));
+      if (result.execution_host) window.RemoteExtraction?.showOutput(result.execution_host, result.output_directory).catch((error) => toast(error.message, "error"));
       else openDirectory(result.output_directory);
     });
     actions.append(openButton);
+    if (result.execution_host) {
+      const copyOutput = document.createElement("button");
+      copyOutput.type = "button";
+      copyOutput.textContent = "复制输出目录";
+      copyOutput.addEventListener("click", () => copyText(result.output_directory, "远端输出路径已复制").catch((error) => toast(error.message, "error")));
+      actions.append(copyOutput);
+    }
   }
   if (result.status === "failed" && result.message) {
     const copyErrorButton = document.createElement("button");
@@ -1604,7 +1650,7 @@ async function retryFailedRun(run) {
     if (!extractionRunning) await saveConfiguration(false);
     const result = await api("/api/queue/retry", { method: "POST", body: JSON.stringify({ run_id: run.run_id }) });
     switchFeature("extract");
-    document.querySelector(".task-queue-section").open = true;
+    WorkspaceLayout.reveal(document.getElementById("queue-title"));
     await window.loadQueueOverview?.();
     toast(result.message);
   } catch (error) { toast(error.message, "error"); }
@@ -2009,7 +2055,7 @@ function fillJunkLibrary(data, preserveDirectory = false) {
   elements.junkOverviewMatches.textContent = String(matchCount);
   elements.junkOverviewLogs.textContent = String(logs.length);
   elements.librarySampleTabCount.textContent = String(signatureCount);
-  elements.libraryLogTabCount.textContent = String(logs.length);
+  document.getElementById("library-log-tab-count").textContent = String(logs.length);
   junkSignaturesData = signatures;
   updateQuarantineIndicators(cleanupQuarantineDirectory);
   applyJunkSignatureFilter();
@@ -2213,6 +2259,10 @@ function fillFolderMonitor(data, preserveControls = false) {
     ? "最近检查有警告"
     : enabled ? "监控运行中" : "监控未开启";
   elements.monitorState.dataset.state = hasError ? "error" : enabled ? "success" : "idle";
+  const monitorEntry = document.getElementById("monitor-entry-state");
+  monitorEntry.hidden = !enabled && !hasError;
+  monitorEntry.textContent = hasError ? "有警告" : "已开启";
+  monitorEntry.dataset.state = hasError ? "error" : "success";
   elements.monitorTargetCount.textContent = String(Number(data.target_count) || 0);
   elements.monitorObservingCount.textContent = String(Number(data.observing_count) || 0);
   elements.monitorPendingCount.textContent = String(Number(data.pending_count) || 0);
@@ -2536,6 +2586,8 @@ function handleEvent(event) {
 function finishTask(snapshot) {
   window.clearTimeout(pollTimer);
   pollTimer = null;
+  currentTaskId = "";
+  localPollFailures = 0;
   setRunning(false);
   schedulePasswordStatisticsRefresh();
   if (snapshot.summary) {
@@ -2573,12 +2625,16 @@ async function pollTask() {
       `/api/task?task_id=${encodeURIComponent(polledTaskId)}&after=${lastSequence}`,
     );
     if (polledTaskId !== currentTaskId) return;
+    if (localPollFailures) setLiveLogActivity("正在实时更新", "running");
+    localPollFailures = 0;
     snapshot.events.forEach(handleEvent);
     lastSequence = snapshot.last_sequence;
+    showTaskPauseState(snapshot.status);
     if (snapshot.status === "paused") {
       setTaskState("已暂停", "idle");
       setLiveLogActivity("已暂停，等待继续", "idle");
     } else if (snapshot.status === "pausing") setTaskState("当前文件完成后暂停", "running");
+    else if (snapshot.status === "running") setTaskState("正在运行", "running");
     if (["completed", "cancelled", "error"].includes(snapshot.status)) {
       finishTask(snapshot);
       return;
@@ -2586,10 +2642,16 @@ async function pollTask() {
     pollTimer = window.setTimeout(pollTask, 420);
   } catch (error) {
     if (polledTaskId !== currentTaskId) return;
-    setRunning(false);
-    setTaskState("连接中断", "error");
-    setLiveLogActivity("连接中断", "error");
-    toast(error.message, "error");
+    localPollFailures += 1;
+    if (error.status === 410 || error.status === 403 || (error.status === 404 && localPollFailures >= 4)) {
+      const message = error.status === 410 ? error.message : error.status === 403
+        ? "服务会话已失效，请刷新页面后查看任务队列。" : "运行任务已结束或服务已重启，请查看任务队列。";
+      finishTask({ error: message });
+      return;
+    }
+    setTaskState("正在重连任务进度", "running");
+    setLiveLogActivity("等待重连", "running");
+    pollTimer = window.setTimeout(pollTask, Math.min(4000, localPollFailures * 500));
   }
 }
 
@@ -2606,6 +2668,7 @@ function selectedCleanupIds() {
 }
 
 function updateCleanupSelection() {
+  elements.cleanupResultsPanel.toggleAttribute("data-has-candidates", cleanupCandidateRows.size > 0);
   const { hiddenSelected } = cleanupResults.refresh();
   const checkboxes = candidateCheckboxes();
   const selected = checkboxes.filter((checkbox) => checkbox.checked);
@@ -2645,7 +2708,7 @@ function appendCleanupImagePreview(copy, candidate) {
   const previewId = candidate.preview_scan_id || cleanupScanId;
   if (!candidate.image_preview || !previewId) return;
   copy.classList.add("has-image-preview");
-  const url = (size) => `/api/cleanup/thumbnail?${new URLSearchParams({ scan_id: previewId, candidate_id: candidate.id, size: String(size) })}`;
+  const url = (size) => SshWorkspace.apiPath(`/api/cleanup/thumbnail?${new URLSearchParams({ scan_id: previewId, candidate_id: candidate.id, size: String(size) })}`);
   const button = document.createElement("button");
   button.type = "button";
   button.className = "candidate-thumbnail-button";
@@ -2879,6 +2942,7 @@ function setCleanupNotices(notices = [], options = {}) {
 }
 
 function resetCleanupSnapshot() {
+  elements.cleanupResultsPanel.removeAttribute("data-has-candidates");
   cleanupCandidateRows.clear();
   cleanupResults.reset();
   setCleanupNotices();
@@ -3108,16 +3172,11 @@ async function pickLocalJunkSamples() {
 
   setCleanupBusy(true);
   elements.localJunkLearnState.dataset.state = "working";
-  elements.localJunkLearnState.textContent = window.NasIntegration?.enabled ? "在网页中选择 NAS 垃圾样本，支持跨目录多选。" : "系统文件选择框已打开，可按 Ctrl 或 Shift 多选。";
+  elements.localJunkLearnState.textContent = "在工作台内选择垃圾样本，支持跨目录多选。";
   try {
-    let result;
-    if (window.NasIntegration?.enabled) {
-      const selected = await NasIntegration.pick({ kind: "file", multiple: true, initial_path: targetPaths[0] });
-      result = selected.cancelled ? selected : await api("/api/nas/learn-samples", { method: "POST", body: JSON.stringify({ paths: selected.paths }) });
-    } else result = await api("/api/cleanup/library/pick-samples", {
-      method: "POST",
-      body: JSON.stringify({ initial_path: targetPaths[0] }),
-    });
+    const selected = await NasIntegration.pick({ kind: "file", multiple: true, initial_path: targetPaths[0] });
+    const endpoint = NasIntegration.enabled ? "/api/nas/learn-samples" : "/api/cleanup/library/learn-samples";
+    const result = selected.cancelled ? selected : await api(endpoint, { method: "POST", body: JSON.stringify({ paths: selected.paths }) });
     if (result.cancelled) {
       elements.localJunkLearnState.dataset.state = "idle";
       elements.localJunkLearnState.textContent = "已取消选择，样本库没有变化。";
@@ -3216,7 +3275,6 @@ function fillNetdiskConnector(connector) {
 
 function setNetdiskBusy(busy, operation = "") {
   netdiskBusy = busy;
-  updateFeatureActivity();
   elements.netdiskScanButton.disabled = busy;
   elements.netdiskSaveSettingsButton.disabled = busy;
   elements.netdiskCheckStatusButton.disabled = busy || Boolean(netdiskStatusRequest);
@@ -3572,7 +3630,7 @@ async function loadNetdiskOverview(showToast = false) {
   renderNetdiskHistory(data.history || {});
   let remembered = "";
   try {
-    remembered = window.localStorage.getItem("toolUnRar.netdiskSourceUrl") || "";
+    remembered = window.localStorage.getItem(SshWorkspace.storageKey("toolUnRar.netdiskSourceUrl")) || "";
   } catch {
     // 浏览器禁用本地存储时仍可正常使用，只是不再记住上次网址。
   }
@@ -3637,6 +3695,8 @@ async function pollNetdiskTask() {
       `/api/netdisk/task?task_id=${encodeURIComponent(netdiskTaskId)}&after=${netdiskLastSequence}`,
     );
     (task.events || []).forEach(appendNetdiskTaskEvent);
+    const latest = [...(task.events || [])].reverse().find((event) => event.total);
+    if (latest) WorkspaceActivity.updateTransfer(`${latest.current || 0} / ${latest.total}`);
     netdiskLastSequence = Number(task.last_sequence) || netdiskLastSequence;
     if (task.summary) {
       elements.netdiskTaskTotal.textContent = String(task.summary.total || 0);
@@ -3646,6 +3706,8 @@ async function pollNetdiskTask() {
     }
     if (["completed", "cancelled", "error"].includes(task.status)) {
       stopNetdiskPolling();
+      netdiskTaskId = "";
+      WorkspaceActivity.updateTransfer();
       netdiskBusy = false;
       elements.netdiskCancelButton.disabled = true;
       elements.netdiskTransferButton.textContent = "转存选中链接";
@@ -3664,7 +3726,14 @@ async function pollNetdiskTask() {
       return;
     }
   } catch (error) {
+    if (netdiskTaskId && (error.network || (error.status === 502 && serviceOnline === false))) {
+      WorkspaceActivity.updateTransfer("正在重新连接");
+      netdiskPollTimer = window.setTimeout(pollNetdiskTask, 1800);
+      return;
+    }
     stopNetdiskPolling();
+    netdiskTaskId = "";
+    WorkspaceActivity.updateTransfer();
     netdiskBusy = false;
     elements.netdiskCancelButton.disabled = true;
     elements.netdiskTransferButton.textContent = "转存选中链接";
@@ -3675,18 +3744,19 @@ async function pollNetdiskTask() {
   netdiskPollTimer = window.setTimeout(pollNetdiskTask, 700);
 }
 
-elements.featureTabs.forEach((tab, index) => {
-  tab.addEventListener("click", () => switchFeature(tab.dataset.view));
-  tab.addEventListener("keydown", (event) => {
-    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-    event.preventDefault();
-    const offset = event.key === "ArrowRight" ? 1 : -1;
-    const nextIndex = event.key === "Home" ? 0 : event.key === "End" ? elements.featureTabs.length - 1
-      : (index + offset + elements.featureTabs.length) % elements.featureTabs.length;
-    elements.featureTabs[nextIndex].focus();
-    switchFeature(elements.featureTabs[nextIndex].dataset.view);
-  });
-});
+function followNetdiskTask(taskId) {
+  if (!taskId || netdiskTaskId) return;
+  netdiskTaskId = taskId;
+  netdiskLastSequence = 0;
+  setNetdiskBusy(true);
+  elements.netdiskTransferButton.textContent = "正在转存…";
+  elements.netdiskCancelButton.disabled = false;
+  WorkspaceActivity.updateTransfer("正在读取进度");
+  stopNetdiskPolling();
+  pollNetdiskTask();
+}
+
+elements.workspaceMode.addEventListener("change", () => switchFeature(elements.workspaceMode.value));
 
 elements.connectionRetryButton.addEventListener("click", () => {
   checkServiceHealth(true);
@@ -3738,10 +3808,10 @@ elements.scrollTopButton.addEventListener("click", () => {
   window.scrollTo({ top: 0, behavior: "smooth" });
 });
 
-elements.netdiskScanForm.addEventListener("submit", async (event) => {
-  event.preventDefault();
+async function scanNetdisk(resumeId = "") {
+  if (netdiskBusy) return;
   const sourceUrl = elements.netdiskSourceUrl.value.trim();
-  if (!sourceUrl) {
+  if (!resumeId && !sourceUrl) {
     toast("请输入要读取的网站地址", "error");
     elements.netdiskSourceUrl.focus();
     return;
@@ -3753,20 +3823,15 @@ elements.netdiskScanForm.addEventListener("submit", async (event) => {
   elements.netdiskLinkCount.textContent = "0 个链接";
   renderNetdiskEmpty("正在安全读取网页", "仅解析 HTML 或纯文本，不执行网页脚本。请稍候…");
   try {
-    if (passwordBookAddRequest) await passwordBookAddRequest;
-    const result = await api("/api/netdisk/scan", {
-      method: "POST",
-      body: JSON.stringify({
-        url: sourceUrl,
-        force_refresh: elements.netdiskForceRefresh.checked,
-      }),
-    });
+    if (!resumeId && passwordBookAddRequest) await passwordBookAddRequest;
+    const result = await runWorkspaceOperation("/api/netdisk/scan", "netdisk-scan-progress", resumeId,
+      { url: sourceUrl, force_refresh: elements.netdiskForceRefresh.checked });
     if (Number(result.password_book?.added) > 0) {
       await loadPasswordBook();
     }
     netdiskScanId = result.scan_id || "";
     try {
-      window.localStorage.setItem("toolUnRar.netdiskSourceUrl", sourceUrl);
+      window.localStorage.setItem(SshWorkspace.storageKey("toolUnRar.netdiskSourceUrl"), result.source_url || sourceUrl);
     } catch {
       // 浏览器禁用本地存储时忽略记忆失败。
     }
@@ -3802,7 +3867,8 @@ elements.netdiskScanForm.addEventListener("submit", async (event) => {
     setNetdiskBusy(false, "scan");
     elements.netdiskScanButton.textContent = "读取并提取";
   }
-});
+}
+elements.netdiskScanForm.addEventListener("submit", (event) => { event.preventDefault(); scanNetdisk(); });
 
 elements.netdiskSourceUrl.addEventListener("change", syncWebsiteAccountFromSource);
 
@@ -3995,10 +4061,7 @@ elements.netdiskTransferButton.addEventListener("click", async () => {
       method: "POST",
       body: JSON.stringify({ scan_id: netdiskScanId, item_ids: itemIds }),
     });
-    netdiskTaskId = result.task_id;
-    elements.netdiskCancelButton.disabled = false;
-    stopNetdiskPolling();
-    pollNetdiskTask();
+    followNetdiskTask(result.task_id);
   } catch (error) {
     netdiskBusy = false;
     elements.netdiskTransferButton.textContent = "转存选中链接";
@@ -4041,9 +4104,8 @@ document.addEventListener("keydown", async (event) => {
   const key = event.key.toLocaleLowerCase();
   if (event.altKey && !event.ctrlKey && !event.metaKey && ["1", "2", "3", "4"].includes(key)) {
     event.preventDefault();
-    const tab = elements.featureTabs[Number(key) - 1];
-    tab.focus();
-    switchFeature(tab.dataset.view);
+    elements.workspaceMode.focus();
+    switchFeature(["extract", "cleanup", "netdisk", "tools"][Number(key) - 1]);
     return;
   }
 
@@ -4112,15 +4174,7 @@ document.querySelectorAll(".picker-button").forEach((button) => {
         kind: button.dataset.kind,
         initial_path: appendLines ? existingPaths[existingPaths.length - 1] || "" : target.value,
       };
-      const result = window.NasIntegration?.enabled ? await NasIntegration.pick(pickOptions) : await api("/api/pick", {
-        method: "POST",
-        body: JSON.stringify({
-          kind: button.dataset.kind,
-          initial_path: appendLines
-            ? existingPaths[existingPaths.length - 1] || ""
-            : target.value,
-        }),
-      });
+      const result = await NasIntegration.pick(pickOptions);
       if (result.path) {
         if (appendLines) {
           appendPathLine(target, result.path);
@@ -4430,16 +4484,14 @@ elements.saveMonitorButton.addEventListener("click", async () => {
   }
 });
 
-elements.scanMonitorButton.addEventListener("click", async () => {
+async function scanMonitor(resumeId = "") {
+  if (monitorBusy) return;
   setMonitorBusy(true);
   elements.monitorState.textContent = "正在检查";
   elements.monitorState.dataset.state = "running";
   try {
-    await saveConfiguration(false);
-    const result = await api("/api/monitor/scan", {
-      method: "POST",
-      body: JSON.stringify({}),
-    });
+    if (!resumeId) await saveConfiguration(false);
+    const result = await runWorkspaceOperation("/api/monitor/scan", "monitor-progress", resumeId, {});
     fillFolderMonitor(result);
     const newCount = Number(result.scan_result?.changed_count) || 0;
     const readyCount = Number(result.scan_result?.pending_count) || 0;
@@ -4451,7 +4503,8 @@ elements.scanMonitorButton.addEventListener("click", async () => {
   } finally {
     setMonitorBusy(false);
   }
-});
+}
+elements.scanMonitorButton.addEventListener("click", () => scanMonitor());
 
 function attachMonitoredTask(taskId) {
   if (!taskId) return;
@@ -4553,6 +4606,10 @@ elements.refreshQuarantineButton.addEventListener("click", async () => {
 elements.openQuarantineButton.addEventListener("click", async () => {
   elements.openQuarantineButton.disabled = true;
   try {
+    if (window.NasIntegration?.enabled) {
+      await openDirectory(cleanupQuarantineDirectory);
+      return;
+    }
     const result = await api("/api/cleanup/quarantine/open", {
       method: "POST",
       body: JSON.stringify({}),
@@ -4751,9 +4808,11 @@ elements.saveCleanupRulesButton.addEventListener("click", async () => {
   }
 });
 
-async function scanCleanup(downloadOnly = false) {
-  if (cleanupBusy || extractionRunning) return;
-  try { folderEditors.cleanup.commitDraft(); folderEditors.cleanup.requireActive(); } catch (error) { toast(error.message, "error"); return; }
+async function scanCleanup(downloadOnly = false, resumeId = "") {
+  if (cleanupBusy || (!resumeId && extractionRunning)) return;
+  if (!resumeId) {
+    try { folderEditors.cleanup.commitDraft(); folderEditors.cleanup.requireActive(); } catch (error) { toast(error.message, "error"); return; }
+  }
   setCleanupBusy(true);
   resetCleanupSnapshot();
   renderCleanupNotice("正在扫描目标路径", "发现结果后自动追加，可先预览和勾选；扫描完成后才能清理，不会修改任何文件。");
@@ -4761,13 +4820,13 @@ async function scanCleanup(downloadOnly = false) {
   elements.scanCleanupButton.textContent = "正在扫描…";
   try {
     // 预览前立即保存设置，避免防抖尚未提交就刷新页面导致开关恢复旧值。
-    await saveCleanupRules(false);
-    await saveQuarantineSettings(false);
+    if (!resumeId) {
+      await saveCleanupRules(false);
+      await saveQuarantineSettings(false);
+    }
     setCleanupNotices(["结果持续更新，可先预览和勾选；扫描完成后会复核列表，再开放清理。"], { running: true });
-    const scan = await apiWithProgress("/api/cleanup/scan", {
-      method: "POST",
-      body: JSON.stringify({ ...readCleanupRules(), download_only: downloadOnly }),
-    }, "cleanup-progress", renderCleanupScanProgress);
+    const scan = await runWorkspaceOperation("/api/cleanup/scan", "cleanup-progress", resumeId,
+      resumeId ? null : { ...readCleanupRules(), download_only: downloadOnly }, renderCleanupScanProgress);
     cleanupScanId = scan.scan_id;
     cleanupCandidates = Array.isArray(scan.candidates) ? scan.candidates : [];
     elements.cleanupTotalCount.textContent = String(scan.total_count || 0);
@@ -4831,17 +4890,15 @@ elements.clearCleanupSelectionButton.addEventListener("click", () => {
   updateCleanupSelection();
 });
 
-elements.cleanSelectedButton.addEventListener("click", async () => {
+async function cleanSelected(resumeId = "") {
   const selectedIds = selectedCleanupIds();
-  if (cleanupBusy || extractionRunning || !cleanupScanId || !selectedIds.length) return;
+  if (cleanupBusy || (!resumeId && (extractionRunning || !cleanupScanId || !selectedIds.length))) return;
   setCleanupBusy(true);
   setCleanupState("正在清理", "running");
   elements.cleanSelectedButton.textContent = "正在清理…";
   try {
-    const summary = await apiWithProgress("/api/cleanup/clean", {
-      method: "POST",
-      body: JSON.stringify({ scan_id: cleanupScanId, selected_ids: selectedIds }),
-    }, "cleanup-progress");
+    const summary = await runWorkspaceOperation("/api/cleanup/clean", "cleanup-progress", resumeId,
+      { scan_id: cleanupScanId, selected_ids: selectedIds });
     renderCleanupResult(summary);
     cleanupScanId = "";
     cleanupCandidates = [];
@@ -4870,7 +4927,8 @@ elements.cleanSelectedButton.addEventListener("click", async () => {
     setCleanupBusy(false);
     updateCleanupSelection();
   }
-});
+}
+elements.cleanSelectedButton.addEventListener("click", () => cleanSelected());
 
 function readFolderToolSettings() {
   return {
@@ -4884,7 +4942,7 @@ function readFolderToolSettings() {
 
 function saveFolderToolSettings(settings = readFolderToolSettings()) {
   try {
-    window.localStorage.setItem("toolUnRar.folderToolSettings", JSON.stringify(settings));
+    window.localStorage.setItem(SshWorkspace.storageKey("toolUnRar.folderToolSettings"), JSON.stringify(settings));
   } catch {
     throw new Error("浏览器无法保存文件工具配置，请检查本地存储是否可用。");
   }
@@ -4977,7 +5035,6 @@ function renderFolderToolCandidates(candidates) {
 
 function setFolderToolBusy(busy) {
   folderToolBusy = busy;
-  updateFeatureActivity();
   elements.folderToolScan.disabled = busy || analysisBusy;
   elements.folderToolSaveSettings.disabled = busy;
   elements.folderToolNaming.disabled = busy;
@@ -5017,19 +5074,19 @@ elements.folderToolSelectAll.addEventListener("change", () => {
   updateFolderToolSelection();
 });
 
-elements.folderToolScan.addEventListener("click", async () => {
-  try { folderEditors.tools.commitDraft(); folderEditors.tools.requireActive(); } catch (error) { toast(error.message, "error"); return; }
+async function scanFolderTool(resumeId = "") {
+  if (folderToolBusy) return;
+  if (!resumeId) {
+    try { folderEditors.tools.commitDraft(); folderEditors.tools.requireActive(); } catch (error) { toast(error.message, "error"); return; }
+  }
   setFolderToolBusy(true);
   elements.folderToolState.textContent = "正在扫描";
   elements.folderToolState.dataset.state = "running";
   elements.folderToolScan.textContent = "正在扫描…";
   elements.folderToolSummary.hidden = true;
   try {
-    const payload = readFolderToolSettings();
-    const result = await apiWithProgress("/api/folder-tools/scan", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }, "folder-tool-progress");
+    const payload = resumeId ? null : readFolderToolSettings();
+    const result = await runWorkspaceOperation("/api/folder-tools/scan", "folder-tool-progress", resumeId, payload);
     folderToolScanId = result.scan_id || "";
     folderToolCandidates = Array.isArray(result.candidates) ? result.candidates : [];
     renderFolderToolCandidates(folderToolCandidates);
@@ -5038,7 +5095,7 @@ elements.folderToolScan.addEventListener("click", async () => {
     elements.folderToolState.textContent = folderToolCandidates.length ? "扫描完成" : "没有结果";
     elements.folderToolState.dataset.state = folderToolCandidates.length ? "success" : "idle";
     try {
-      saveFolderToolSettings(payload);
+      if (payload) saveFolderToolSettings(payload);
     } catch {
       // 浏览器禁用本地存储时不记忆文件工具设置。
     }
@@ -5055,18 +5112,25 @@ elements.folderToolScan.addEventListener("click", async () => {
     elements.folderToolScan.textContent = "扫描可提取文件夹";
     setFolderToolBusy(false);
   }
-});
+}
+elements.folderToolScan.addEventListener("click", () => scanFolderTool());
 
-elements.folderToolApply.addEventListener("click", async () => {
+async function applyFolderTool(resumeId = "") {
   const selectedIds = selectedFolderToolIds();
-  if (!folderToolScanId || !selectedIds.length) return;
+  if (folderToolBusy || (!resumeId && (!folderToolScanId || !selectedIds.length))) return;
   setFolderToolBusy(true);
   elements.folderToolApply.textContent = "正在提取…";
+  elements.folderToolState.textContent = "正在提取";
+  elements.folderToolState.dataset.state = "running";
+  if (resumeId) {
+    const notice = document.createElement("div");
+    notice.className = "candidate-empty";
+    notice.textContent = "正在提取选中的文件和文件夹，完成后将在这里显示结果。";
+    elements.folderToolList.replaceChildren(notice);
+  }
   try {
-    const result = await apiWithProgress("/api/folder-tools/apply", {
-      method: "POST",
-      body: JSON.stringify({scan_id: folderToolScanId, selected_ids: selectedIds}),
-    }, "folder-tool-progress");
+    const result = await runWorkspaceOperation("/api/folder-tools/apply", "folder-tool-progress", resumeId,
+      { scan_id: folderToolScanId, selected_ids: selectedIds });
     folderToolScanId = "";
     folderToolCandidates = [];
     elements.folderToolList.replaceChildren();
@@ -5091,12 +5155,13 @@ elements.folderToolApply.addEventListener("click", async () => {
     elements.folderToolApply.textContent = "提取选中项目";
     setFolderToolBusy(false);
   }
-});
+}
+elements.folderToolApply.addEventListener("click", () => applyFolderTool());
 
 function loadFolderToolSettings() {
   folderEditors.tools.setValues([]);
   try {
-    const saved = JSON.parse(window.localStorage.getItem("toolUnRar.folderToolSettings") || "{}");
+    const saved = JSON.parse(window.localStorage.getItem(SshWorkspace.storageKey("toolUnRar.folderToolSettings")) || "{}");
     if (Array.isArray(saved.target_paths)) folderEditors.tools.setValues(saved.target_paths, saved.disabled_target_paths || []);
     if (["file", "folder", "folder_file"].includes(saved.naming_mode)) elements.folderToolNaming.value = saved.naming_mode;
     if (["skip", "rename", "overwrite"].includes(saved.conflict_mode)) elements.folderToolConflict.value = saved.conflict_mode;
@@ -5142,8 +5207,16 @@ async function ensureFeatureLoaded(viewName, force = false) {
   }
 }
 
+async function loadWorkspaceSettings() {
+  await SshWorkspace.initialize();
+  await NasIntegration.initialize();
+  if (!applicationStarted && !NasIntegration.enabled && await SshWorkspace.connectOnStartup()) return false;
+  await loadConfiguration();
+  workspaceSettingsLoaded = true;
+  return true;
+}
+
 async function loadApplication() {
-  normalizeExtractionWorkspaceOrder();
   WorkspaceLayout.initialize();
   loadCompactMode();
   try {
@@ -5155,15 +5228,16 @@ async function loadApplication() {
     // 浏览器禁用本地存储时继续使用默认工作区。
   }
   switchFeature(activeFeatureName());
-  updateFeatureActivity();
   try {
-    await loadConfiguration();
-    await window.NasIntegration?.initialize();
+    if (!await loadWorkspaceSettings()) return;
   } catch (error) {
     setTaskState("配置加载失败", "error");
     setSaveState(elements.settingsSaveState, "加载失败", "error");
     toast(error.message, "error");
   }
+  // 连接到最终运行位置后再接回任务，避免把本机任务显示在 SSH 工作台上。
+  await pollWorkbenchQueue(true);
+  await WorkspaceActivity.restore();
   applicationStarted = true;
   try {
     await ensureFeatureLoaded(activeFeatureName(), true);

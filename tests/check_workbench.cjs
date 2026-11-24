@@ -83,7 +83,7 @@ async function main() {
     await page.locator("#local-tools-apply").click();
     await page.waitForFunction(() => !workbench.busy && workbench.scan === null);
     assert.match(await page.locator("#local-tools-summary").textContent(), /完成 1 项，失败 0 项/);
-    await page.locator(".local-tools-panel .workbench-details:not(#file-analysis-panel) > summary").click();
+    await page.locator("#workspace-records .workbench-details:has(#local-history-list) > summary").click();
     await page.locator("#local-history-list button").first().click();
     await page.waitForFunction(() => document.querySelector("#local-history-list").textContent.includes("已撤销"));
     await page.locator("#local-tools-mode").selectOption("rename");
@@ -102,15 +102,21 @@ async function main() {
     await page.locator("#local-tools-apply").click();
     await page.waitForFunction(() => !workbench.busy && workbench.scan === null);
     await page.evaluate(() => switchFeature("extract"));
-    await page.locator(".task-queue-section summary").click();
+    await page.locator('[data-extraction-tool][aria-controls="extraction-queue-panel"]').click();
     await page.locator("#queue-targets-add-input").fill(data.archives);
     await page.locator("#queue-add").click();
     await page.waitForFunction(() => workbench.queue?.tasks.some((task) => task.state === "completed"));
     assert.ok((await page.locator("#queue-list").textContent()).includes("已完成"));
     assert.equal(await page.locator("#queue-targets .folder-path-item").count(), 0);
+    await page.locator('[data-extraction-tool][aria-controls="extraction-settings-panel"]').click();
     await page.locator(".backup-section summary").click();
     await page.locator("#backup-create").click();
     await page.waitForFunction(() => !workbench.backupBusy && workbench.backups?.backups.length === 1);
+    const downloading = page.waitForEvent("download");
+    await page.locator("#backup-list").getByRole("link", { name: "下载备份" }).click();
+    const backup = await downloading;
+    assert.match(backup.suggestedFilename(), /^\d{8}-\d{6}-[a-f0-9]{10}\.zip$/);
+    assert.equal(await backup.failure(), null);
     await page.locator("#backup-list button").first().click();
     await page.waitForFunction(() => workbench.backups?.restore_pending === true);
     await page.locator("#backup-cancel-restore").click();
@@ -119,7 +125,9 @@ async function main() {
     for (const width of [1280, 360]) {
       await page.setViewportSize({ width, height: 850 });
       await layout(page);
+      await page.evaluate(() => WorkspaceLayout.reveal(document.getElementById("configuration-title")));
       await page.locator(".backup-section").screenshot({ path: path.join(output, `workbench-backups-${width}.png`) });
+      await page.locator('[data-extraction-tool][aria-controls="extraction-queue-panel"]').click();
       await page.locator(".task-queue-section").screenshot({ path: path.join(output, `workbench-queue-${width}.png`) });
     }
     assert.deepEqual(errors, [], "新功能不应出现网页脚本异常");

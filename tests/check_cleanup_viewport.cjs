@@ -28,6 +28,9 @@ async function main() {
     page.on("request", (request) => { if (request.method() === "POST") posts.push(new URL(request.url()).pathname); });
     await page.goto(data.url);
     await page.waitForFunction(() => applicationStarted);
+    await page.evaluate(async () => { switchFeature("cleanup"); await ensureFeatureLoaded("cleanup"); });
+    assert.equal(await page.locator(".result-explorer").isVisible(), false);
+    assert.equal(await page.locator("#clean-selected-button").isVisible(), false);
     await page.evaluate(async () => {
       switchFeature("cleanup");
       await ensureFeatureLoaded("cleanup");
@@ -59,7 +62,7 @@ async function main() {
     async function settled() {
       await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     }
-    for (const [width, height] of [[1440, 900], [1280, 800], [1280, 720], [1920, 1080], [900, 700], [360, 800]]) {
+    for (const [width, height] of [[1440, 900], [1280, 800], [1280, 720], [1920, 1080], [1024, 768], [960, 768], [900, 700], [360, 800]]) {
       await page.setViewportSize({ width, height });
       await page.evaluate(() => scrollTo(0, 0));
       await settled();
@@ -69,6 +72,7 @@ async function main() {
           return { top: rect.top, bottom: rect.bottom, height: rect.height, width: rect.width };
         };
         return { list: box("#cleanup-candidate-list"), panel: box(".cleanup-results-panel"),
+          input: box(".cleanup-workspace > .configuration-panel"), common: box("#workspace-records"),
           scan: box("#scan-cleanup-button"), clean: box("#clean-selected-button"),
           overflow: document.documentElement.scrollWidth > innerWidth + 1,
           floating: [...document.querySelectorAll(".cleanup-workspace .panel-primary-toolbar")].some((node) => getComputedStyle(node).position !== "static") };
@@ -77,11 +81,28 @@ async function main() {
       assert.equal(metrics.overflow, false, "清理页面不得横向溢出");
       assert.equal(metrics.floating, false, "主操作不能悬浮遮住结果");
       assert.ok(metrics.list.height >= 218, "结果必须保留可阅读的高度");
+      if (width >= 960) {
+        assert.ok(Math.abs(metrics.common.top - metrics.input.top) <= 1, "清理操作与结果应并排");
+        assert.ok(metrics.list.top < height, "首屏应看到清理结果");
+      }
+      if (width >= 960 && width <= 1100) {
+        const toggleFits = await page.locator(".cleanup-workspace .folder-path-item").first().evaluate((row) => {
+          const toggleText = row.querySelector(".folder-path-toggle span").getBoundingClientRect();
+          const copy = row.querySelector(".folder-path-copy").getBoundingClientRect();
+          return toggleText.right <= copy.left;
+        });
+        assert.equal(toggleFits, true, "文件夹开关标签应完整显示");
+      }
       if (width > 1100 && height >= 800) {
         assert.ok(metrics.panel.bottom <= height, "常用桌面尺寸下操作与结果应在一屏内");
         assert.ok(height - metrics.list.top >= 218, "首屏内应看到至少 220 像素结果区域");
       }
     }
+    await page.locator('.workspace-jump[href="#cleanup-results-title"]').press("Enter");
+    await page.waitForFunction(() => document.activeElement?.id === "cleanup-results-title");
+    await page.locator('.workspace-jump[href="#cleanup-rules-title"]').press("Enter");
+    await page.waitForFunction(() => document.activeElement?.id === "cleanup-rules-title");
+    assert.equal(await page.locator(".result-explorer").isVisible(), true);
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.evaluate(() => scrollTo(0, 0));
     await settled();
@@ -119,10 +140,11 @@ async function main() {
     }
     assert.equal(await page.locator(".cleanup-candidate-checkbox").count(), 111);
     assert.equal(await page.locator(".cleanup-candidate-checkbox:checked").count(), 0);
-    assert.equal(await page.locator("[data-secondary-panel]").count(), 10);
     assert.ok(!posts.some((url) => /\/api\/cleanup\/(scan|clean)/.test(url)), "排版与展开不能触发扫描或清理");
     assert.deepEqual(errors, []);
-    console.log("清理同屏排版、尺寸适配、折叠提醒、键盘操作和滚动稳定性检查通过");
+    await page.evaluate(() => resetCleanupSnapshot());
+    assert.equal(await page.locator(".result-explorer").isVisible(), false);
+    console.log("清理同屏排版、筛选显示时机、折叠提醒、键盘操作和滚动稳定性检查通过");
   } finally {
     if (browser) await browser.close();
     if (fixture.exitCode === null) fixture.stdin.end("停止\n");

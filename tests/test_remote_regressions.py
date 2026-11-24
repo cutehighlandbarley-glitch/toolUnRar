@@ -110,7 +110,7 @@ class RemoteRegressionTests(unittest.TestCase):
             release = threading.Event()
             calls = []
             class Service:
-                def extract(self, host, paths, options, emit=None, cancel=None):
+                def extract(self, host, paths, options, emit=None, cancel=None, *, before_archive=None):
                     calls.append(tuple(paths))
                     release.wait(3)
                     emit({"type": "remote_done", "succeeded": 1, "failed": 0, "total": 1})

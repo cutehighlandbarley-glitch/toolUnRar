@@ -32,7 +32,7 @@ async function main() {
     await page.goto(url);
     await page.waitForFunction(() => applicationStarted && extensionEditors.included.loaded);
     await expandSecondaryPanels(page);
-    await page.evaluate(() => { switchFeature("extract"); document.querySelector(".settings-section").open = true; });
+    await page.evaluate(() => { switchFeature("extract"); WorkspaceLayout.reveal(document.querySelector("#extraction-settings-panel .settings-section")); });
     const original = await page.evaluate(() => readSettings());
     assert.deepEqual(original.extensions, [".7z"]);
     assert.equal(await page.locator("#extensions").evaluate((node) => node.tagName), "UL");
@@ -119,7 +119,7 @@ async function main() {
     await expandSecondaryPanels(page);
     assert.deepEqual(await page.evaluate(() => extensionEditors.included.values), remaining);
     assert.deepEqual(await page.evaluate(() => extensionEditors.excluded.values), []);
-    await page.evaluate(() => document.querySelector(".settings-section").open = true);
+    await page.evaluate(() => WorkspaceLayout.reveal(document.querySelector("#extraction-settings-panel .settings-section")));
 
     // 复合后缀、长后缀与大量列表项均在卡片内换行，删除按钮仍能访问。
     await page.locator("#excluded-extension-add-input").fill("tar.gz；" + "很长的测试后缀".repeat(20) + " " + Array.from({ length: 36 }, (_, index) => `test${index}`).join(" "));

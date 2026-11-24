@@ -32,6 +32,7 @@ async function main() {
     page.on("request", (request) => { if (request.method() === "POST") writes.push(new URL(request.url()).pathname); });
     await page.goto(data.url);
     await page.waitForFunction(() => applicationStarted);
+    assert.equal(await page.locator("#workspace-location").innerText(), "本机");
     const before = await page.evaluate(async () => {
       for (const name of ["netdisk", "tools", "extract"]) { switchFeature(name); await ensureFeatureLoaded(name); }
       const folders = ["E:\\测试下载", "F:\\测试下载\\较长的目录名称 [275P 1.11GB]"];
@@ -68,21 +69,22 @@ async function main() {
       return readSettings();
     });
     const specs = {
-      extract: { panels: [".extraction-workspace > .task-panel"], lists: ["#event-log"], button: "#start-button", auxiliary: ".extraction-secondary-tools" },
-      netdisk: { panels: [".netdisk-scan-panel", ".netdisk-task-panel"], lists: ["#netdisk-link-list", "#netdisk-task-log"], button: "#netdisk-scan-button", auxiliary: ".netdisk-secondary-tools" },
-      tools: { panels: [".folder-tool-results"], lists: ["#folder-tool-list"], button: "#folder-tool-scan", auxiliary: ".folder-secondary-tools" },
+      extract: { input: ".extraction-input-panel", panels: ["[data-workspace-records=extract] > .task-panel"], lists: ["#event-log"], button: "#start-button" },
+      netdisk: { input: ".netdisk-scan-panel", panels: [".netdisk-scan-panel", ".netdisk-task-panel"], lists: ["#netdisk-link-list", "#netdisk-task-log"], button: "#netdisk-scan-button" },
+      tools: { input: ".folder-tools-workspace > .configuration-panel", panels: [".folder-tool-results"], lists: ["#folder-tool-list"], button: "#folder-tool-scan" },
     };
     const settle = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))));
     for (const desktop of [false, true]) {
       await page.evaluate((value) => document.body.classList.toggle("is-desktop", value), desktop);
-      for (const [width, height] of [[1920, 1080], [1440, 900], [1280, 800], [1366, 768], [900, 700], [640, 850], [360, 800]]) {
+      for (const [width, height] of [[1920, 1080], [1440, 900], [1280, 800], [1366, 768], [1024, 768], [960, 768], [900, 700], [640, 850], [360, 800]]) {
         await page.setViewportSize({ width, height });
         for (const [name, spec] of Object.entries(specs)) {
           await page.evaluate((name) => { switchFeature(name); scrollTo(0, 0); }, name);
           await settle();
           const metrics = await page.evaluate((spec) => {
             const rect = (selector) => { const box = document.querySelector(selector).getBoundingClientRect(); return { y: box.y, bottom: box.bottom, height: box.height }; };
-            return { panels: spec.panels.map(rect), lists: spec.lists.map(rect), button: rect(spec.button), auxiliary: rect(spec.auxiliary),
+            return { panels: spec.panels.map(rect), lists: spec.lists.map(rect), button: rect(spec.button), records: rect("#workspace-records"),
+              inputTop: rect(spec.input).y,
               overflow: document.documentElement.scrollWidth > innerWidth + 1,
               floating: [...document.querySelectorAll(".feature-view.is-active .panel-primary-toolbar")].some((node) => getComputedStyle(node).position !== "static") };
           }, spec);
@@ -91,10 +93,13 @@ async function main() {
           assert.equal(metrics.overflow, false, `${label} 不得横向溢出`);
           assert.equal(metrics.floating, false, `${label} 不得悬浮遮挡`);
           assert.ok(metrics.button.y >= 0 && metrics.button.bottom <= height, `${label} 主按钮应在首屏`);
+          if (width >= 960) {
+            assert.ok(Math.abs(metrics.records.y - metrics.inputTop) <= 1, `${label} 操作与结果应并排`);
+            assert.ok(metrics.lists.every((box) => box.y < height), `${label} 首屏应看到结果列表`);
+          }
           if (width > 1100 && (height >= 800 || desktop)) {
             assert.ok(metrics.panels.every((box) => box.bottom <= height + 1), `${label} 操作与结果应同屏：${JSON.stringify(metrics)}`);
             assert.ok(metrics.lists.every((box) => box.height >= 218 && box.bottom <= height), `${label} 列表必须保留阅读空间`);
-            if (desktop) assert.ok(metrics.auxiliary.bottom <= height, `${label} 底部辅助入口也应可见：${JSON.stringify(metrics.auxiliary)}`);
             if (desktop && height === 1080 && name === "extract") assert.ok(metrics.lists[0].height > 460, "运行中的日志也应利用大窗口空间，不能被旧固定上限限制");
           }
           if (width > 1100) {
@@ -106,24 +111,40 @@ async function main() {
         }
       }
     }
+    await page.setViewportSize({ width: 390, height: 844 });
+    for (const [name, input, result] of [
+      ["extract", "extraction-input-title", "task-title"],
+      ["netdisk", "netdisk-scan-title", "netdisk-task-title"],
+      ["tools", "folder-tool-title", "folder-tool-results-title"],
+    ]) {
+      await page.evaluate((view) => { switchFeature(view); scrollTo(0, 0); }, name);
+      await page.locator(`.feature-view.is-active a[href="#${result}"]`).press("Enter");
+      await page.waitForFunction((id) => document.activeElement?.id === id, result);
+      await page.locator(`#workspace-records .workspace-records-view:visible .workspace-jump[href="#${input}"]`).press("Enter");
+      await page.waitForFunction((id) => document.activeElement?.id === id, input);
+    }
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.evaluate(() => { switchFeature("netdisk"); scrollTo(0, 0); });
     await settle();
     assert.equal(await page.locator(".netdisk-side-column").count(), 0);
-    assert.equal(await page.locator(".netdisk-secondary-tools > details").count(), 3);
+    assert.equal(await page.locator("[data-workspace-records=netdisk] > details").count(), 2);
     await page.locator(".netdisk-page-details > summary").press("Enter");
     assert.equal(await page.locator("#netdisk-page-meta").isVisible(), true);
     await page.locator(".netdisk-page-details > summary").press("Enter");
     await page.evaluate(() => { switchFeature("tools"); scrollTo(0, 0); });
     const selected = await page.locator(".folder-tool-checkbox:checked").count();
-    assert.equal(await page.locator("#folder-processing-settings").evaluate((node) => node.parentElement.classList.contains("folder-secondary-tools")), true);
+    assert.equal(await page.locator("#folder-processing-settings").evaluate((node) => Boolean(node.closest("#folder-tool-form"))), true);
     assert.equal(await page.locator("#folder-tool-naming").evaluate((node) => node.form.id), "folder-tool-form");
     await page.locator("#folder-tool-progress summary").press("Enter");
     assert.equal(await page.locator("#folder-tool-progress .operation-progress-path").isVisible(), true);
     await page.locator("#folder-tool-progress summary").press("Enter");
     assert.equal(await page.locator(".folder-tool-checkbox:checked").count(), selected);
+    await page.locator("#workspace-records-mode").selectOption("netdisk");
+    assert.equal(await page.locator("#workspace-mode").inputValue(), "tools");
+    assert.equal(await page.locator("#workspace-records #netdisk-task-log").isVisible(), true);
+    await page.locator("#workspace-records-mode").selectOption("");
+    assert.equal(await page.locator(".folder-tool-checkbox:checked").count(), selected);
     assert.deepEqual(await page.evaluate(() => readSettings()), before);
-    assert.equal(await page.locator("[data-secondary-panel]").count(), 10);
     assert.deepEqual(writes, [], "切换排版和展开详情不能写入配置或提交操作");
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);

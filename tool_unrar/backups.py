@@ -14,7 +14,7 @@ import zipfile
 import re
 from contextlib import closing
 from pathlib import Path
-from typing import Dict, Mapping
+from typing import BinaryIO, Dict, Mapping
 
 from .local_tools import now_text, plain_path
 
@@ -153,6 +153,14 @@ class LocalBackups:
     def overview(self) -> Dict[str, object]:
         with self._lock:
             return {"settings": self.policy(), "directory": str(self.backup_directory), "backups": self._list(), "restore_pending": self.pending_path.exists()}
+
+    def open_download(self, backup_id: str) -> BinaryIO:
+        """只打开备份列表内的快照，并在释放保留策略的锁前拿到文件句柄。"""
+
+        with self._lock:
+            if backup_id not in {item["id"] for item in self._list()}:
+                raise ValueError("请选择备份列表中的快照")
+            return plain_path(self.backup_directory / backup_id).open("rb")
 
     def _validated_contents(self, backup_id: str) -> Dict[str, bytes]:
         if not isinstance(backup_id, str) or backup_id not in {item["id"] for item in self._list()}:

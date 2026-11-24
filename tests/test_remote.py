@@ -664,7 +664,7 @@ class RemoteControllerSettingsTests(unittest.TestCase):
                         "archives": [{"path": "/data/a.7z", "name": "a.7z"}],
                     }
 
-                def extract(self, host, paths, options, emit=None, cancel=None):
+                def extract(self, host, paths, options, emit=None, cancel=None, *, before_archive=None):
                     captured["options"] = options
                     captured["paths"] = list(paths)
                     if emit:

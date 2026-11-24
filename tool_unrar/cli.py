@@ -369,6 +369,8 @@ def _run_web(
     config_path: Path,
     port: int,
     open_browser: bool,
+    *,
+    fallback_if_port_in_use: bool,
 ) -> int:
     from .web_app import launch_web_ui
 
@@ -377,11 +379,12 @@ def _run_web(
         config_path=config_path,
         port=port,
         open_browser=open_browser,
+        fallback_if_port_in_use=fallback_if_port_in_use,
     )
     return 0
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Optional[Sequence[str]] = None, *, fallback_if_port_in_use: bool = False) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
@@ -398,6 +401,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 config_path,
                 port=args.port,
                 open_browser=not args.no_browser,
+                fallback_if_port_in_use=fallback_if_port_in_use,
             )
         return _run_cli(settings, args.verbose, args.dry_run, config_path)
     except (

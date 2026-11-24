@@ -128,6 +128,17 @@ class OperationProgress:
                 record.update(state="completed" if status < 400 else "failed", status=status, result=payload,
                               finished=time.monotonic())
 
+    def recent(self) -> list[dict[str, Any]]:
+        """按提交时间返回可接回的操作，避免重复传输候选项和结果。"""
+
+        with self._lock:
+            now = time.monotonic()
+            return [
+                {key: record[key] for key in ("id", "kind", "state")}
+                for record in reversed(self._records.values())
+                if record["state"] == "running" or now - record["finished"] <= self.ttl
+            ]
+
     def snapshot(self, operation_id: str, after: int = 0) -> dict[str, Any]:
         """按游标返回至多 256 个合并更新，不反复传输整个候选列表。"""
 

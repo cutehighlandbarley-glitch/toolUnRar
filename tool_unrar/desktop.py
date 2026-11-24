@@ -156,13 +156,7 @@ class DesktopService:
 
     def start(self) -> str:
         settings = load_settings(self.config_path)
-        try:
-            server = create_web_server(settings, self.config_path, port=self.preferred_port)
-        except WebAppError:
-            if not self.preferred_port:
-                raise
-            # 原端口被其他程序占用时使用系统分配的空闲端口。
-            server = create_web_server(settings, self.config_path, port=0)
+        server = create_web_server(settings, self.config_path, port=self.preferred_port, fallback_if_port_in_use=True)
         self.server = server
         self.thread = threading.Thread(
             target=server.serve_forever,
@@ -327,7 +321,7 @@ def run_desktop(
                             const start = document.querySelector('#start-button').getBoundingClientRect();
                             const checks = {
                                 desktop_mode: document.body.classList.contains('is-desktop'),
-                                feature_count: document.querySelectorAll('.feature-tab').length,
+                                feature_count: document.querySelectorAll('#workspace-mode option').length,
                                 plaintext_passwords: Boolean(document.querySelector('#password-statistics-list')) &&
                                     document.querySelectorAll('#password-statistics-list input[type="password"]').length === 0,
                                 password_book_append_only: !document.querySelector('#password-book-content') &&
@@ -364,8 +358,8 @@ def run_desktop(
                                     editor.list.querySelectorAll('input[role="switch"]').length === editor.values.length),
                                 extraction_split_workspace: Boolean(document.querySelector('.extraction-input-panel #start-button')) &&
                                     Boolean(document.querySelector('.extraction-input-panel #target-path')) &&
-                                    Boolean(document.querySelector('.extraction-workspace > .task-panel #event-log')) &&
-                                    document.querySelectorAll('.extraction-secondary-tools > details').length === 5,
+                                    Boolean(document.querySelector('#workspace-records #event-log')) &&
+                                    document.querySelectorAll('[data-extraction-tool-panel]').length === 4,
                                 compact_help_available: document.querySelector('#workspace-navigation > summary')?.textContent.trim() === '!' &&
                                     Boolean(document.querySelector('.brand-lockup #workspace-navigation')) &&
                                     !document.getElementById('workspace-navigation').open,
@@ -381,8 +375,9 @@ def run_desktop(
                                         return heading?.classList.contains('section-heading');
                                     }) &&
                                     document.getElementById('netdisk-scan-button').form?.id === 'netdisk-scan-form',
-                                secondary_panels_collapsed: document.querySelectorAll('[data-secondary-panel]').length === 10 &&
-                                    [...document.querySelectorAll('[data-secondary-panel]')].every(panel => !panel.open),
+                                secondary_panels_collapsed: document.querySelectorAll('[data-extraction-tool]').length === 4 &&
+                                    [...document.querySelectorAll('[data-secondary-panel]')].every(panel => !panel.open) &&
+                                    [...document.querySelectorAll('[data-extraction-tool-panel]')].every(panel => panel.hidden),
                                 viewport: {width: innerWidth, height: innerHeight}
                             };
                             switchFeature('cleanup');
@@ -397,7 +392,8 @@ def run_desktop(
                                 Boolean(document.querySelector('[data-download-option="image_outliers"]')) &&
                                 document.querySelector('[data-download-option="protect_collections"]').checked &&
                                 Boolean((await api('/api/cleanup/rules')).download);
-                            checks.live_operation_progress_available = typeof apiWithProgress === 'function' &&
+                            checks.live_operation_progress_available = typeof runWorkspaceOperation === 'function' &&
+                                Boolean(document.getElementById('workspace-mode')) &&
                                 ['cleanup-progress', 'folder-tool-progress', 'local-tools-progress'].every(id => Boolean(document.getElementById(id)));
                             checks.live_scan_results_available = typeof renderCleanupScanProgress === 'function' &&
                                 cleanupCandidateRows instanceof Map;
@@ -410,13 +406,14 @@ def run_desktop(
                                 document.getElementById('remote-section').parentElement.classList.contains('extraction-secondary-tools') &&
                                 !document.getElementById('remote-progress') && !document.getElementById('remote-results');
                             checks.shared_workspace_layout_available = document.querySelectorAll('.viewport-fit-panel').length === 5 &&
-                                document.querySelectorAll('.netdisk-secondary-tools > details').length === 3 &&
-                                document.querySelectorAll('.folder-secondary-tools > details').length === 2 &&
+                                document.querySelectorAll('#workspace-records [data-workspace-records]').length === 4 &&
+                                Boolean(document.querySelector('#workspace-records #local-history-list')) &&
+                                Boolean(document.querySelector('.folder-tools-workspace .workspace-inline-tool')) &&
                                 document.getElementById('folder-tool-naming').form?.id === 'folder-tool-form';
                             checks.interaction_tools_available = cleanupResults instanceof CleanupResultsView &&
                                 Boolean(document.getElementById('cleanup-result-search')) &&
                                 typeof FolderListEditor.prototype.focusIssue === 'function' &&
-                                document.querySelectorAll('.feature-tab[tabindex="0"]').length === 1;
+                                document.querySelectorAll('#workspace-mode').length === 1 && !document.querySelector('dialog');
                             switchFeature('tools');
                             checks.tools_loaded = activeFeatureName() === 'tools';
                             checks.tools_save_available = Boolean(document.querySelector('#folder-tool-save-settings'));

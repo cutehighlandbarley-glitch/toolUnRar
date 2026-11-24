@@ -235,7 +235,7 @@ class RemoteBatch:
             item["duration"] = round(time.monotonic() - started, 2)
         return item, {}
 
-    def run(self, paths: Sequence[str]) -> Dict[str, Any]:
+    def run(self, paths: Sequence[str], *, before_archive: Optional[Callable[[], bool]] = None) -> Dict[str, Any]:
         selected = list(dict.fromkeys(normalize_remote_path(path, "压缩包路径") for path in paths))
         if not selected:
             raise RemoteError("请至少选择一个远端压缩包")
@@ -251,6 +251,9 @@ class RemoteBatch:
             self.tool_name, self.tool_path, _, _ = self.service._resolve_tool(self.connection, self.host)
             while queue:
                 self.check_cancel()
+                if before_archive is not None and not before_archive():
+                    interrupted = True
+                    break
                 archive, depth = queue.popleft()
                 self.pending.discard(archive)
                 index, total = len(self.results), len(self.results) + len(queue) + 1

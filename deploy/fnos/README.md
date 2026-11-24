@@ -12,7 +12,7 @@
 4. 在该目录执行 `docker compose run --rm --build toolunrar --check` 检查目录和解压工具。
 5. 执行 `docker compose up -d --build`，访问 `http://NAS地址:8765/`。地址不包含 token，密码本保持明文。
 
-已导入本地镜像时可执行 `docker compose up -d --no-build`。默认镜像名为 `toolunrar-fnos:5.26.6`。
+已导入本地镜像时可执行 `docker compose up -d --no-build`。默认镜像名为 `toolunrar-fnos:5.26.16`。
 
 如果 Windows 通过共享目录访问同一下载位置，可在 `.env` 设置 `DOWNLOAD_SMB_PREFIX='\\cutefn\Main\Baidu'`。网页任务可继续使用这一共享路径或其子目录，服务会在已挂载的 `/downloads` 中处理。共享前缀填写对应 `DOWNLOADS_DIR` 的完整路径。
 
@@ -33,7 +33,9 @@ services:
 
 可在 `.env` 设置 `NAS_BROWSE_START=/Main`，让「浏览添加」直接进入该容器目录。点击「上级」可回到挂载目录列表。
 
-远端 SSH 解压会优先复用目标服务器上的 7-Zip。镜像内置供 Linux x86_64 目标使用的静态 `7zzs`，启用自动安装后可上传到服务器设置中的工具安装目录。如果 SSH 账号没有可写的家目录，请填写该账号可写的绝对路径。
+可从桌面或网页工作台顶部的「SSH 连接」接入飞牛。选中已保存的 SSH 主机，填写容器在飞牛上发布的服务端口（默认 8765）。两端工作台接口需兼容，SSH 服务需允许 TCP 转发。勾选「打开工作台时自动连接这台主机」可记住入口。启用主机的自动启动选项后，软件会在远端端口未响应时通过 SSH 启动已配置的 `toolunrar-nas.service`。SSH 账号需要该服务的启动权限。连上后，各功能使用飞牛上的挂载目录、密码本和历史记录。网盘转存使用远端服务环境中的 bdpan 和授权状态。
+
+仅使用 SSH/SFTP 解压时，会优先复用目标服务器上的 7-Zip。镜像内置供 Linux x86_64 目标使用的静态 `7zzs`，启用自动安装后可上传到服务器设置中的工具安装目录。如果 SSH 账号没有可写的家目录，请填写该账号可写的绝对路径。
 
 ## 自动处理的范围
 

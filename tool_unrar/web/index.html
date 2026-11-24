@@ -15,7 +15,9 @@
     <script src="/workspace-layout.js" defer></script>
     <script src="/report-export.js" defer></script>
     <script src="/cleanup-results.js" defer></script>
+    <script src="/ssh-workspace.js" defer></script>
     <script src="/nas.js" defer></script>
+    <script src="/workspace-activity.js" defer></script>
     <script src="/app.js" defer></script>
     <script src="/workbench.js" defer></script>
     <script src="/file-analysis.js" defer></script>
@@ -33,17 +35,19 @@
       </aside>
       <header class="hero">
         <div class="hero-copy">
-          <div class="brand-lockup" aria-label="toolUnRar 本机文件工作台">
+          <div class="brand-lockup">
             <span class="brand-mark" aria-hidden="true">
               <img src="/app-icon.svg" width="44" height="44" alt="">
             </span>
             <span>
               <strong>toolUnRar</strong>
-              <small>本机文件工作台</small>
+              <small id="workspace-location" class="workspace-location" aria-live="polite">本机</small>
             </span>
             <button id="compact-mode-button" class="compact-mode-button" type="button" aria-pressed="false">紧凑模式</button>
+            <button id="ssh-workspace-button" class="button button-secondary ssh-workspace-button" type="button" aria-expanded="false" aria-controls="ssh-workspace-settings">
+              <span aria-hidden="true" class="ssh-workspace-indicator"></span><span id="ssh-workspace-label">SSH 连接</span>
+            </button>
           </div>
-          <div class="eyebrow"><span class="status-dot"></span> 本机服务 · 外部访问由你主动触发</div>
           <h1><span class="hero-title-lead">批量处理，</span><span class="hero-title-rest">文件井然有序。</span></h1>
           <p>递归解压加密压缩包，识别并隔离垃圾文件，也可以从公开网页提取百度网盘分享链接并安全转存。</p>
           <div class="hero-features" aria-label="核心能力">
@@ -52,10 +56,10 @@
             <span><i>03</i> 本地样本库</span>
           </div>
         </div>
-        <aside class="system-card" aria-label="本机服务状态">
+        <aside class="system-card" aria-label="工作台连接状态">
           <div class="system-status">
             <span class="status-pulse" aria-hidden="true"></span>
-            <span><small>本机服务</small><strong>连接正常</strong></span>
+            <span><small>工作台连接</small><strong>连接正常</strong></span>
             <b>v{{APP_VERSION}}</b>
           </div>
           <div class="archive-visual" aria-hidden="true">
@@ -68,52 +72,30 @@
               <i class="archive-zipper"></i>
             </span>
           </div>
-          <dl class="system-facts">
-            <div><dt>通信范围</dt><dd>仅限 127.0.0.1</dd></div>
-            <div><dt>网络访问</dt><dd>仅在网盘转存时</dd></div>
-          </dl>
         </aside>
       </header>
-
-      <section class="mode-selector" aria-labelledby="mode-selector-title">
-        <div class="mode-selector-copy">
-          <strong id="mode-selector-title">选择工作模式</strong>
-          <small>随时切换，配置互不影响</small>
+      <section id="ssh-workspace-settings" class="ssh-workspace-settings" aria-labelledby="ssh-workspace-title" hidden>
+        <div class="section-heading">
+          <h2 id="ssh-workspace-title">SSH 连接</h2>
+          <button id="ssh-workspace-close" class="button button-secondary" type="button">关闭</button>
         </div>
-        <nav class="feature-tabs" role="tablist" aria-label="功能选择">
-          <button title="快捷键 Alt+1"
-            class="feature-tab is-active" data-view="extract" type="button"
-            role="tab" aria-selected="true" aria-controls="extract-view"
-          >
-            <span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 9h16v11H4zM3 5h18v4H3zM12 11v6m-3-3 3 3 3-3"/></svg></span>
-            <span><strong>批量解压</strong><small>递归扫描并尝试密码本</small></span>
-          </button>
-          <button title="快捷键 Alt+2"
-            class="feature-tab" data-view="cleanup" type="button"
-            role="tab" aria-selected="false" aria-controls="cleanup-view"
-          >
-            <span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg></span>
-            <span><strong>垃圾清理</strong><small>规则与样本识别后统一隔离</small></span>
-          </button>
-          <button title="快捷键 Alt+3"
-            class="feature-tab" data-view="netdisk" type="button"
-            role="tab" aria-selected="false" aria-controls="netdisk-view"
-          >
-            <span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 18a4 4 0 0 1-1-8 7 7 0 0 1 13-2 5 5 0 0 1 1 10M12 12v9m-3-3 3 3 3-3"/></svg></span>
-            <span><strong>网盘转存</strong><small>网页链接识别与 OAuth 转存</small></span>
-          </button>
-          <button title="快捷键 Alt+4"
-            class="feature-tab" data-view="tools" type="button"
-            role="tab" aria-selected="false" aria-controls="tools-view"
-          >
-            <span class="tab-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M10 7 8 4H3v16h18V7H10zM12 17v-6m-3 3 3-3 3 3"/></svg></span>
-            <span><strong>文件工具</strong><small>常用目录整理与批量移动</small></span>
-          </button>
-        </nav>
-        <div class="mode-safety-note">
-          <span aria-hidden="true">✓</span>
-          <span><strong>单击执行</strong><small>运行中自动防止重复提交</small></span>
-        </div>
+        <p id="ssh-workspace-current"></p>
+        <form id="ssh-workspace-form">
+          <div class="ssh-workspace-fields">
+            <label>SSH 主机<select id="ssh-workspace-host" required></select></label>
+            <label>远端工作台端口<input id="ssh-workspace-port" type="number" min="1" max="65535" value="8765" required></label>
+          </div>
+          <p class="field-note">连接后，解压、垃圾清理、网盘转存和文件工具都在这台主机上运行。</p>
+          <label class="remote-check ssh-workspace-remember">
+            <input id="ssh-workspace-remember" type="checkbox"> 打开工作台时自动连接这台主机
+          </label>
+          <p id="ssh-workspace-state" class="extension-state" role="status"></p>
+          <div class="ssh-workspace-actions">
+            <button id="ssh-workspace-connect" class="button button-primary" type="submit">连接 SSH 工作台</button>
+            <button id="ssh-workspace-disconnect" class="button button-secondary" type="button" hidden>断开并返回本机</button>
+            <button id="ssh-workspace-manage" class="button button-quiet" type="button">管理 SSH 主机</button>
+          </div>
+        </form>
       </section>
 
       <div
@@ -146,214 +128,60 @@
         <kbd title="保存、执行和切换功能快捷键">Ctrl+S 保存 · Ctrl+Enter 执行 · Alt+1–4 切换</kbd>
       </nav>
 
-      <section id="extract-view" class="feature-view is-active" role="tabpanel">
-        <main class="workspace extraction-workspace">
-          <section class="panel configuration-panel" aria-labelledby="configuration-title">
-            <div class="section-heading">
-              <div class="heading-copy">
-                <span class="step-number">03</span>
-                <span class="heading-text">
-                  <h2 id="configuration-title">密码与解压设置</h2>
-                  <small>维护密码本和低频处理参数</small>
-                </span>
-              </div>
-              <div class="heading-actions">
-                <span id="settings-save-state" class="save-state" data-state="saved">自动保存</span>
-                <button id="save-button" class="button button-quiet" type="button">立即保存</button>
-              </div>
-            </div>
-
-            <form id="settings-form" novalidate>
-              <div class="field field-wide password-editor-field">
-                <div class="password-editor-heading">
-                  <div>
-                    <h3 id="password-book-title">密码本</h3>
-                    <p>明文列表 · 只添加、不删除 · 按历史命中加权尝试</p>
-                  </div>
-                  <span class="password-book-policy">仅添加</span>
-                </div>
-                <div class="password-quick-add">
-                  <label class="sr-only" for="password-quick-add-input">新增密码，首尾空格保持不变</label>
-                  <input id="password-quick-add-input" type="text" autocomplete="off" spellcheck="false" placeholder="输入新密码，回车添加并自动去重" aria-describedby="password-book-state">
-                  <button id="password-quick-add-button" class="button button-primary" type="button">添加密码</button>
-                </div>
-                <div class="password-editor-meta">
-                  <span id="password-book-count">已保存 0 个密码</span>
-                  <span id="password-book-state" data-state="saved" role="status">添加后立即保存在本机，已有密码不可编辑或删除</span>
-                </div>
-                <section class="password-statistics" aria-labelledby="password-statistics-title">
-                  <div class="password-statistics-heading">
-                    <div>
-                      <h3 id="password-statistics-title">已保存密码与解压统计</h3>
-                      <p id="password-statistics-summary">正在读取本地统计…</p>
-                    </div>
-                    <button id="refresh-password-statistics" class="button button-quiet" type="button">刷新列表</button>
-                  </div>
-                  <p class="password-ranking-help">仅实际解压成功才计数。优先尝试高分密码，命中即停止；未命中会继续尝试其余密码。无历史或同分时保留原顺序。</p>
-                  <label class="password-statistics-search-label" for="password-statistics-search">搜索已保存密码 <span id="password-list-filter-state">显示 0 / 0</span></label>
-                  <input id="password-statistics-search" type="search" autocomplete="off" placeholder="输入密码内容筛选，不会改变已保存的密码">
-                  <ol id="password-statistics-list" class="password-statistics-list" aria-label="按优先级排列的只读密码列表"></ol>
-                  <details id="password-weight-settings" class="password-weight-settings">
-                    <summary>调整排序权重 <span>累计 35 · 间隔 45 · 近期 20</span></summary>
-                    <div class="password-weight-grid">
-                      <label for="password-weight-total">累计成功次数<input id="password-weight-total" type="number" min="0" max="100" step="1" value="35"></label>
-                      <label for="password-weight-recency">距离上次成功个数<input id="password-weight-recency" type="number" min="0" max="100" step="1" value="45"></label>
-                      <label for="password-weight-recent">最近 50 次成功命中<input id="password-weight-recent" type="number" min="0" max="100" step="1" value="20"></label>
-                    </div>
-                    <p class="password-ranking-help">权重会自动归一化；间隔按其后成功解压的压缩包数量计算，越小越优先。累计次数取对数，避免旧密码长期霸占前排。修改后下次任务生效。</p>
-                    <button id="save-password-weights" class="button button-secondary" type="button">保存排序权重</button>
-                  </details>
-                </section>
-              </div>
-
-              <details class="settings-section">
-                <summary>
-                  <span class="settings-section-icon" aria-hidden="true">⚙</span>
-                  <span><strong>解压设置</strong><small>后缀、7-Zip、输出位置与处理策略</small></span>
-                  <span class="settings-section-action">展开设置</span>
-                </summary>
-                <div class="settings-section-body">
-                  <div class="field-grid extension-grid">
-                    <div id="extensions-editor" class="field extension-editor">
-                      <div class="extension-heading"><label for="extension-add-input">需要解压的后缀</label><span class="extension-count">0 项</span></div>
-                      <ul id="extensions" class="extension-list" aria-label="需要解压的后缀列表"></ul>
-                      <div class="input-action extension-add-action">
-                        <input id="extension-add-input" class="extension-add-input" type="text" autocomplete="off" spellcheck="false" maxlength="2048" placeholder="如 rar、.7z，回车添加" aria-describedby="extensions-state">
-                        <button id="extension-add-button" class="button button-secondary extension-add-button" type="button">添加</button>
-                      </div>
-                      <p id="extensions-state" class="extension-state" role="status" aria-live="polite">至少保留一项；添加或删除后自动保存。</p>
-                    </div>
-                    <div id="excluded-extensions-editor" class="field extension-editor">
-                      <div class="extension-heading"><label for="excluded-extension-add-input">不解压的后缀</label><span class="extension-count">0 项</span></div>
-                      <ul id="excluded-extensions" class="extension-list" aria-label="不解压的后缀列表"></ul>
-                      <div class="input-action extension-add-action">
-                        <input id="excluded-extension-add-input" class="extension-add-input" type="text" autocomplete="off" spellcheck="false" maxlength="2048" placeholder="如 zip、.tar.gz，回车添加" aria-describedby="excluded-extensions-state">
-                        <button id="excluded-extension-add-button" class="button button-secondary extension-add-button" type="button">添加</button>
-                      </div>
-                      <p id="excluded-extensions-state" class="extension-state" role="status" aria-live="polite">可以删空；添加或删除后自动保存。</p>
-                    </div>
-                  </div>
-                  <p class="extension-help">支持一次粘贴多个后缀，以逗号、空格或换行分隔，自动去重。不解压规则优先；无后缀文件使用下方独立开关。</p>
-
-              <div class="field field-wide">
-                <label for="seven-zip-path">7-Zip <span>留空自动查找</span></label>
-                <div class="input-action seven-zip-input-action">
-                  <input
-                    id="seven-zip-path" name="seven_zip_path" type="text"
-                    autocomplete="off" placeholder="自动查找"
-                  >
-                  <button
-                    class="button button-secondary picker-button"
-                    data-kind="seven_zip" data-target="seven-zip-path" type="button"
-                  >浏览</button>
-                  <button id="check-seven-zip-button" class="button button-secondary" type="button">检测</button>
-                </div>
-                <div id="seven-zip-status" class="backend-status" data-state="checking">
-                  <span aria-hidden="true"></span>
-                  <span><strong>正在检测 7-Zip</strong><small>将显示实际使用的程序路径和版本</small></span>
-                </div>
-              </div>
-
-              <div class="field-grid output-grid">
-                <div class="field">
-                  <label for="output-directory">输出根目录 <span>留空则放在压缩包旁边</span></label>
-                  <div class="input-action">
-                    <input
-                      id="output-directory" name="output_directory" type="text"
-                      autocomplete="off"
-                    >
-                    <button
-                      class="button button-secondary picker-button" data-kind="output"
-                      data-target="output-directory" type="button"
-                    >浏览</button>
-                  </div>
-                </div>
-
-                <div class="field overwrite-field">
-                  <label for="overwrite-mode">遇到同名文件</label>
-                  <select id="overwrite-mode" name="overwrite_mode">
-                    <option value="skip">跳过已有文件</option>
-                    <option value="rename">自动重命名新文件</option>
-                    <option value="overwrite">覆盖已有文件</option>
-                  </select>
-                </div>
-              </div>
-
-              <fieldset class="options-grid">
-                <legend>处理选项</legend>
-                <label class="check-option"><input id="workflow-cleanup" type="checkbox"><span><strong>解压后清理垃圾样本</strong><small>仅处理内容精确命中的已学习文件</small></span></label>
-                <label class="check-option"><input id="workflow-flatten" type="checkbox"><span><strong>解压后提取单文件夹</strong><small>保留文件名，同名自动改名，可撤销移动</small></span></label>
-                <label class="check-option"><input id="workflow-empty" type="checkbox"><span><strong>解压后清理空目录</strong><small>只整理成功输出中的空子目录</small></span></label>
-                <label class="check-option">
-                  <input id="recursive" type="checkbox">
-                  <span><strong>递归扫描</strong><small>进入所有子文件夹</small></span>
-                </label>
-                <label class="check-option">
-                  <input id="extract-generated-archives" type="checkbox" checked>
-                  <span><strong>继续解压新压缩包</strong><small>最多继续处理 8 层</small></span>
-                </label>
-                <label class="check-option">
-                  <input id="include-extensionless-files" type="checkbox">
-                  <span><strong>识别无后缀压缩包</strong><small>根据文件头安全识别</small></span>
-                </label>
-                <label class="check-option">
-                  <input id="extract-to-subdirectory" type="checkbox">
-                  <span><strong>同名文件夹</strong><small>每个压缩包单独存放</small></span>
-                </label>
-                <label class="check-option">
-                  <input id="try-empty-password" type="checkbox">
-                  <span><strong>先试无密码</strong><small>减少不必要的密码测试</small></span>
-                </label>
-                <label class="check-option warning-option">
-                  <input id="delete-after-success" type="checkbox" checked>
-                  <span><strong>成功后删除源包</strong><small>默认开启，分卷会整组删除</small></span>
-                </label>
-                <label class="check-option">
-                  <input id="follow-symlinks" type="checkbox">
-                  <span><strong>跟随符号链接</strong><small>默认关闭以避免循环</small></span>
-                </label>
-              </fieldset>
-              <div class="field field-wide"><label for="password-origin-url">关联的来源网页 <span>可选，优先尝试该网页识别出的解压密码</span></label><input id="password-origin-url" type="text" placeholder="在网盘解析页点击“用于解压”，或填写相同网页网址"></div>
-                </div>
-              </details>
-            </form>
-            <details class="workbench-details backup-section">
-              <summary>本地数据备份 <span>密码、统计、垃圾特征与配置</span></summary>
-              <div class="workbench-content">
-                <p class="safety-note">备份只保存在本机，不包含网站账号、浏览器资料或 OAuth 令牌。恢复在下次启动时执行，恢复前自动备份当前数据。</p>
-                <div class="workbench-actions"><button id="backup-create" class="button button-primary" type="button">立即备份</button><button id="backup-open" class="button button-secondary" type="button">打开备份目录</button><button id="backup-refresh" class="button button-quiet" type="button">刷新</button><button id="backup-cancel-restore" class="button button-secondary" type="button" disabled>取消待恢复快照</button></div>
-                <div class="backup-policy"><label class="log-follow-option"><input id="backup-auto" type="checkbox">每天自动备份</label><label for="backup-keep">保留份数 <input id="backup-keep" type="number" min="1" max="100" value="5"></label><button id="backup-save" class="button button-secondary" type="button">保存备份设置</button></div>
-                <p id="backup-state" role="status">正在读取备份记录…</p><div id="backup-list" class="workbench-list"></div>
-              </div>
-            </details>
-          </section>
-
+      <main id="file-workspace" class="file-workspace" aria-labelledby="workspace-mode-label">
+        <header class="workspace-entry">
+          <label id="workspace-mode-label" for="workspace-mode">任务工作台</label>
+          <select id="workspace-mode">
+            <option value="extract">批量解压</option>
+            <option value="cleanup">垃圾清理</option>
+            <option value="netdisk">网盘转存</option>
+            <option value="tools">文件工具</option>
+          </select>
+          <div class="workspace-records-header">
+            <a id="workspace-records-title" href="#workspace-records">进度与记录</a>
+            <label><span class="sr-only">记录来源</span><select id="workspace-records-mode">
+              <option value="">跟随当前操作</option>
+              <option value="extract">批量解压</option>
+              <option value="cleanup">垃圾清理</option>
+              <option value="netdisk">网盘转存</option>
+              <option value="tools">文件工具</option>
+            </select></label>
+          </div>
+          <div id="workspace-activity" class="workspace-activity" aria-label="任务进度" hidden></div>
+        </header>
+        <div id="workspace-browser" hidden></div>
+      <section id="extract-view" class="feature-view is-active">
+        <div class="workspace extraction-workspace">
           <section class="panel extraction-input-panel" aria-labelledby="extraction-input-title">
             <div class="section-heading">
               <div class="heading-copy">
                 <span class="step-number">01</span>
                 <span class="heading-text">
-                  <h2 id="extraction-input-title">批量解压</h2>
+                  <h2 id="extraction-input-title" tabindex="-1">批量解压</h2>
                   <small>选择目录，使用已保存的设置执行</small>
                 </span>
               </div>
+              <button class="extraction-tool-link" type="button" data-extraction-tool aria-controls="extraction-settings-panel" aria-expanded="false">密码与设置</button>
             </div>
 
             <div class="panel-primary-toolbar" role="group" aria-label="解压主操作">
               <div class="primary-action-buttons task-actions">
                 <button id="start-button" class="button button-primary" type="button">开始解压</button>
+                <button id="task-pause-button" class="button button-secondary" type="button" hidden>暂停任务</button>
                 <button id="cancel-button" class="button button-danger" type="button" disabled>停止任务</button>
               </div>
-              <p class="primary-action-hint"><span id="extract-mode-hint">仅扫描已启用的目录，处理进度在右侧实时显示。</span>
+              <p class="primary-action-hint"><strong id="extract-execution-place">运行位置：本机</strong> <span id="extract-mode-hint">仅扫描已启用的目录，实时显示处理进度。</span>
                 <span class="extract-mode-switch" role="radiogroup" aria-label="解压方式">
                   <label><input type="radio" name="extract-mode" value="local" checked /> 本地解压</label>
                   <label><input type="radio" name="extract-mode" value="remote" /> 远端解压</label>
                 </span>
                 <button id="remote-toggle" class="inline-action" type="button" aria-expanded="false" aria-controls="remote-section">服务器与文件浏览</button>
+                <button id="remote-watch-task" class="inline-action" type="button" hidden>查看正在运行的远端任务</button>
               </p>
+              <a class="workspace-jump" href="#task-title">查看执行进度 ↓</a>
             </div>
 
-            <p id="remote-mode-note" class="extension-state remote-mode-note" role="status" hidden>当前为远端解压：在下方列表添加服务器文件夹；设置与本地一致。<button id="remote-mode-open" class="inline-action" type="button">打开远程面板</button></p>
+            <p id="remote-mode-note" class="extension-state remote-mode-note" role="status" hidden>使用同一密码本和压缩包规则。远端输出目录在服务器设置中选择。<button id="remote-mode-open" class="inline-action" type="button">打开远程面板</button></p>
 
             <div id="remote-target-path-editor" class="field field-wide folder-list-editor extension-editor task-target-field" hidden>
               <div class="extension-heading"><label for="remote-target-path-add-input">远端待扫描文件夹</label><span id="remote-target-path-hint" class="extension-count">0 个路径 · 最多 50 个</span></div>
@@ -375,6 +203,15 @@
                 <button class="button button-secondary picker-button" data-kind="target" data-target="target-path" data-append-lines="true" type="button">浏览添加</button>
               </div>
               <p id="target-path-state" class="extension-state" role="status">添加、编辑或移除后自动记住；仅修改任务列表，不删除文件夹。</p>
+            </div>
+
+            <div class="extraction-directory-actions" role="group" aria-label="目录与任务">
+              <button class="extraction-tool-link" type="button" data-extraction-tool aria-controls="extraction-queue-panel" aria-expanded="false">
+                任务队列 <span id="queue-entry-count" class="extraction-entry-count" hidden></span>
+              </button>
+              <button class="extraction-tool-link" type="button" data-extraction-tool aria-controls="monitor-settings-panel" aria-expanded="false">
+                文件夹监控 <span id="monitor-entry-state" class="extraction-entry-status" hidden></span>
+              </button>
             </div>
 
             <section id="remote-section" class="panel remote-section" aria-labelledby="remote-title">
@@ -406,6 +243,7 @@
                     <label>默认目录<input id="remote-host-default-path" type="text" value="~" autocomplete="off" spellcheck="false" /></label>
                     <label>远端输出目录（可选）<input id="remote-host-output-directory" type="text" autocomplete="off" spellcheck="false" placeholder="留空时在源包旁解压" /></label>
                     <label>远端工具路径（可选）<input id="remote-host-tool-path" type="text" autocomplete="off" spellcheck="false" placeholder="例如 /usr/bin/7z；留空自动检测" /></label>
+                    <label class="remote-check remote-span"><input id="remote-host-workspace-autostart" type="checkbox"> 连接时自动启动远端 toolUnRar NAS 服务</label>
                     <label class="remote-check remote-span"><input id="remote-host-auto-install" type="checkbox" checked /> 远端没有工具时自动上传并安装 7zzs（Linux x64）</label>
                     <label id="remote-host-tool-dir-field">工具安装目录<input id="remote-host-tool-dir" type="text" value="~/.local/bin" autocomplete="off" spellcheck="false" /></label>
                   </div>
@@ -447,11 +285,15 @@
               <div class="heading-copy">
                 <span class="step-number">02</span>
                 <span class="heading-text">
-                  <h2 id="task-title">执行进度</h2>
+                  <h2 id="task-title" tabindex="-1">执行进度</h2>
                   <small>进度、成功失败与实时记录集中查看</small>
                 </span>
               </div>
-              <span id="task-state" class="state-pill" data-state="idle">等待开始</span>
+              <div class="extraction-progress-actions">
+                <span id="task-state" class="state-pill" data-state="idle">等待开始</span>
+                <button class="extraction-tool-link" type="button" data-extraction-tool aria-controls="extraction-history-panel" aria-expanded="false">解压历史</button>
+              </div>
+              <a class="workspace-jump" href="#extraction-input-title">回到操作 ↑</a>
             </div>
 
             <div class="task-status-strip">
@@ -472,20 +314,6 @@
               </div>
             </div>
 
-            <details class="workbench-details task-queue-section">
-              <summary>任务队列 <span id="queue-count">运行中也可以追加目录</span></summary>
-              <div class="workbench-content">
-                <div id="queue-targets-editor" class="folder-list-editor extension-editor">
-                  <div class="extension-heading"><label for="queue-targets-add-input">追加待处理文件夹</label><span class="extension-count">0 个路径 · 最多 50 个</span></div>
-                  <ul id="queue-targets" class="extension-list folder-path-list" aria-label="队列待处理文件夹列表"></ul>
-                  <div class="folder-path-add-action"><textarea id="queue-targets-add-input" class="extension-add-input" rows="2" spellcheck="false" maxlength="65536" placeholder="输入路径，加入列表后再提交队列" aria-describedby="queue-targets-state"></textarea><button class="button button-secondary extension-add-button" type="button">添加路径</button><button class="button button-secondary picker-button" data-kind="target" data-target="queue-targets" data-append-lines="true" type="button">浏览添加</button></div>
-                  <p id="queue-targets-state" class="extension-state" role="status">草稿自动记住；加入队列后清空，不修改主目录列表。</p>
-                </div>
-                <div class="workbench-actions"><button id="queue-add" class="button button-primary" type="button">加入队列</button><button id="queue-pause" class="button button-secondary" type="button" disabled>当前文件完成后暂停</button><button id="queue-resume" class="button button-secondary" type="button">继续未完成队列</button><button id="queue-refresh" class="button button-quiet" type="button">刷新</button></div>
-                <p class="safety-note">暂停不会中断正在解压的文件。停止或退出后保留文件级进度；下次点击继续，跳过内容未变化的成功源包。中断发生在删除源包和记录之间时不会推测成功，请核对输出。</p>
-                <div id="queue-list" class="workbench-list" aria-live="polite"></div>
-              </div>
-            </details>
             <section class="live-log-section" aria-labelledby="live-log-title">
               <div class="log-header">
                 <span class="log-heading-copy">
@@ -534,11 +362,210 @@
               </div>
             </section>
 
-            <section class="extraction-history" aria-labelledby="history-title">
+          </section>
+
+          <div id="extraction-details" class="extraction-secondary-tools">
+            <section id="extraction-settings-panel" class="panel configuration-panel" aria-labelledby="configuration-title" data-extraction-tool-panel hidden>
+              <div class="section-heading">
+                <div class="heading-copy">
+                  <span class="heading-text">
+                    <h2 id="configuration-title">密码与解压设置</h2>
+                    <small>维护密码本和低频处理参数</small>
+                  </span>
+                </div>
+                <div class="heading-actions">
+                  <span id="settings-save-state" class="save-state" data-state="saved">自动保存</span>
+                  <button id="save-button" class="button button-quiet" type="button">立即保存</button>
+                </div>
+              </div>
+
+              <form id="settings-form" novalidate>
+                <div class="field field-wide password-editor-field">
+                  <div class="password-editor-heading">
+                    <div>
+                      <h3 id="password-book-title">密码本</h3>
+                      <p>明文列表 · 只添加、不删除 · 按历史命中加权尝试</p>
+                    </div>
+                    <span class="password-book-policy">仅添加</span>
+                  </div>
+                  <div class="password-quick-add">
+                    <label class="sr-only" for="password-quick-add-input">新增密码，首尾空格保持不变</label>
+                    <input id="password-quick-add-input" type="text" autocomplete="off" spellcheck="false" placeholder="输入新密码，回车添加并自动去重" aria-describedby="password-book-state">
+                    <button id="password-quick-add-button" class="button button-primary" type="button">添加密码</button>
+                  </div>
+                  <div class="password-editor-meta">
+                    <span id="password-book-count">已保存 0 个密码</span>
+                    <span id="password-book-state" data-state="saved" role="status">添加后立即保存在本机，已有密码不可编辑或删除</span>
+                  </div>
+                  <section class="password-statistics" aria-labelledby="password-statistics-title">
+                    <div class="password-statistics-heading">
+                      <div>
+                        <h3 id="password-statistics-title">已保存密码与解压统计</h3>
+                        <p id="password-statistics-summary">正在读取本地统计…</p>
+                      </div>
+                      <button id="refresh-password-statistics" class="button button-quiet" type="button">刷新列表</button>
+                    </div>
+                    <p class="password-ranking-help">仅实际解压成功才计数。优先尝试高分密码，命中即停止；未命中会继续尝试其余密码。无历史或同分时保留原顺序。</p>
+                    <label class="password-statistics-search-label" for="password-statistics-search">搜索已保存密码 <span id="password-list-filter-state">显示 0 / 0</span></label>
+                    <input id="password-statistics-search" type="search" autocomplete="off" placeholder="输入密码内容筛选，不会改变已保存的密码">
+                    <ol id="password-statistics-list" class="password-statistics-list" aria-label="按优先级排列的只读密码列表"></ol>
+                    <details id="password-weight-settings" class="password-weight-settings">
+                      <summary>调整排序权重 <span>累计 35 · 间隔 45 · 近期 20</span></summary>
+                      <div class="password-weight-grid">
+                        <label for="password-weight-total">累计成功次数<input id="password-weight-total" type="number" min="0" max="100" step="1" value="35"></label>
+                        <label for="password-weight-recency">距离上次成功个数<input id="password-weight-recency" type="number" min="0" max="100" step="1" value="45"></label>
+                        <label for="password-weight-recent">最近 50 次成功命中<input id="password-weight-recent" type="number" min="0" max="100" step="1" value="20"></label>
+                      </div>
+                      <p class="password-ranking-help">权重会自动归一化；间隔按其后成功解压的压缩包数量计算，越小越优先。累计次数取对数，避免旧密码长期霸占前排。修改后下次任务生效。</p>
+                      <button id="save-password-weights" class="button button-secondary" type="button">保存排序权重</button>
+                    </details>
+                  </section>
+                </div>
+
+                <details class="settings-section">
+                  <summary>
+                    <span class="settings-section-icon" aria-hidden="true">⚙</span>
+                    <span><strong>解压设置</strong><small>后缀、7-Zip、输出位置与处理策略</small></span>
+                    <span class="settings-section-action">展开设置</span>
+                  </summary>
+                  <div class="settings-section-body">
+                    <div class="field-grid extension-grid">
+                      <div id="extensions-editor" class="field extension-editor">
+                        <div class="extension-heading"><label for="extension-add-input">需要解压的后缀</label><span class="extension-count">0 项</span></div>
+                        <ul id="extensions" class="extension-list" aria-label="需要解压的后缀列表"></ul>
+                        <div class="input-action extension-add-action">
+                          <input id="extension-add-input" class="extension-add-input" type="text" autocomplete="off" spellcheck="false" maxlength="2048" placeholder="如 rar、.7z，回车添加" aria-describedby="extensions-state">
+                          <button id="extension-add-button" class="button button-secondary extension-add-button" type="button">添加</button>
+                        </div>
+                        <p id="extensions-state" class="extension-state" role="status" aria-live="polite">至少保留一项；添加或删除后自动保存。</p>
+                      </div>
+                      <div id="excluded-extensions-editor" class="field extension-editor">
+                        <div class="extension-heading"><label for="excluded-extension-add-input">不解压的后缀</label><span class="extension-count">0 项</span></div>
+                        <ul id="excluded-extensions" class="extension-list" aria-label="不解压的后缀列表"></ul>
+                        <div class="input-action extension-add-action">
+                          <input id="excluded-extension-add-input" class="extension-add-input" type="text" autocomplete="off" spellcheck="false" maxlength="2048" placeholder="如 zip、.tar.gz，回车添加" aria-describedby="excluded-extensions-state">
+                          <button id="excluded-extension-add-button" class="button button-secondary extension-add-button" type="button">添加</button>
+                        </div>
+                        <p id="excluded-extensions-state" class="extension-state" role="status" aria-live="polite">可以删空；添加或删除后自动保存。</p>
+                      </div>
+                    </div>
+                    <p class="extension-help">支持一次粘贴多个后缀，以逗号、空格或换行分隔，自动去重。不解压规则优先；无后缀文件使用下方独立开关。</p>
+
+                <div class="field field-wide">
+                  <label for="seven-zip-path">7-Zip <span>留空自动查找</span></label>
+                  <div class="input-action seven-zip-input-action">
+                    <input
+                      id="seven-zip-path" name="seven_zip_path" type="text"
+                      autocomplete="off" placeholder="自动查找"
+                    >
+                    <button
+                      class="button button-secondary picker-button"
+                      data-kind="seven_zip" data-target="seven-zip-path" type="button"
+                    >浏览</button>
+                    <button id="check-seven-zip-button" class="button button-secondary" type="button">检测</button>
+                  </div>
+                  <div id="seven-zip-status" class="backend-status" data-state="checking">
+                    <span aria-hidden="true"></span>
+                    <span><strong>正在检测 7-Zip</strong><small>将显示实际使用的程序路径和版本</small></span>
+                  </div>
+                </div>
+
+                <div class="field-grid output-grid">
+                  <div class="field">
+                    <label for="output-directory">输出根目录 <span>留空则放在压缩包旁边</span></label>
+                    <div class="input-action">
+                      <input
+                        id="output-directory" name="output_directory" type="text"
+                        autocomplete="off"
+                      >
+                      <button
+                        class="button button-secondary picker-button" data-kind="output"
+                        data-target="output-directory" type="button"
+                      >浏览</button>
+                    </div>
+                  </div>
+
+                  <div class="field overwrite-field">
+                    <label for="overwrite-mode">遇到同名文件</label>
+                    <select id="overwrite-mode" name="overwrite_mode">
+                      <option value="skip">跳过已有文件</option>
+                      <option value="rename">自动重命名新文件</option>
+                      <option value="overwrite">覆盖已有文件</option>
+                    </select>
+                  </div>
+                </div>
+
+                <fieldset class="options-grid">
+                  <legend>处理选项</legend>
+                  <label class="check-option"><input id="workflow-cleanup" type="checkbox"><span><strong>解压后清理垃圾样本</strong><small>仅处理内容精确命中的已学习文件</small></span></label>
+                  <label class="check-option"><input id="workflow-flatten" type="checkbox"><span><strong>解压后提取单文件夹</strong><small>保留文件名，同名自动改名，可撤销移动</small></span></label>
+                  <label class="check-option"><input id="workflow-empty" type="checkbox"><span><strong>解压后清理空目录</strong><small>只整理成功输出中的空子目录</small></span></label>
+                  <label class="check-option">
+                    <input id="recursive" type="checkbox">
+                    <span><strong>递归扫描</strong><small>进入所有子文件夹</small></span>
+                  </label>
+                  <label class="check-option">
+                    <input id="extract-generated-archives" type="checkbox" checked>
+                    <span><strong>继续解压新压缩包</strong><small>最多继续处理 8 层</small></span>
+                  </label>
+                  <label class="check-option">
+                    <input id="include-extensionless-files" type="checkbox">
+                    <span><strong>识别无后缀压缩包</strong><small>根据文件头安全识别</small></span>
+                  </label>
+                  <label class="check-option">
+                    <input id="extract-to-subdirectory" type="checkbox">
+                    <span><strong>同名文件夹</strong><small>每个压缩包单独存放</small></span>
+                  </label>
+                  <label class="check-option">
+                    <input id="try-empty-password" type="checkbox">
+                    <span><strong>先试无密码</strong><small>减少不必要的密码测试</small></span>
+                  </label>
+                  <label class="check-option warning-option">
+                    <input id="delete-after-success" type="checkbox" checked>
+                    <span><strong>成功后删除源包</strong><small>默认开启，分卷会整组删除</small></span>
+                  </label>
+                  <label class="check-option">
+                    <input id="follow-symlinks" type="checkbox">
+                    <span><strong>跟随符号链接</strong><small>默认关闭以避免循环</small></span>
+                  </label>
+                </fieldset>
+                <div class="field field-wide"><label for="password-origin-url">关联的来源网页 <span>可选，优先尝试该网页识别出的解压密码</span></label><input id="password-origin-url" type="text" placeholder="在网盘解析页点击“用于解压”，或填写相同网页网址"></div>
+                  </div>
+                </details>
+              </form>
+              <details class="workbench-details backup-section">
+                <summary>本地数据备份 <span>密码、统计、垃圾特征与配置</span></summary>
+                <div class="workbench-content">
+                  <p class="safety-note">备份只保存在本机，不包含网站账号、浏览器资料或 OAuth 令牌。恢复在下次启动时执行，恢复前自动备份当前数据。</p>
+                  <div class="workbench-actions"><button id="backup-create" class="button button-primary" type="button">立即备份</button><button id="backup-open" class="button button-secondary" type="button">打开备份目录</button><button id="backup-refresh" class="button button-quiet" type="button">刷新</button><button id="backup-cancel-restore" class="button button-secondary" type="button" disabled>取消待恢复快照</button></div>
+                  <div class="backup-policy"><label class="log-follow-option"><input id="backup-auto" type="checkbox">每天自动备份</label><label for="backup-keep">保留份数 <input id="backup-keep" type="number" min="1" max="100" value="5"></label><button id="backup-save" class="button button-secondary" type="button">保存备份设置</button></div>
+                  <p id="backup-state" role="status">正在读取备份记录…</p><div id="backup-list" class="workbench-list"></div>
+                </div>
+              </details>
+            </section>
+
+            <section id="extraction-queue-panel" class="panel task-queue-section" aria-labelledby="queue-title" data-extraction-tool-panel hidden>
+              <div class="section-heading">
+                <h2 id="queue-title">任务队列</h2>
+                <small id="queue-count">运行中也可以追加目录</small>
+              </div>
+              <div class="workbench-content">
+                <div id="queue-targets-editor" class="folder-list-editor extension-editor">
+                  <div class="extension-heading"><label for="queue-targets-add-input">追加待处理文件夹</label><span class="extension-count">0 个路径 · 最多 50 个</span></div>
+                  <ul id="queue-targets" class="extension-list folder-path-list" aria-label="队列待处理文件夹列表"></ul>
+                  <div class="folder-path-add-action"><textarea id="queue-targets-add-input" class="extension-add-input" rows="2" spellcheck="false" maxlength="65536" placeholder="输入路径，加入列表后再提交队列" aria-describedby="queue-targets-state"></textarea><button class="button button-secondary extension-add-button" type="button">添加路径</button><button class="button button-secondary picker-button" data-kind="target" data-target="queue-targets" data-append-lines="true" type="button">浏览添加</button></div>
+                  <p id="queue-targets-state" class="extension-state" role="status">草稿自动记住；加入队列后清空，不修改主目录列表。</p>
+                </div>
+                <div class="workbench-actions"><button id="queue-add" class="button button-primary" type="button">加入队列</button><button id="queue-pause" class="button button-secondary" type="button" disabled>当前文件完成后暂停</button><button id="queue-resume" class="button button-secondary" type="button">继续未完成队列</button><button id="queue-refresh" class="button button-quiet" type="button">刷新</button></div>
+                <p class="safety-note">暂停不会中断正在解压的文件。停止或退出后保留文件级进度；下次点击继续，跳过内容未变化的成功源包。中断发生在删除源包和记录之间时不会推测成功，请核对输出。</p>
+                <div id="queue-list" class="workbench-list" aria-live="polite"></div>
+              </div>
+            </section>
+
+            <section id="extraction-history-panel" class="panel extraction-history" aria-labelledby="history-title" data-extraction-tool-panel hidden>
               <div class="history-heading">
                 <span class="log-heading-copy">
-                  <h3 id="history-title">持久化历史</h3>
-                  <small>成功与失败记录保存在本机 SQLite 数据库</small>
+                  <h2 id="history-title">解压历史</h2>
                 </span>
                 <span class="history-actions">
                   <span id="history-count" class="history-count">0 次任务</span>
@@ -577,118 +604,119 @@
               </div>
               <p class="history-retention-note">清空上方显示不会删除数据库记录。</p>
             </section>
-          </section>
 
-          <section class="panel monitor-panel" aria-labelledby="monitor-title">
-            <div class="section-heading monitor-heading">
-              <div class="heading-copy">
-                <span class="step-number">04</span>
-                <span class="heading-text">
-                  <h2 id="monitor-title">文件夹监控</h2>
-                  <small>发现新压缩包，稳定后提醒或自动解压</small>
-                </span>
-              </div>
-              <span id="monitor-state" class="state-pill" data-state="idle">监控未开启</span>
-            </div>
-
-            <div class="monitor-layout">
-              <div class="monitor-control-column">
-                <div class="monitor-option-grid">
-                  <label class="check-option monitor-option">
-                    <input id="monitor-enabled" type="checkbox">
-                    <span><strong>启用文件夹监控</strong><small>使用上方待扫描文件夹列表</small></span>
-                  </label>
-                  <label class="check-option monitor-option warning-option">
-                    <input id="monitor-auto-extract" type="checkbox">
-                    <span><strong>稳定后自动解压</strong><small>使用当前密码本和删除源包设置</small></span>
-                  </label>
+            <section id="monitor-settings-panel" class="panel monitor-panel" aria-labelledby="monitor-title" data-extraction-tool-panel hidden>
+              <div class="section-heading monitor-heading">
+                <div class="heading-copy">
+                  <span class="heading-text">
+                    <h2 id="monitor-title">文件夹监控</h2>
+                    <small>发现新压缩包，稳定后提醒或自动解压</small>
+                  </span>
                 </div>
-                <div class="monitor-interval-field">
-                  <label for="monitor-interval">检查间隔 <span>5–3600 秒</span></label>
-                  <div class="monitor-interval-input">
-                    <input id="monitor-interval" type="number" min="5" max="3600" step="1" value="30">
-                    <span>秒</span>
-                  </div>
-                </div>
-                <div class="monitor-actions">
-                  <button id="save-monitor-button" class="button button-primary" type="button">保存监控设置</button>
-                  <button id="scan-monitor-button" class="button button-secondary" type="button">立即检查</button>
-                </div>
-                <p class="monitor-safety-note">首次启用只记录已有文件；新文件连续稳定至少 10 秒后才会进入队列。监控仅在本机服务运行期间生效。</p>
-                <details id="nas-runtime-tools" class="monitor-events" hidden>
-                  <summary>NAS 常驻与下载回调</summary>
-                  <p id="nas-runtime-state" class="extension-state"></p>
-                  <label>下载完成回调地址<input id="nas-callback-url" type="text" readonly></label>
-                  <label>回调密钥（保存在 NAS）<input id="nas-callback-key" type="text" readonly></label>
-                  <p class="extension-state">下载器路径前缀：<code id="nas-source-prefix"></code>。回调会去重，并在整组文件稳定后复用当前解压队列。</p>
-                  <button id="nas-copy-hook" class="button button-secondary" type="button">复制回调配置</button>
-                </details>
-                <dl class="monitor-facts">
-                  <div><dt>监控目录</dt><dd id="monitor-target-count">0</dd></div>
-                  <div><dt>等待稳定</dt><dd id="monitor-observing-count">0</dd></div>
-                  <div><dt>待处理</dt><dd id="monitor-pending-count">0</dd></div>
-                  <div><dt>已提交</dt><dd id="monitor-queued-count">0</dd></div>
-                </dl>
-                <div class="monitor-meta">
-                  <span>最近检查</span>
-                  <strong id="monitor-last-scan">尚未检查</strong>
-                  <small id="monitor-database">folder_monitor.sqlite3</small>
-                </div>
+                <span id="monitor-state" class="state-pill" data-state="idle">监控未开启</span>
               </div>
 
-              <div class="monitor-candidate-column">
-                <div class="monitor-list-heading">
-                  <span><strong>发现记录</strong><small>手动模式下可选择稳定文件进行处理或忽略</small></span>
-                  <label class="select-all-option" for="monitor-select-all">
-                    <input id="monitor-select-all" type="checkbox" disabled>
-                    <span>全选当前可处理项</span>
-                  </label>
-                </div>
-                <div class="list-filter-toolbar" aria-label="监控记录筛选">
-                  <label class="list-search-field" for="monitor-search">
-                    <span class="sr-only">搜索监控文件名或路径</span>
-                    <input id="monitor-search" type="search" autocomplete="off" placeholder="搜索文件名或路径">
-                  </label>
-                  <select id="monitor-status-filter" aria-label="按监控状态筛选">
-                    <option value="all">全部状态</option>
-                    <option value="actionable">可处理</option>
-                    <option value="observing">等待稳定</option>
-                    <option value="pending">待处理</option>
-                    <option value="queued">已提交</option>
-                    <option value="inactive">已忽略或失效</option>
-                  </select>
-                  <span id="monitor-filter-state" class="list-filter-state">显示 0 / 0</span>
-                </div>
-                <div id="monitor-candidate-list" class="monitor-candidate-list" aria-live="polite">
-                  <div class="monitor-empty">
-                    <strong>暂无新压缩包</strong>
-                    <span>启用监控后，新发现和发生变化的压缩包会显示在这里。</span>
+              <div class="monitor-layout">
+                <div class="monitor-control-column">
+                  <div class="monitor-option-grid">
+                    <label class="check-option monitor-option">
+                      <input id="monitor-enabled" type="checkbox">
+                      <span><strong>启用文件夹监控</strong><small>使用上方待扫描文件夹列表</small></span>
+                    </label>
+                    <label class="check-option monitor-option warning-option">
+                      <input id="monitor-auto-extract" type="checkbox">
+                      <span><strong>稳定后自动解压</strong><small>使用当前密码本和删除源包设置</small></span>
+                    </label>
+                  </div>
+                  <div class="monitor-interval-field">
+                    <label for="monitor-interval">检查间隔 <span>5–3600 秒</span></label>
+                    <div class="monitor-interval-input">
+                      <input id="monitor-interval" type="number" min="5" max="3600" step="1" value="30">
+                      <span>秒</span>
+                    </div>
+                  </div>
+                  <div class="monitor-actions">
+                    <button id="save-monitor-button" class="button button-primary" type="button">保存监控设置</button>
+                    <button id="scan-monitor-button" class="button button-secondary" type="button">立即检查</button>
+                  </div>
+                  <p class="monitor-safety-note">首次启用只记录已有文件；新文件连续稳定至少 10 秒后才会进入队列。监控仅在本机服务运行期间生效。</p>
+                  <section id="monitor-progress" class="operation-progress" aria-label="监控检查进度" hidden></section>
+                  <details id="nas-runtime-tools" class="monitor-events" hidden>
+                    <summary>NAS 常驻与下载回调</summary>
+                    <p id="nas-runtime-state" class="extension-state"></p>
+                    <label>下载完成回调地址<input id="nas-callback-url" type="text" readonly></label>
+                    <label>回调密钥（保存在 NAS）<input id="nas-callback-key" type="text" readonly></label>
+                    <p class="extension-state">下载器路径前缀：<code id="nas-source-prefix"></code>。回调会去重，并在整组文件稳定后复用当前解压队列。</p>
+                    <button id="nas-copy-hook" class="button button-secondary" type="button">复制回调配置</button>
+                  </details>
+                  <dl class="monitor-facts">
+                    <div><dt>监控目录</dt><dd id="monitor-target-count">0</dd></div>
+                    <div><dt>等待稳定</dt><dd id="monitor-observing-count">0</dd></div>
+                    <div><dt>待处理</dt><dd id="monitor-pending-count">0</dd></div>
+                    <div><dt>已提交</dt><dd id="monitor-queued-count">0</dd></div>
+                  </dl>
+                  <div class="monitor-meta">
+                    <span>最近检查</span>
+                    <strong id="monitor-last-scan">尚未检查</strong>
+                    <small id="monitor-database">folder_monitor.sqlite3</small>
                   </div>
                 </div>
-                <div class="monitor-candidate-actions">
-                  <button id="process-monitor-button" class="button button-primary" type="button" disabled>解压选中项</button>
-                  <button id="ignore-monitor-button" class="button button-quiet" type="button" disabled>忽略当前版本</button>
-                </div>
-                <details class="monitor-events">
-                  <summary>最近监控事件 <span id="monitor-event-count">0</span></summary>
-                  <div id="monitor-event-list" class="monitor-event-list">
-                    <div class="monitor-event-empty">暂无监控事件</div>
+
+                <div class="monitor-candidate-column">
+                  <div class="monitor-list-heading">
+                    <span><strong>发现记录</strong><small>手动模式下可选择稳定文件进行处理或忽略</small></span>
+                    <label class="select-all-option" for="monitor-select-all">
+                      <input id="monitor-select-all" type="checkbox" disabled>
+                      <span>全选当前可处理项</span>
+                    </label>
                   </div>
-                </details>
+                  <div class="list-filter-toolbar" aria-label="监控记录筛选">
+                    <label class="list-search-field" for="monitor-search">
+                      <span class="sr-only">搜索监控文件名或路径</span>
+                      <input id="monitor-search" type="search" autocomplete="off" placeholder="搜索文件名或路径">
+                    </label>
+                    <select id="monitor-status-filter" aria-label="按监控状态筛选">
+                      <option value="all">全部状态</option>
+                      <option value="actionable">可处理</option>
+                      <option value="observing">等待稳定</option>
+                      <option value="pending">待处理</option>
+                      <option value="queued">已提交</option>
+                      <option value="inactive">已忽略或失效</option>
+                    </select>
+                    <span id="monitor-filter-state" class="list-filter-state">显示 0 / 0</span>
+                  </div>
+                  <div id="monitor-candidate-list" class="monitor-candidate-list" aria-live="polite">
+                    <div class="monitor-empty">
+                      <strong>暂无新压缩包</strong>
+                      <span>启用监控后，新发现和发生变化的压缩包会显示在这里。</span>
+                    </div>
+                  </div>
+                  <div class="monitor-candidate-actions">
+                    <button id="process-monitor-button" class="button button-primary" type="button" disabled>解压选中项</button>
+                    <button id="ignore-monitor-button" class="button button-quiet" type="button" disabled>忽略当前版本</button>
+                  </div>
+                  <details class="monitor-events">
+                    <summary>最近监控事件 <span id="monitor-event-count">0</span></summary>
+                    <div id="monitor-event-list" class="monitor-event-list">
+                      <div class="monitor-event-empty">暂无监控事件</div>
+                    </div>
+                  </details>
+                </div>
               </div>
-            </div>
-          </section>
-        </main>
+            </section>
+            <button id="extraction-detail-return" class="button button-quiet" type="button" hidden>收起并返回</button>
+          </div>
+        </div>
       </section>
 
-      <section id="cleanup-view" class="feature-view" role="tabpanel" hidden>
-        <main class="workspace cleanup-workspace">
+      <section id="cleanup-view" class="feature-view" hidden>
+        <div class="workspace cleanup-workspace">
           <section class="panel configuration-panel" aria-labelledby="cleanup-rules-title">
             <div class="section-heading">
               <div class="heading-copy">
                 <span class="step-number">01</span>
                 <span class="heading-text">
-                  <h2 id="cleanup-rules-title">垃圾清理</h2>
+                  <h2 id="cleanup-rules-title" tabindex="-1">垃圾清理</h2>
                   <small>添加目录，扫描预览后选择需要清理的文件</small>
                 </span>
               </div>
@@ -704,6 +732,7 @@
                 <button id="preview-download-junk" class="button button-secondary" type="button" title="默认启用全部下载附带识别方式；只预览，不移动文件">仅预览下载附带垃圾</button>
               </div>
               <p class="primary-action-hint">扫描只生成预览，不修改文件；需要调整规则时展开“识别设置”。</p>
+              <a class="workspace-jump" href="#cleanup-results-title">查看扫描结果 ↓</a>
             </div>
 
             <form id="cleanup-form" novalidate>
@@ -811,7 +840,7 @@
               <div class="heading-copy">
                 <span class="step-number">02</span>
                 <span class="heading-text">
-                  <h2 id="cleanup-results-title">扫描结果</h2>
+                  <h2 id="cleanup-results-title" tabindex="-1">扫描结果</h2>
                   <small>先预览，再决定清理哪些项目</small>
                 </span>
               </div>
@@ -821,6 +850,7 @@
                 <div><span>预计空间</span><strong id="cleanup-total-size">0 B</strong></div>
               </div>
               <span id="cleanup-state" class="state-pill" data-state="idle">尚未扫描</span>
+              <a class="workspace-jump" href="#cleanup-rules-title">回到操作 ↑</a>
             </div>
 
             <div class="panel-primary-toolbar" role="group" aria-label="垃圾清理主操作">
@@ -878,7 +908,7 @@
                 <span class="step-number">03</span>
                 <span class="heading-text">
                   <h2 id="cleanup-library-title">本地垃圾样本库</h2>
-                  <small>选择样本学习精确特征，并查看持久化清理日志</small>
+                  <small>选择样本学习精确特征</small>
                 </span>
               </div>
               <span id="cleanup-library-count" class="library-count">0 条特征</span>
@@ -909,11 +939,6 @@
                 data-library-view="samples" type="button" role="tab"
                 aria-selected="true" aria-controls="library-samples-panel"
               >样本与设置 <span id="library-sample-tab-count">0</span></button>
-              <button
-                id="library-logs-tab" class="library-view-tab"
-                data-library-view="logs" type="button" role="tab"
-                aria-selected="false" aria-controls="library-logs-panel"
-              >清理记录 <span id="library-log-tab-count">0</span></button>
               <button
                 id="library-quarantine-tab" class="library-view-tab"
                 data-library-view="quarantine" type="button" role="tab"
@@ -989,8 +1014,7 @@
 
               <section
                 id="library-logs-panel"
-                class="junk-log-column library-view-panel"
-                data-library-panel="logs" aria-labelledby="junk-log-title"
+                class="junk-log-column" aria-labelledby="junk-log-title"
               >
                 <div class="library-subheading log-subheading">
                   <div>
@@ -1092,17 +1116,17 @@
               </section>
             </div>
           </section>
-        </main>
+        </div>
       </section>
 
-      <section id="netdisk-view" class="feature-view" role="tabpanel" hidden>
-        <main class="netdisk-workspace">
+      <section id="netdisk-view" class="feature-view" hidden>
+        <div class="netdisk-workspace">
           <section class="panel netdisk-scan-panel" aria-labelledby="netdisk-scan-title">
             <div class="section-heading">
               <div class="heading-copy">
                 <span class="step-number">01</span>
                 <span class="heading-text">
-                  <h2 id="netdisk-scan-title">提取网页分享链接</h2>
+                  <h2 id="netdisk-scan-title" tabindex="-1">提取网页分享链接</h2>
                   <small>读取公开网页，成功提取的结果永久缓存在本机</small>
                 </span>
               </div>
@@ -1115,6 +1139,7 @@
                 <button id="netdisk-transfer-button" class="button button-secondary" type="button" disabled>转存选中链接</button>
               </div>
               <p class="primary-action-hint">先填写网址并提取，再勾选需要转存的分享链接。</p>
+              <a class="workspace-jump" href="#netdisk-task-title">查看转存记录 ↓</a>
             </div>
 
             <form id="netdisk-scan-form" class="netdisk-url-form" novalidate>
@@ -1188,6 +1213,7 @@
               <span id="netdisk-selection-state">已选择 0 项</span>
             </div>
 
+            <section id="netdisk-scan-progress" class="operation-progress" aria-label="网页链接扫描进度" hidden></section>
             <div id="netdisk-link-list" class="netdisk-link-list" aria-live="polite">
               <div class="netdisk-empty">
                 <span aria-hidden="true">⌕</span>
@@ -1294,15 +1320,16 @@
                 <div class="heading-copy">
                   <span class="step-number">03</span>
                   <span class="heading-text">
-                    <h2 id="netdisk-task-title">转存与记录</h2>
+                    <h2 id="netdisk-task-title" tabindex="-1">转存与记录</h2>
                     <small>区分本次运行、实际转存和网页解析历史</small>
                   </span>
                 </div>
                 <button id="netdisk-refresh-history-button" class="refresh-log-button" type="button"><span aria-hidden="true">↻</span> 刷新</button>
+                <a class="workspace-jump" href="#netdisk-scan-title">回到操作 ↑</a>
               </div>
 
               <div class="netdisk-record-heading">
-                <span><strong>本次运行记录</strong><small>当前转存任务的实时事件，刷新页面后重新开始</small></span>
+                <span><strong>本次运行记录</strong><small>当前转存任务的实时事件</small></span>
                 <div class="netdisk-record-actions">
                   <button id="netdisk-log-jump" class="text-button" type="button" aria-controls="netdisk-task-log" hidden>↓ 查看最新</button>
                   <b>实时</b>
@@ -1340,17 +1367,17 @@
               <p class="safety-note">百度提取码和压缩包解压密码按你的设置明文保存在本机 netdisk_history.sqlite3 中；OAuth 令牌仍不由本程序保存。</p>
             </section>
           </div>
-        </main>
+        </div>
       </section>
 
-      <section id="tools-view" class="feature-view" role="tabpanel" hidden>
-        <main class="workspace folder-tools-workspace">
+      <section id="tools-view" class="feature-view" hidden>
+        <div class="workspace folder-tools-workspace">
           <section class="panel configuration-panel" aria-labelledby="folder-tool-title">
             <div class="section-heading">
               <div class="heading-copy">
                 <span class="step-number">01</span>
                 <span class="heading-text">
-                  <h2 id="folder-tool-title">提取单文件夹内容</h2>
+                  <h2 id="folder-tool-title" tabindex="-1">提取单文件夹内容</h2>
                   <small>由最深层开始，连续多层外壳一次提取</small>
                 </span>
               </div>
@@ -1362,6 +1389,7 @@
                 <button id="folder-tool-scan" class="button button-primary" type="button">扫描可提取文件夹</button>
               </div>
               <p class="primary-action-hint">使用下方目录与命名方式生成移动预览，不立即移动文件。</p>
+              <a class="workspace-jump" href="#folder-tool-results-title">查看移动预览 ↓</a>
             </div>
 
             <form id="folder-tool-form" novalidate>
@@ -1408,11 +1436,12 @@
               <div class="heading-copy">
                 <span class="step-number">02</span>
                 <span class="heading-text">
-                  <h2 id="folder-tool-results-title">移动预览</h2>
+                  <h2 id="folder-tool-results-title" tabindex="-1">移动预览</h2>
                   <small>区分文件与子文件夹，查看上移后的完整位置</small>
                 </span>
               </div>
               <span id="folder-tool-count" class="state-pill" data-state="idle">0 项</span>
+              <a class="workspace-jump" href="#folder-tool-title">回到操作 ↑</a>
             </div>
             <div class="panel-primary-toolbar" role="group" aria-label="单文件夹提取主操作">
               <div class="primary-action-buttons">
@@ -1470,8 +1499,16 @@
               </div>
             </details>
           </section>
-        </main>
+        </div>
       </section>
+
+        <section id="workspace-records" aria-labelledby="workspace-records-title">
+          <div class="workspace-records-view" data-workspace-records="extract"></div>
+          <div class="workspace-records-view" data-workspace-records="cleanup" hidden></div>
+          <div class="workspace-records-view" data-workspace-records="netdisk" hidden></div>
+          <div class="workspace-records-view" data-workspace-records="tools" hidden></div>
+        </section>
+      </main>
 
       <footer>
         页面只与当前电脑上的 Python 服务通信；只有网盘转存功能会按你的操作访问目标网站、bdpan 与百度网盘服务。

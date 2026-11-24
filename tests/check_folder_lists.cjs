@@ -95,11 +95,10 @@ async function main() {
     } finally { release(); await page.unroute("**/api/config"); }
 
     // 浏览只追加，重复选择不会增加条目；不打开系统对话框。
-    await page.route("**/api/pick", (route) => route.fulfill({ json: { path: data.paths[4] } }));
     await page.locator('#target-path-editor .picker-button').click();
+    await page.getByRole("button", { name: "使用当前目录", exact: true }).click();
     await saved("extract");
     assert.equal((await values("extract")).length, 4);
-    await page.unroute("**/api/pick");
 
     await page.evaluate(async () => { switchFeature("cleanup"); await ensureFeatureLoaded("cleanup"); });
     await page.locator("#use-extract-target-button").click();
@@ -126,7 +125,7 @@ async function main() {
     await page.evaluate(() => folderEditors.tools.addPaths(["D:\\<script>列表只显示文本</script>\\" + "长文件夹名称".repeat(24)]));
     assert.equal(await page.locator("#folder-tool-targets script").count(), 0);
 
-    await page.evaluate(() => { switchFeature("extract"); document.querySelector(".task-queue-section").open = true; });
+    await page.evaluate(() => { switchFeature("extract"); WorkspaceLayout.reveal(document.getElementById("queue-title")); });
     await add("queue-targets", data.paths.slice(0, 50).join("\n"));
     assert.equal((await values("queue")).length, 50);
     await add("queue-targets", data.paths[50]);
@@ -151,7 +150,6 @@ async function main() {
     assert.deepEqual(await page.evaluate(() => window.folderBusyCheck), { main: true, cleanup: true, queue: false });
     assert.equal(await page.evaluate(() => window.cleanupBusyCheck), true);
 
-    await page.evaluate(() => { document.querySelector(".task-queue-section").open = false; });
     while (await page.locator("#target-path .folder-path-item").count()) {
       await page.locator("#target-path .extension-remove").first().click();
     }
@@ -163,7 +161,7 @@ async function main() {
     for (const width of [1440, 900, 640, 360]) {
       await page.setViewportSize({ width, height: 900 });
       for (const feature of ["extract", "cleanup", "tools"]) {
-        await page.evaluate(async (name) => { switchFeature(name); await ensureFeatureLoaded(name); if (name === "extract") document.querySelector(".task-queue-section").open = true; }, feature);
+        await page.evaluate(async (name) => { switchFeature(name); await ensureFeatureLoaded(name); if (name === "extract") WorkspaceLayout.reveal(document.getElementById("queue-title")); }, feature);
         const issues = await page.evaluate(() => {
           const problems = [];
           if (document.documentElement.scrollWidth > innerWidth + 1) problems.push("页面横向溢出");

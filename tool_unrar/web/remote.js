@@ -5,6 +5,7 @@
     selected: new Set(), editor: null, mode: "local", busy: false, running: false,
     toolName: "", taskId: null, after: 0, timer: null, failures: 0,
     succeeded: 0, failed: 0, total: 0, cancelling: false,
+    executionHost: "", activeTasks: [],
     targetsLoading: false, revision: 0, targetsTimer: null, pendingTargets: null,
     saveChain: Promise.resolve(),
   };
@@ -14,6 +15,7 @@
     for (const [key, id] of Object.entries({
       section: "remote-section", toggle: "remote-toggle", modeHint: "extract-mode-hint",
       modeNote: "remote-mode-note", modeOpen: "remote-mode-open", state: "remote-state",
+      executionPlace: "extract-execution-place", watchTask: "remote-watch-task", queueTitle: "queue-title",
       stateText: "remote-state-text", trust: "remote-trust", hostCount: "remote-host-count",
       hostList: "remote-host-list", addHost: "remote-add-host", form: "remote-host-form",
       formState: "remote-form-state", hostId: "remote-host-id", name: "remote-host-name",
@@ -21,6 +23,7 @@
       password: "remote-host-password", key: "remote-host-key", defaultPath: "remote-host-default-path",
       outputDirectory: "remote-host-output-directory",
       toolPath: "remote-host-tool-path", autoInstall: "remote-host-auto-install",
+      workspaceAutostart: "remote-host-workspace-autostart",
       toolDirField: "remote-host-tool-dir-field", toolDir: "remote-host-tool-dir",
       cancelHost: "remote-host-cancel", browser: "remote-browser", path: "remote-path",
       up: "remote-up", refresh: "remote-refresh", addFolder: "remote-add-folder",
@@ -46,6 +49,13 @@
 
   function syncControls() {
     const blocked = remote.busy || extractionRunning;
+    const isRemote = remote.mode === "remote";
+    const location = isRemote ? (remote.running ? remote.executionHost : remote.host ? hostIdentity(remote.host) : "待连接的 SSH 服务器")
+      : WorkspaceLayout.location;
+    el.executionPlace.textContent = `运行位置：${location}`;
+    el.queueTitle.textContent = isRemote ? "本地任务队列" : "任务队列";
+    el.watchTask.hidden = remote.running || !remote.activeTasks.length;
+    el.watchTask.disabled = blocked;
     for (const node of el.hostList.querySelectorAll("button")) node.disabled = blocked;
     el.addHost.disabled = blocked;
     for (const node of el.form.querySelectorAll("input, button")) node.disabled = blocked;
@@ -55,7 +65,7 @@
     el.trust.disabled = blocked;
     remote.editor?.setDisabled(blocked || !remote.host || remote.targetsLoading);
     for (const radio of document.querySelectorAll('[name="extract-mode"]')) radio.disabled = blocked;
-    if (remote.mode === "remote") {
+    if (isRemote) {
       const ready = remote.host && remote.toolName && !remote.targetsLoading
         && (remote.selected.size + (remote.editor?.activeValues.length || 0) > 0 || remote.editor?.input.value.trim());
       const disabled = Boolean(blocked || cleanupBusy || passwordBookAdding || !ready);
@@ -125,6 +135,7 @@
       port: host.port || 22, username: host.username || "", password: host.password || "", key: host.key_path || "",
       defaultPath: host.default_path || "~", outputDirectory: host.output_directory || "", toolPath: host.tool_path || "", toolDir: host.tool_directory || "~/.local/bin" })) el[key].value = value;
     el.autoInstall.checked = host.auto_install_tool !== false;
+    el.workspaceAutostart.checked = host.workspace_autostart === true;
     el.toolDirField.hidden = !el.autoInstall.checked;
     setSaveState(el.formState, "账号密码仅保存在本机，已有内容保持明文显示。", "neutral");
     el.form.hidden = false;
@@ -138,7 +149,8 @@
       port: Number(el.port.value), username: el.username.value.trim(), password: el.password.value,
       key_path: el.key.value.trim(), default_path: el.defaultPath.value.trim() || "~", tool_path: el.toolPath.value.trim(),
       output_directory: el.outputDirectory.value.trim(), output_mode: el.outputDirectory.value.trim() ? "custom" : "subdir",
-      auto_install_tool: el.autoInstall.checked, tool_directory: el.toolDir.value.trim() || "~/.local/bin" };
+      auto_install_tool: el.autoInstall.checked, tool_directory: el.toolDir.value.trim() || "~/.local/bin",
+      workspace_autostart: el.workspaceAutostart.checked };
     setBusy(true);
     try {
       await flushTargets();
@@ -316,7 +328,7 @@
     } finally { remote.targetsLoading = false; updateSelection(); }
   }
 
-  function setMode(mode) {
+  function setMode(mode, scroll = true) {
     if (remote.running || extractionRunning) return;
     remote.mode = mode === "remote" ? "remote" : "local";
     document.body.classList.toggle("extract-remote-mode", remote.mode === "remote");
@@ -324,7 +336,7 @@
     el.modeNote.hidden = remote.mode !== "remote";
     document.querySelector(`[name="extract-mode"][value="${remote.mode}"]`).checked = true;
     el.modeHint.textContent = remote.mode === "remote" ? "仅处理当前服务器的已启用目录和所选压缩包。" : "仅扫描已启用的目录，处理进度在右侧实时显示。";
-    if (remote.mode === "remote" && !remote.host) setOpen(true);
+    if (remote.mode === "remote" && !remote.host && scroll) setOpen(true);
     if (remote.mode === "local") setOpen(false);
     updateSelection();
     WorkspaceLayout.refreshViewport();
@@ -338,6 +350,37 @@
     else { setScanning(); elements.progressLabel.textContent = label || "正在扫描远端文件夹"; }
   }
 
+  function prepareTask(executionHost, label, total = 0) {
+    remote.executionHost = executionHost;
+    remote.running = true;
+    remote.cancelling = false;
+    remote.succeeded = remote.failed = remote.after = remote.failures = 0;
+    remote.total = total;
+    setBusy(true);
+    setRunning(true);
+    clearLog();
+    resetSummary();
+    setTaskState(label, "running");
+    setLiveLogActivity(label, "running");
+    updateTaskProgress(label, 0);
+  }
+
+  async function watchActiveTask(automatic = false) {
+    if (remote.running) return;
+    const result = await api("/api/remote/active");
+    remote.activeTasks = Array.isArray(result.tasks) ? result.tasks : [];
+    syncControls();
+    const task = remote.activeTasks.find((item) => item.host_id === remote.host?.id) || remote.activeTasks[0];
+    if (!task || remote.busy || extractionRunning || cleanupBusy) return;
+    if (!automatic || activeFeatureName() === "extract") {
+      if (remote.host && remote.host.id !== task.host_id) resetBrowser();
+      setMode("remote", false);
+      remote.taskId = task.task_id;
+      prepareTask(task.execution_host, "正在接回远端任务");
+      pollTask();
+    }
+  }
+
   async function startExtract(retryRun = null) {
     if (!remote.host || remote.busy || extractionRunning || cleanupBusy || remote.targetsLoading) return;
     try { remote.editor.commitDraft(); } catch { return; }
@@ -346,17 +389,7 @@
       try { remote.editor.requireActive(); } catch { /* 提示由公共目录编辑器显示。 */ }
       return;
     }
-    remote.running = true;
-    remote.cancelling = false;
-    remote.succeeded = remote.failed = remote.after = remote.failures = 0;
-    remote.total = paths.length;
-    setBusy(true);
-    setRunning(true);
-    clearLog();
-    resetSummary();
-    setTaskState("准备远端任务", "running");
-    setLiveLogActivity("正在准备", "running");
-    updateTaskProgress(folders.length ? "正在扫描远端文件夹" : "准备远端解压", 0);
+    prepareTask(hostIdentity(remote.host), folders.length ? "正在扫描远端文件夹" : "准备远端解压", paths.length);
     try {
       await flushTargets();
       if (passwordBookAddRequest) await passwordBookAddRequest;
@@ -368,6 +401,7 @@
       setState("解压中", "running");
       setTaskState("远端解压中", "running");
       setLiveLogActivity("正在实时更新", "running");
+      showTaskPauseState(task.status);
       syncControls();
       pollTask();
     } catch (error) {
@@ -396,13 +430,15 @@
       if (event.status === "success") remote.succeeded += 1;
       else if (event.status === "failed") remote.failed += 1;
       remote.total = Math.max(remote.total, remote.succeeded + remote.failed);
-      appendArchiveResult({ ...event, archive_path: event.path, execution_host: hostIdentity(remote.host),
+      appendArchiveResult({ ...event, archive_path: event.path, execution_host: remote.executionHost,
         deleted_count: event.deleted_count ?? (event.source_deleted ? 1 : 0), completed_at: event.occurred_at || new Date().toISOString() }, remote.succeeded + remote.failed, remote.total);
       updateTaskProgress();
     } else if (event.type === "remote_discovered") {
       remote.total = Number(event.total) || remote.total;
       appendLog(`发现 ${event.count} 个新生成的远端压缩包，已加入队列`, "info", { label: "继续解压" });
       updateTaskProgress();
+    } else if (["remote_pausing", "remote_paused", "remote_resumed"].includes(event.type)) {
+      appendLog(event.message, "info", { label: "任务状态" });
     } else if (event.type === "remote_warning") {
       appendLog(event.message, "error", { label: "远端提示" });
     } else if (event.type === "remote_done") {
@@ -431,8 +467,14 @@
         remote.failed = Number(snapshot.summary.failed) || 0;
         updateTaskProgress();
       }
-      if (snapshot.status === "running") {
-        setTaskState(remote.cancelling ? "正在停止远端任务" : "远端解压中", "running");
+      if (["running", "pausing", "paused"].includes(snapshot.status)) {
+        remote.cancelling ||= Boolean(snapshot.cancelling);
+        const state = remote.cancelling ? "正在停止远端任务" : { running: "远端解压中", pausing: "当前文件完成后暂停", paused: "已暂停" }[snapshot.status];
+        const tone = snapshot.status === "paused" && !remote.cancelling ? "idle" : "running";
+        setTaskState(state, tone);
+        setLiveLogActivity(snapshot.status === "running" && !remote.cancelling ? "正在实时更新" : state, tone);
+        showTaskPauseState(remote.cancelling ? "" : snapshot.status);
+        syncControls();
         remote.timer = setTimeout(pollTask, 400);
         return;
       }
@@ -451,8 +493,9 @@
       if (remote.taskId !== taskId) return;
       // 断线只重新读取同一个任务，不放开开始按钮，也不重复提交解压。
       remote.failures += 1;
-      if (error.status === 404 && remote.failures >= 4) {
-        const message = "服务中未找到本次任务，无法恢复进度；请核对持久化历史后重新开始。";
+      if (error.status === 403 || (error.status === 404 && remote.failures >= 4)) {
+        const message = error.status === 403 ? "服务会话已失效，请刷新页面后查看运行记录。"
+          : "服务中未找到本次任务，无法恢复进度；请核对持久化历史后重新开始。";
         setTaskState("任务状态无法恢复", "error");
         setLiveLogActivity("任务记录不可用", "error");
         setState("任务记录不可用", "error");
@@ -469,6 +512,7 @@
   }
 
   function finishTask() {
+    remote.activeTasks = remote.activeTasks.filter((item) => item.task_id !== remote.taskId);
     remote.taskId = null;
     if (remote.timer !== null) clearTimeout(remote.timer);
     remote.timer = null;
@@ -488,6 +532,12 @@
   }
 
   function browse() { setOpen(true); el.addFolder.focus({ preventScroll: true }); }
+  async function showOutput(executionHost, path) {
+    const host = remote.hosts.find((item) => hostIdentity(item) === executionHost);
+    if (!host) throw new Error("请先添加运行记录对应的 SSH 服务器");
+    return NasIntegration.showDirectory(path, { title: "浏览远端输出目录",
+      loadDirectory: (directory) => request("/api/remote/list", { host_id: host.id, path: directory }) });
+  }
   async function retry(run) {
     if (remote.busy || extractionRunning || cleanupBusy) throw new Error("请等待当前操作结束后重试");
     const host = remote.hosts.find((item) => hostIdentity(item) === run.execution_host);
@@ -499,12 +549,19 @@
     await startExtract(run);
   }
   function init() {
+    if (window.SshWorkspace.active) return;
     cacheElements();
     if (!el.section) return;
     remote.editor = new FolderListEditor(document.getElementById("remote-target-path-editor"), { onChange: scheduleSaveTargets });
     remote.editor.input.addEventListener("input", syncControls);
     remote.editor.setValues([]);
-    window.RemoteExtraction = { isRemote: () => remote.mode === "remote", start: startExtract, retry, cancel: cancelExtract, browse, sync: syncControls, flush: flushTargets };
+    window.RemoteExtraction = { isRemote: () => remote.mode === "remote", taskId: () => remote.taskId, start: startExtract,
+      retry, cancel: cancelExtract, browse, showOutput, sync: syncControls, flush: flushTargets, showLocalTask: () => setMode("local", false),
+      manageHosts: () => {
+        document.body.classList.add("legacy-ssh-controls");
+        switchFeature("extract");
+        setOpen(true);
+      } };
     el.addHost.addEventListener("click", () => openForm());
     el.cancelHost.addEventListener("click", () => { el.form.hidden = true; });
     el.form.addEventListener("submit", saveHost);
@@ -518,6 +575,7 @@
     el.addFolder.addEventListener("click", () => { if (!remote.host || remote.busy || extractionRunning) return; remote.editor.addPaths([remote.path]); report(`已加入远端目录：${remote.path}`, "success"); });
     el.toggle.addEventListener("click", () => setOpen(!el.section.open));
     el.modeOpen.addEventListener("click", () => setOpen(true));
+    el.watchTask.addEventListener("click", () => watchActiveTask().catch((error) => toast(error.message, "error")));
     el.section.addEventListener("toggle", () => el.toggle.setAttribute("aria-expanded", String(el.section.open)));
     document.getElementById("remote-return").addEventListener("click", () => { setOpen(false); WorkspaceLayout.reveal(elements.startButton); });
     for (const radio of document.querySelectorAll('[name="extract-mode"]')) radio.addEventListener("change", () => { if (radio.checked) setMode(radio.value); });
@@ -525,6 +583,7 @@
     observer.observe(elements.startButton, { attributes: true, attributeFilter: ["disabled"] });
     updateSelection();
     loadHosts();
+    watchActiveTask(true).catch(() => {});
   }
 
   window.addEventListener("DOMContentLoaded", init);

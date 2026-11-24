@@ -42,6 +42,7 @@ from .website_auth import (
     normalize_website_origin,
 )
 from .process_utils import background_process_options
+from .progress import report_progress
 
 
 MAX_WEBSITE_BYTES = 2 * 1024 * 1024
@@ -2608,6 +2609,7 @@ class NetdiskWebController:
 
     def scan(self, data: Mapping[str, Any]) -> Dict[str, object]:
         source_url = str(data.get("url", "")).strip()
+        report_progress("检查网页缓存")
         force_refresh = data.get("force_refresh") is True
         persisted_cache = (
             None if force_refresh else self.history.cached_scan(source_url)
@@ -2621,7 +2623,9 @@ class NetdiskWebController:
             archive_passwords = persisted_cache.archive_passwords
             cached_at = persisted_cache.cached_at
         else:
+            report_progress("读取网页内容")
             website = self.fetcher.fetch(source_url)
+            report_progress("识别网盘链接和提取码")
             links = extract_baidu_netdisk_links(website.content)
             archive_passwords = extract_archive_passwords(website.content)
             scan_id = uuid.uuid4().hex
@@ -2875,6 +2879,11 @@ class NetdiskWebController:
                 "total": len(links),
             }
         )
+
+    def active_task_id(self) -> str:
+        with self._lock:
+            task = self._current_task
+            return task.task_id if task and task.status in ("preparing", "running") else ""
 
     def get_task(self, task_id: str, after: int = 0) -> Dict[str, object]:
         with self._lock:

@@ -28,6 +28,8 @@ async function main() {
     await page.route("**/*", (route) => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
     await page.goto(origin);
     await page.waitForFunction(() => applicationStarted && NasIntegration.enabled);
+    assert.equal(await page.locator("#workspace-location").innerText(), "飞牛 NAS");
+    assert.equal(await page.locator("#extract-execution-place").textContent(), "运行位置：飞牛 NAS");
     assert.deepEqual(await page.evaluate(() => [window.isSecureContext, typeof crypto.randomUUID]), [false, "undefined"]);
     await page.evaluate(({ organize, organize_share }) => {
       switchFeature("tools");
@@ -47,11 +49,18 @@ async function main() {
     await page.evaluate(() => switchFeature("extract"));
     await page.evaluate((folder) => folderEditors.extract.setValues([folder]), data.organize);
     await page.locator('.picker-button[data-target="target-path"]').click();
-    await page.getByRole("dialog").waitFor();
+    await page.locator("#workspace-browser").waitFor();
     await page.waitForFunction((start) => document.querySelector('.nas-path-navigation input')?.value === start, data.browse_start);
-    await page.getByRole("button", { name: "上级", exact: true }).click();
+    const filter = page.getByRole("searchbox", { name: "筛选当前目录" });
+    await filter.fill("没有这样的目录");
+    await page.locator("#workspace-browser").getByText("没有匹配的项目").waitFor();
+    await filter.fill("网页选择");
+    assert.equal(await page.locator("#workspace-browser").getByRole("button", { name: /网页选择测试目录/ }).count(), 1);
+    assert.equal(await page.locator("#workspace-browser").getByRole("button", { name: /整理测试/ }).count(), 0);
+    await page.getByRole("button", { name: "挂载目录", exact: true }).click();
     await page.getByRole("button", { name: /下载目录/ }).click();
-    await page.getByRole("dialog").getByRole("button", { name: /网页选择测试目录/ }).click();
+    await page.waitForFunction(() => document.querySelector(".nas-path-filter")?.value === "");
+    await page.locator("#workspace-browser").getByRole("button", { name: /网页选择测试目录/ }).click();
     await page.getByRole("button", { name: "使用当前目录", exact: true }).click();
     await page.waitForFunction((folder) => folderEditors.extract.values.includes(folder), data.folder);
     assert.ok(!writes.includes("/api/pick"), "NAS 浏览目录不得调用本机选择窗口");
@@ -59,23 +68,34 @@ async function main() {
     await page.evaluate(() => switchFeature("cleanup"));
     await page.waitForFunction(() => loadedFeatures.has("cleanup"));
     await page.evaluate(() => { folderEditors.cleanup.setValues([folderEditors.extract.values.at(-1)]); pickLocalJunkSamples(); });
-    await page.getByRole("dialog").waitFor();
-    await page.getByRole("dialog").getByText("垃圾样本.txt", { exact: true }).click();
+    await page.locator("#workspace-browser").waitFor();
+    await page.locator("#workspace-browser").getByText("垃圾样本.txt", { exact: true }).click();
     await page.getByRole("button", { name: "学习选中文件", exact: true }).click();
     await page.waitForFunction(() => !cleanupBusy);
     assert.ok(writes.includes("/api/nas/learn-samples"));
     assert.ok(!writes.includes("/api/cleanup/library/pick-samples"));
     assert.ok(!writes.includes("/api/cleanup/clean"));
+    if (!(await page.locator("#junk-library-panel").evaluate((panel) => panel.open))) {
+      await page.locator("#junk-library-panel > summary").press("Enter");
+    }
+    const quarantineTab = page.locator("#library-quarantine-tab");
+    if (await quarantineTab.isVisible()) await quarantineTab.click();
+    await page.locator("#open-quarantine-button").click();
+    const quarantine = page.locator("#workspace-browser").getByRole("region", { name: "浏览目录" });
+    await quarantine.getByText("已隔离样本.txt", { exact: true }).waitFor();
+    assert.equal(await quarantine.getByRole("button", { name: "使用选中文件" }).count(), 0);
+    assert.ok(!writes.includes("/api/cleanup/quarantine/open"));
+    await quarantine.getByRole("button", { name: "收起浏览", exact: true }).click();
     await page.evaluate(() => switchFeature("extract"));
     const output = path.join(root, "build/ui-check");
     fs.mkdirSync(output, { recursive: true });
     for (const width of [1440, 1280, 900, 640, 360]) {
       await page.setViewportSize({ width, height: 800 });
       await page.locator('.picker-button[data-target="target-path"]').click();
-      await page.getByRole("dialog").waitFor();
-      await page.waitForFunction(() => !document.querySelector('.nas-path-dialog [role="status"]').textContent.startsWith("正在读取"));
+      await page.locator("#workspace-browser").waitFor();
+      await page.waitForFunction(() => !document.querySelector('.workspace-path-browser [role="status"]').textContent.startsWith("正在读取"));
       const issues = await page.evaluate(() => {
-        const dialog = document.querySelector(".nas-path-dialog");
+        const dialog = document.querySelector(".workspace-path-browser");
         const box = dialog.getBoundingClientRect();
         return { horizontal: dialog.scrollWidth > dialog.clientWidth + 1, outside: box.left < 0 || box.right > innerWidth + 1 };
       });

@@ -42,8 +42,8 @@ async function main() {
     assert.equal(await page.locator("#start-button").evaluate((element) => element.closest(".extraction-input-panel") !== null), true);
     assert.equal(await page.locator("#target-path-editor").evaluate((element) => element.closest(".extraction-input-panel") !== null), true);
     assert.equal(await page.locator(".task-queue-section").evaluate((element) => element.parentElement.classList.contains("extraction-secondary-tools")), true);
-    assert.equal(await page.locator("#extraction-history-panel").evaluate((element) => element.parentElement.classList.contains("extraction-secondary-tools")), true);
-    assert.equal(await page.locator("[data-secondary-panel][open]").count(), 0);
+    assert.equal(await page.locator("#extraction-history-panel").evaluate((element) => Boolean(element.closest("#workspace-records"))), true);
+    assert.equal(await page.locator("[data-extraction-tool-panel]:visible").count(), 0);
     const settings = await page.evaluate(() => readSettings());
     const output = path.join(root, "build/ui-check");
     fs.mkdirSync(output, { recursive: true });
@@ -58,41 +58,58 @@ async function main() {
           return { x: bounds.x, y: bounds.y, right: bounds.right, bottom: bounds.bottom, height: bounds.height };
         };
         return {
-          left: rectangle(".extraction-input-panel"), right: rectangle(".extraction-workspace > .task-panel"),
-          history: rectangle("#extraction-history-panel"), settings: rectangle("#extraction-settings-panel"),
-          tools: rectangle(".extraction-secondary-tools"),
-          controls: Object.fromEntries(["#start-button", "#cancel-button", "#target-path", "#target-path-add-input", "#target-path-editor .extension-add-button", "#target-path-editor .picker-button", "#progress-label", "#summary-total", "#summary-success", "#summary-failed", "#event-log", ".task-queue-section > summary", "#extraction-history-panel > summary", "#extraction-settings-panel > summary", "#monitor-settings-panel > summary"].map((selector) => [selector, rectangle(selector)])),
+          left: rectangle(".extraction-input-panel"), right: rectangle("#workspace-records"),
+          history: rectangle('[data-extraction-tool][aria-controls="extraction-history-panel"]'),
+          settings: rectangle('[data-extraction-tool][aria-controls="extraction-settings-panel"]'),
+          controls: Object.fromEntries(["#start-button", "#cancel-button", "#target-path", "#target-path-add-input", "#target-path-editor .extension-add-button", "#target-path-editor .picker-button", "#progress-label", "#summary-total", "#summary-success", "#summary-failed", "#event-log"].map((selector) => [selector, rectangle(selector)])),
           overflow: document.documentElement.scrollWidth > innerWidth + 1,
         };
       });
       const label = `${viewport.width}×${viewport.height}`;
       assert.equal(layout.overflow, false, `${label} 不能横向溢出`);
       if (viewport.width > 1100) {
-        assert.ok(Math.abs(layout.left.y - layout.right.y) < 1, `${label} 左右面板应顶部对齐`);
-        assert.ok(layout.left.right < layout.right.x, `${label} 执行操作在左，进度在右`);
+        assert.ok(Math.abs(layout.left.y - layout.right.y) < 1, `${label} 左右面板应顶部对齐：${JSON.stringify([layout.left, layout.right])}`);
+        assert.ok(layout.left.right <= layout.right.x + 1, `${label} 执行操作在左，进度在右`);
         for (const [selector, bounds] of Object.entries(layout.controls)) {
           assert.ok(bounds.y >= 0 && bounds.bottom <= viewport.height, `${label} 核心功能应同时在首屏：${selector} ${JSON.stringify(bounds)}`);
         }
       } else {
-        assert.ok(layout.right.y > layout.left.bottom, `${label} 窄屏应自动上下排列`);
+        assert.ok(layout.right.y >= layout.left.bottom - 1, `${label} 窄屏应自动上下排列`);
         assert.ok(Math.abs(layout.left.x - layout.right.x) < 1, `${label} 上下区块应左右对齐`);
       }
-      assert.ok(layout.tools.y > Math.max(layout.left.bottom, layout.right.bottom), `${label} 辅助入口不能挤占主工作区`);
-      assert.ok(layout.history.y >= layout.tools.y && layout.settings.y >= layout.tools.y, `${label} 历史和设置应集中在辅助入口中`);
+      assert.ok(layout.settings.y >= layout.left.y && layout.settings.y < layout.left.bottom, `${label} 设置应位于操作区`);
+      assert.ok(layout.history.y >= layout.right.y && layout.history.y < layout.right.bottom, `${label} 历史应位于进度区`);
       await page.screenshot({ path: path.join(output, `extraction-workspace-${viewport.width}.png`) });
     }
 
     // 运行期间仍保持同一布局，长日志只在右侧区域内部滚动。
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    for (const id of ["extraction-history-panel", "extraction-settings-panel", "monitor-settings-panel"]) {
-      await page.locator(`#${id} > summary`).click();
-      const expansion = await page.locator(`#${id}`).evaluate((element) => ({ open: element.open, width: element.getBoundingClientRect().width, parent: element.parentElement.getBoundingClientRect().width, padding: parseFloat(getComputedStyle(element).paddingLeft), expected: parseFloat(getComputedStyle(document.querySelector(".extraction-input-panel")).paddingLeft) }));
-      assert.equal(expansion.open, true);
+    const settingsButton = page.locator('[data-extraction-tool][aria-controls="extraction-settings-panel"]');
+    await settingsButton.press("Enter");
+    await page.locator("#password-quick-add-input").fill("切换面板时保留的草稿");
+    const logHeight = await page.locator("#event-log").evaluate((node) => node.clientHeight);
+    for (const id of ["extraction-queue-panel", "extraction-history-panel", "monitor-settings-panel", "extraction-settings-panel"]) {
+      const button = page.locator(`[data-extraction-tool][aria-controls="${id}"]`);
+      await button.click();
+      assert.equal(await button.getAttribute("aria-expanded"), "true");
+      assert.equal(await page.locator("[data-extraction-tool-panel]:visible").count(), 1);
+      const expansion = await page.locator(`#${id}`).evaluate((element) => ({ width: element.getBoundingClientRect().width, parent: element.parentElement.getBoundingClientRect().width, padding: parseFloat(getComputedStyle(element).paddingLeft), expected: parseFloat(getComputedStyle(document.querySelector(".extraction-input-panel")).paddingLeft) }));
       assert.ok(Math.abs(expansion.width - expansion.parent) < 1, `${id} 展开后占满整行`);
       assert.ok(Math.abs(expansion.padding - expansion.expected) < 1, `${id} 展开后保持正常面板留白：${JSON.stringify(expansion)}`);
-      await page.locator(`#${id} > summary`).click();
     }
+    assert.equal(await page.locator("#event-log").evaluate((node) => node.clientHeight), logHeight);
+    assert.equal(await page.locator("#password-quick-add-input").inputValue(), "切换面板时保留的草稿");
+    await page.locator("#password-quick-add-input").clear();
+    await page.locator("#extraction-detail-return").press("Enter");
+    assert.equal(await settingsButton.evaluate((button) => document.activeElement === button), true);
+    assert.equal(await settingsButton.getAttribute("aria-expanded"), "false");
+    assert.equal(await page.locator("[data-extraction-tool-panel]:visible").count(), 0);
+    await settingsButton.press("Space");
+    await page.locator("#password-quick-add-input").focus();
+    await page.keyboard.press("Escape");
+    assert.equal(await settingsButton.getAttribute("aria-expanded"), "false");
+    assert.equal(await settingsButton.evaluate((button) => document.activeElement === button), true);
     await page.evaluate(() => {
       clearLog();
       elements.logAutoFollow.checked = false;
@@ -121,7 +138,7 @@ async function main() {
     await page.waitForFunction(() => !extractionRunning && elements.summarySuccess.textContent === "1" && elements.taskState.textContent === "全部完成");
     assert.equal(fs.existsSync(path.join(data.archives, "test", "extracted.txt")), true);
     assert.equal(fs.existsSync(path.join(disabled, "不应解压.7z")), true);
-    assert.equal(await page.locator("#extraction-settings-panel").evaluate((element) => element.open), false);
+    assert.equal(await page.locator("#extraction-settings-panel").isVisible(), false);
     await page.reload();
     await page.waitForFunction(() => applicationStarted);
     assert.deepEqual(await page.evaluate(() => readSettings()), settings);

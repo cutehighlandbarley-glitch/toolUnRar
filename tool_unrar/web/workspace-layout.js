@@ -3,6 +3,10 @@ const WorkspaceLayout = (() => {
   let initialized = false;
   let viewportFrame = 0;
   const fittedPanels = [];
+  const splitViewport = window.matchMedia("(min-width: 960px)");
+  const extractionToolButtons = [...document.querySelectorAll("[data-extraction-tool]")];
+  const extractionDetails = document.getElementById("extraction-details");
+  const extractionDetailReturn = document.getElementById("extraction-detail-return");
 
   function visibleChildren(node) {
     return [...node.children].filter((child) => child.getClientRects().length);
@@ -29,7 +33,7 @@ const WorkspaceLayout = (() => {
     return height;
   }
 
-  function registerPanel(workspaceSelector, panelSelector, listSelector, auxiliarySelector = "") {
+  function registerPanel(workspaceSelector, panelSelector, listSelector) {
     const workspace = document.querySelector(workspaceSelector);
     const panel = workspace?.querySelector(panelSelector);
     const list = panel?.querySelector(listSelector);
@@ -38,25 +42,23 @@ const WorkspaceLayout = (() => {
     list.classList.add("viewport-list");
     if (!list.hasAttribute("tabindex")) list.tabIndex = 0;
     for (let parent = list.parentElement; parent !== panel; parent = parent.parentElement) parent.classList.add("viewport-list-host");
-    fittedPanels.push({ workspace, panel, list, auxiliary: auxiliarySelector ? workspace.querySelector(auxiliarySelector) : null });
+    fittedPanels.push({ workspace, panel, list });
   }
 
   function refreshViewport() {
     if (!initialized || viewportFrame) return;
     viewportFrame = requestAnimationFrame(() => {
       viewportFrame = 0;
-      for (const { workspace, panel, list, auxiliary } of fittedPanels) {
+      for (const { workspace, panel, list } of fittedPanels) {
         if (!workspace.getClientRects().length) continue;
-        if (innerWidth <= 1100) {
+        if (!splitViewport.matches) {
           panel.removeAttribute("data-viewport-fit");
           panel.style.removeProperty("--workspace-panel-height");
           continue;
         }
         panel.dataset.viewportFit = "true";
         // 使用文档坐标，不随页面滚动改变高度；只测量控件，不遍历结果列表。
-        const reserve = auxiliary && !auxiliary.querySelector(":scope > details[open]")
-          ? auxiliary.getBoundingClientRect().height + numeric(getComputedStyle(workspace), "rowGap") : 0;
-        const available = innerHeight - (workspace.getBoundingClientRect().top + scrollY) - 16 - reserve;
+        const available = innerHeight - (panel.getBoundingClientRect().top + scrollY) - 16;
         // 过矮窗口或主动展开详情时允许整页滚动，绝不把结果和按钮裁掉。
         const height = `${Math.ceil(Math.max(available, measureControls(panel, list) + 220))}px`;
         if (panel.style.getPropertyValue("--workspace-panel-height") !== height) {
@@ -71,12 +73,11 @@ const WorkspaceLayout = (() => {
     window.addEventListener("resize", refreshViewport);
     document.addEventListener("toggle", refreshViewport, true);
     const observer = new ResizeObserver(refreshViewport);
-    for (const node of document.querySelectorAll(".hero, .mode-selector, #connection-banner, #toast-region")) observer.observe(node);
-    for (const { panel, list, auxiliary } of fittedPanels) {
+    for (const node of document.querySelectorAll(".hero, .workspace-entry, #workspace-browser, #ssh-workspace-settings, #connection-banner, #toast-region")) observer.observe(node);
+    for (const { panel, list } of fittedPanels) {
       for (let current = list; current !== panel; current = current.parentElement) {
         for (const sibling of current.parentElement.children) if (sibling !== current) observer.observe(sibling);
       }
-      if (auxiliary) observer.observe(auxiliary);
     }
   }
 
@@ -93,42 +94,48 @@ const WorkspaceLayout = (() => {
     return label;
   }
 
-  function arrangeAuxiliaryTools() {
-    const netdisk = document.querySelector(".netdisk-workspace");
-    const side = netdisk?.querySelector(".netdisk-side-column");
-    const task = side?.querySelector(".netdisk-task-panel");
-    const connector = document.getElementById("netdisk-connection-panel");
-    if (netdisk && task && connector) {
-      const tools = document.createElement("section");
-      tools.className = "workspace-secondary-tools netdisk-secondary-tools";
-      tools.setAttribute("aria-label", "网盘连接与历史，按需展开");
-      tools.append(connector, ...task.querySelectorAll(":scope > .netdisk-history"));
-      netdisk.append(task, tools);
-      side.remove();
-      task.querySelector(".step-number").textContent = "02";
-      connector.querySelector(".step-number").textContent = "03";
-    }
-    for (const [workspaceSelector, panelId, className] of [
-      [".folder-tools-workspace", "batch-tools-panel", "folder-secondary-tools"],
-      [".cleanup-workspace", "junk-library-panel", "cleanup-secondary-tools"],
+  function arrangeRecords() {
+    // 同一侧栏接管现有节点，保留每个列表的筛选、选择和滚动状态。
+    const records = (name) => document.querySelector(`[data-workspace-records="${name}"]`);
+    const cleanup = document.querySelector(".cleanup-results-panel");
+    const extract = document.querySelector(".extraction-workspace > .task-panel");
+    const tools = document.querySelector(".folder-tool-results");
+    const netdisk = document.querySelector(".netdisk-task-panel");
+
+    records("extract").append(extract, document.getElementById("extraction-history-panel"));
+    extract.querySelector(".live-log-section").before(document.getElementById("monitor-progress"));
+    records("extract").append(document.querySelector(".monitor-events:has(#monitor-event-list)"));
+
+    records("cleanup").append(cleanup);
+    const logPanel = document.getElementById("library-logs-panel");
+    const cleanupLog = document.createElement("details");
+    cleanupLog.className = "workspace-record-disclosure";
+    const summary = document.createElement("summary");
+    const count = document.createElement("span");
+    count.id = "library-log-tab-count";
+    summary.append("清理记录 ", count);
+    cleanupLog.append(summary, logPanel);
+    records("cleanup").append(cleanupLog, document.querySelector(".quarantine-management-logs"));
+
+    records("tools").append(tools);
+    const preview = document.getElementById("folder-tool-list");
+    preview.before(document.getElementById("local-tools-progress"), document.getElementById("file-analysis-progress"));
+    records("tools").append(document.getElementById("local-history-list").closest("details"));
+
+    records("netdisk").append(netdisk);
+    netdisk.querySelector(".netdisk-record-heading").before(document.getElementById("netdisk-scan-progress"));
+    records("netdisk").append(...netdisk.querySelectorAll(":scope > .netdisk-history"));
+
+    for (const [container, id] of [
+      [".cleanup-workspace > .configuration-panel", "junk-library-panel"],
+      [".folder-tools-workspace > .configuration-panel", "batch-tools-panel"],
+      [".netdisk-scan-panel", "netdisk-connection-panel"],
     ]) {
-      const workspace = document.querySelector(workspaceSelector);
-      const panel = document.getElementById(panelId);
-      if (!workspace || !panel) continue;
-      const tools = document.createElement("section");
-      tools.className = `workspace-secondary-tools ${className}`;
-      tools.setAttribute("aria-label", "辅助功能，按需展开");
-      if (className === "folder-secondary-tools") {
-        const settings = document.getElementById("folder-processing-settings");
-        if (settings) {
-          // 设置移到整行入口后仍属于原表单，已有值和事件不变。
-          for (const control of settings.querySelectorAll("input, select, textarea, button")) control.setAttribute("form", "folder-tool-form");
-          tools.append(settings);
-        }
-      }
-      tools.append(panel);
-      workspace.append(tools);
+      const disclosure = document.getElementById(id);
+      disclosure.classList.add("workspace-inline-tool");
+      document.querySelector(container).append(disclosure);
     }
+    document.querySelector(".netdisk-side-column").remove();
   }
 
   function collapsePanel(selector, id, headingSelector = ":scope > .section-heading") {
@@ -217,10 +224,71 @@ const WorkspaceLayout = (() => {
 
   function reveal(element, options = {}) {
     if (!element) return;
+    const records = element.closest("[data-workspace-records]");
+    if (records?.hidden) WorkspaceActivity.showRecords(records.dataset.workspaceRecords);
     for (let parent = element; parent; parent = parent.parentElement) {
       if (parent.tagName === "DETAILS") parent.open = true;
+      if (parent.hasAttribute("data-extraction-tool-panel")) selectExtractionTool(parent.id);
     }
     element.scrollIntoView({ behavior: "smooth", block: "start", ...options });
+  }
+
+  function selectExtractionTool(panelId) {
+    for (const button of extractionToolButtons) {
+      const panel = document.getElementById(button.getAttribute("aria-controls"));
+      const active = panel.id === panelId;
+      button.setAttribute("aria-expanded", String(active));
+      panel.hidden = !active;
+    }
+    extractionDetailReturn.hidden = !document.getElementById(panelId)?.closest("#extraction-details");
+  }
+
+  function closeExtractionTool() {
+    const trigger = extractionToolButtons.find((button) => button.getAttribute("aria-expanded") === "true");
+    selectExtractionTool("");
+    if (trigger) {
+      trigger.focus({ preventScroll: true });
+      trigger.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  function bindExtractionTools() {
+    // 展开原表单和记录，收起后回到触发位置。
+    for (const button of extractionToolButtons) {
+      const panelId = button.getAttribute("aria-controls");
+      const panel = document.getElementById(panelId);
+      const heading = panel.firstElementChild;
+      const title = document.getElementById(panel.getAttribute("aria-labelledby"));
+      title.tabIndex = -1;
+      const close = document.createElement("button");
+      close.type = "button";
+      close.className = "extraction-tool-link extraction-tool-close";
+      close.textContent = "收起";
+      close.addEventListener("click", closeExtractionTool);
+      (heading.querySelector(".heading-actions, .history-actions") || heading).append(close);
+      button.addEventListener("click", () => {
+        if (button.getAttribute("aria-expanded") === "true") {
+          closeExtractionTool();
+        } else {
+          reveal(heading, { block: "nearest" });
+          title.focus({ preventScroll: true });
+        }
+      });
+    }
+    extractionDetailReturn.addEventListener("click", closeExtractionTool);
+    document.getElementById("file-workspace").addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !event.defaultPrevented && event.target.closest("[data-extraction-tool-panel], #extraction-detail-return")) {
+        event.preventDefault();
+        closeExtractionTool();
+      }
+    });
+    extractionDetails.append(document.getElementById("remote-section"));
+  }
+
+  function setLocation(label) {
+    const badge = document.getElementById("workspace-location");
+    badge.textContent = label;
+    badge.title = label;
   }
 
   function initialize() {
@@ -235,9 +303,6 @@ const WorkspaceLayout = (() => {
       status.classList.add("workspace-status");
       status.title = "当前状态，仅作提示，不是操作按钮";
     }
-    collapsePanel(".extraction-workspace .configuration-panel", "extraction-settings-panel");
-    collapsePanel(".extraction-history", "extraction-history-panel", ":scope > .history-heading");
-    collapsePanel(".monitor-panel", "monitor-settings-panel");
     collapsePanel(".cleanup-library-panel", "junk-library-panel");
     collapsePanel(".netdisk-connector-panel", "netdisk-connection-panel");
     collapsePanel(".local-tools-panel", "batch-tools-panel");
@@ -275,31 +340,19 @@ const WorkspaceLayout = (() => {
         }
       });
     }
-    // 主操作并排展示；队列、历史、密码和监控汇成一排入口，展开时才占用整行。
-    const queue = document.querySelector(".task-queue-section");
-    const workspace = document.querySelector(".extraction-workspace");
-    const history = document.getElementById("extraction-history-panel");
-    const settings = document.getElementById("extraction-settings-panel");
-    const monitor = document.getElementById("monitor-settings-panel");
-    if (workspace && history && settings && monitor && queue) {
-      const tools = document.createElement("section");
-      tools.className = "extraction-secondary-tools";
-      tools.setAttribute("aria-label", "解压辅助功能，按需展开");
-      history.classList.add("panel");
-      tools.append(queue, history, settings, monitor, document.getElementById("remote-section"));
-      workspace.append(tools);
-    }
+    bindExtractionTools();
     document.addEventListener("change", refresh);
-    arrangeAuxiliaryTools();
-    registerPanel(".cleanup-workspace", ".cleanup-results-panel", "#cleanup-candidate-list");
-    registerPanel(".extraction-workspace", ":scope > .task-panel", "#event-log", ".extraction-secondary-tools");
-    registerPanel(".folder-tools-workspace", ".folder-tool-results", "#folder-tool-list", ".folder-secondary-tools");
-    registerPanel(".netdisk-workspace", ".netdisk-scan-panel", "#netdisk-link-list", ".netdisk-secondary-tools");
-    registerPanel(".netdisk-workspace", ".netdisk-task-panel", "#netdisk-task-log", ".netdisk-secondary-tools");
+    arrangeRecords();
+    registerPanel('[data-workspace-records="cleanup"]', ".cleanup-results-panel", "#cleanup-candidate-list");
+    registerPanel('[data-workspace-records="extract"]', ".task-panel", "#event-log");
+    registerPanel('[data-workspace-records="tools"]', ".folder-tool-results", "#folder-tool-list");
+    registerPanel(".netdisk-workspace", ".netdisk-scan-panel", "#netdisk-link-list");
+    registerPanel('[data-workspace-records="netdisk"]', ".netdisk-task-panel", "#netdisk-task-log");
     observeViewport();
     refreshViewport();
     refresh();
   }
 
-  return { initialize, reveal, refresh, refreshViewport };
+  return { initialize, reveal, refresh, refreshViewport, setLocation,
+    get location() { return document.getElementById("workspace-location").textContent; } };
 })();

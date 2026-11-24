@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import errno
 import hmac
+import http.client
 import json
 import os
 import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -111,11 +114,11 @@ from .backups import LocalBackups
 from .failure_reasons import classify_failure
 from .workflows import OutputWorkflow
 from .path_selection import PathExclusions, disabled_paths_from_data
+from .ssh_workspace import PROXY_PATH, SESSION_COOKIE_NAME, SSH_WORKSPACE_API, WORKSPACE_API_VERSION, SshWorkspaces, WorkspaceDisconnected, WorkspaceSessionExpired
 
 
 WEB_DIRECTORY = Path(__file__).resolve().parent / "web"
 MAX_REQUEST_BYTES = 1024 * 1024
-SESSION_COOKIE_NAME = "tool_unrar_session"
 
 
 class WebAppError(RuntimeError):
@@ -128,6 +131,45 @@ class TaskConflictError(WebAppError):
 
 class PathPickerError(WebAppError):
     """系统路径选择框不可用时抛出的异常。"""
+
+
+def browse_local_paths(value: str, kind: str) -> Dict[str, Any]:
+    """列出当前系统可访问的目录，供页面内的路径选择使用。"""
+
+    if kind not in ("directory", "file"):
+        raise ValueError("请选择文件或目录")
+    if not value:
+        list_drives = getattr(os, "listdrives", None)
+        roots = list_drives() if os.name == "nt" and list_drives else [Path.home().anchor or os.sep]
+        return {"path": "", "parent": "", "entries": [
+            {"name": root, "path": root, "is_directory": True} for root in roots
+        ]}
+    if value.startswith(("\\\\.\\", "\\\\?\\")) or any(ord(character) < 32 for character in value):
+        raise ValueError("请输入普通的文件夹路径")
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        raise ValueError("请输入完整的文件夹路径")
+    path = path.resolve(strict=True)
+    if path.is_file():
+        path = path.parent
+    if not path.is_dir():
+        raise ValueError("目录不存在或无法读取")
+    entries = []
+    truncated = False
+    with os.scandir(path) as children:
+        for index, child in enumerate(children):
+            if len(entries) >= 1000 or index >= 5000:
+                truncated = True
+                break
+            try:
+                directory = child.is_dir()
+                if directory or (kind == "file" and child.is_file()):
+                    entries.append({"name": child.name, "path": child.path, "is_directory": directory})
+            except OSError:
+                continue
+    entries.sort(key=lambda entry: (not entry["is_directory"], entry["name"].casefold()))
+    return {"path": str(path), "parent": "" if path == path.parent else str(path.parent),
+            "entries": entries, "truncated": truncated}
 
 
 def settings_to_web_mapping(settings: AppSettings) -> Dict[str, Any]:
@@ -289,6 +331,7 @@ class WebTaskController:
         )
         self._current_task: Optional[TaskState] = None
         self._lock = threading.Lock()
+        self._local_action_running = False
         self._backend_probe_lock = threading.Lock()
         self._password_statistics_lock = threading.Lock()
         self._password_statistics: Optional[PasswordStatistics] = None
@@ -590,6 +633,8 @@ class WebTaskController:
         """统一创建网页手动任务和监控任务。"""
 
         with self._lock:
+            if not allow_queue and self._local_action_running:
+                raise TaskConflictError("已有文件整理正在运行，请等待完成")
             if not allow_queue and self._current_task is not None and self._current_task.status in (
                 "preparing",
                 "running",
@@ -614,7 +659,7 @@ class WebTaskController:
     def _dispatch_locked(self) -> None:
         """持有控制器锁时启动下一项，始终只允许一个文件处理任务运行。"""
 
-        if self._queue_stopped or not self._pending or (self._current_task is not None and self._current_task.status in ("preparing", "running", "paused", "pausing")):
+        if self._local_action_running or self._queue_stopped or not self._pending or (self._current_task is not None and self._current_task.status in ("preparing", "running", "paused", "pausing")):
             return
         task, settings, plan = self._pending.popleft()
         self._current_task = task
@@ -634,12 +679,20 @@ class WebTaskController:
             return {**self.queue.overview(), "active_task_id": active.task_id if active is not None and active.status in ("preparing", "running", "paused", "pausing") else "", "stopped": self._queue_stopped}
 
     def local_action(self, action):
-        """文件修改与任务启动共享门锁，避免两个入口同时整理同一批文件。"""
+        """文件修改期间阻止其他处理，进度和配置读取仍可并行。"""
 
         with self._lock:
+            if self._local_action_running:
+                raise TaskConflictError("已有文件整理正在运行，请等待完成")
             if self._current_task is not None and self._current_task.status in ("preparing", "running", "paused", "pausing"):
                 raise TaskConflictError("请先完成或停止解压任务，再执行文件整理或撤销")
+            self._local_action_running = True
+        try:
             return action()
+        finally:
+            with self._lock:
+                self._local_action_running = False
+                self._dispatch_locked()
 
     def remember_website_passwords(self, url: str, values: Sequence[str]) -> None:
         settings = self.get_settings_model()
@@ -661,6 +714,8 @@ class WebTaskController:
             task = self._current_task
             if task is None or task.task_id != task_id or task.status not in ("preparing", "running", "pausing", "paused"):
                 raise ValueError("当前没有可暂停的任务")
+            if task.pause_gate.requested.is_set():
+                return task.snapshot()
             task.pause_gate.requested.set()
             task.set_status("pausing")
             self.queue.state(task.queue_id, "pausing")
@@ -722,8 +777,10 @@ class WebTaskController:
     def _run_task(self, task: TaskState, settings: AppSettings, plan=None) -> None:
         try:
             self._history.start_run(task.task_id, settings.scan_targets)
-            task.set_status("running")
-            self.queue.state(task.queue_id, "running")
+            with self._lock:
+                if task.status == "preparing":
+                    task.set_status("running")
+                    self.queue.state(task.queue_id, "running")
             backend = self._backend_factory(settings.seven_zip_path)
             password_book = PasswordBook.from_file(
                 settings.password_file,
@@ -773,10 +830,12 @@ class WebTaskController:
 
     def _wait_at_boundary(self, task: TaskState) -> bool:
         def paused():
-            task.set_status("paused")
-            self.queue.state(task.queue_id, "paused")
-            task.append_event({"kind": "task_paused", "message": "任务已暂停，当前文件已处理完成"})
-        return task.pause_gate.wait(task.cancellation, paused)
+            with self._lock:
+                if task.status == "pausing" and task.pause_gate.requested.is_set() and not task.cancellation.is_cancelled:
+                    task.set_status("paused")
+                    self.queue.state(task.queue_id, "paused")
+                    task.append_event({"kind": "task_paused", "message": "任务已暂停，当前文件已处理完成"})
+        return task.pause_gate.wait(lambda: task.cancellation.is_cancelled, paused)
 
     def _record_event(self, task: TaskState, event: ExtractionEvent) -> None:
         """同步实时事件，并把每个压缩包的最终结果写入数据库。"""
@@ -1249,7 +1308,7 @@ class CleanupWebController:
         self,
         file_paths: Sequence[str],
     ) -> Dict[str, object]:
-        """批量学习系统文件选择框返回的本地文件，不移动原文件。"""
+        """批量学习选中的本地文件，不移动原文件。"""
 
         if len(file_paths) > MAX_JUNK_SAMPLE_FILES:
             raise ValueError(
@@ -1717,17 +1776,21 @@ class NativeDirectoryOpener:
 class RemoteTask:
     """远端解压后台任务：缓冲事件供页面按序号增量读取。"""
 
-    def __init__(self, task_id: Optional[str] = None, host_id: str = "") -> None:
+    ACTIVE_STATES = ("running", "pausing", "paused")
+
+    def __init__(self, task_id: Optional[str] = None, host_id: str = "", execution_host: str = "") -> None:
         self.task_id = task_id or uuid.uuid4().hex
         self.host_id = host_id
+        self.execution_host = execution_host
         self.created_at = time.time()
         self.events: List[Dict[str, Any]] = []
         self.sequence = 0
         self.status = "running"
         self.error = ""
         self.cancel = threading.Event()
+        self.pause_gate = PauseGate()
         self.thread: Optional[threading.Thread] = None
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self.summary = {"total": 0, "succeeded": 0, "failed": 0, "cancelled": 0}
 
     def emit(self, event: Dict[str, Any]) -> None:
@@ -1757,14 +1820,39 @@ class RemoteTask:
             elif kind == "remote_cancelled":
                 self.status = "cancelled"
 
-    def snapshot(self, after: int = 0) -> Dict[str, Any]:
+    def set_paused(self, pause: bool) -> Dict[str, Any]:
+        with self._lock:
+            if self.status not in self.ACTIVE_STATES or self.cancel.is_set():
+                raise RemoteError("当前任务已结束或正在停止")
+            if pause and self.status == "running":
+                self.pause_gate.requested.set()
+                self.status = "pausing"
+                self.emit({"type": "remote_pausing", "message": "当前压缩包完成后暂停"})
+            elif not pause and self.status in ("paused", "pausing"):
+                self.pause_gate.requested.clear()
+                self.status = "running"
+                self.emit({"type": "remote_resumed", "message": "已继续远端解压"})
+            return self.snapshot(self.sequence)
+
+    def wait_at_boundary(self) -> bool:
+        def paused() -> None:
+            with self._lock:
+                if self.status == "pausing" and self.pause_gate.requested.is_set() and not self.cancel.is_set():
+                    self.status = "paused"
+                    self.emit({"type": "remote_paused", "message": "任务已暂停"})
+        return self.pause_gate.wait(self.cancel.is_set, paused)
+
+    def snapshot(self, after: Optional[int] = 0) -> Dict[str, Any]:
         with self._lock:
             return {
                 "task_id": self.task_id,
+                "host_id": self.host_id,
+                "execution_host": self.execution_host,
                 "status": self.status,
+                "cancelling": self.cancel.is_set() and self.status in self.ACTIVE_STATES,
                 "error": self.error,
                 "summary": dict(self.summary),
-                "events": [event for event in self.events if event["sequence"] > after],
+                "events": [] if after is None else [event for event in self.events if event["sequence"] > after],
             }
 
 
@@ -1909,14 +1997,15 @@ class RemoteWebController:
             password_origin_url=settings.password_origin_url if settings else "",
             scan_roots=tuple(str(item) for item in folders),
         )
-        task = RemoteTask(submission_id or None, host.host_id)
+        identity = "{0}@{1}:{2}".format(host.username, host.address, host.port)
+        task = RemoteTask(submission_id or None, host.host_id, identity)
         with self._lock:
             if submission_id in self._tasks:
                 existing = self._tasks[submission_id]
                 if existing.host_id != host.host_id:
                     raise RemoteError("任务提交编号已经用于另一台服务器")
                 return {"task_id": existing.task_id, "status": existing.status}
-            if any(item.status == "running" and item.host_id == host.host_id for item in self._tasks.values()):
+            if any(item.status in RemoteTask.ACTIVE_STATES and item.host_id == host.host_id for item in self._tasks.values()):
                 raise RemoteError("该服务器已有远端解压任务，请等待完成后再开始")
             self._tasks[task.task_id] = task
             self._prune_locked()
@@ -1954,7 +2043,7 @@ class RemoteWebController:
                 task.emit(event)
 
             try:
-                history_call("start_run", task.task_id, [*folders, *paths], execution_host="{0}@{1}:{2}".format(host.username, host.address, host.port))
+                history_call("start_run", task.task_id, [*folders, *paths], execution_host=identity)
                 selected = [str(item) for item in paths]
                 if folders:
                     task.emit(
@@ -1988,6 +2077,7 @@ class RemoteWebController:
                     options,
                     emit=record_event,
                     cancel=task.cancel,
+                    before_archive=task.wait_at_boundary,
                 )
                 interrupted = bool(task.cancel.is_set() or (terminal and terminal.get("type") == "remote_cancelled"))
                 summary = BatchSummary(tuple(history_results), tuple(history_warnings), interrupted=interrupted)
@@ -2030,10 +2120,29 @@ class RemoteWebController:
         task = self._task(task_id)
         return task.snapshot(max(0, int(after)))
 
+    def active_tasks(self) -> Dict[str, Any]:
+        with self._lock:
+            tasks = sorted(self._tasks.values(), key=lambda task: task.created_at, reverse=True)
+        snapshots = [task.snapshot(after=None) for task in tasks]
+        return {"tasks": [snapshot for snapshot in snapshots if snapshot["status"] in RemoteTask.ACTIVE_STATES]}
+
+    def set_task_paused(self, task_id: str, paused: bool) -> Dict[str, Any]:
+        return self._task(task_id).set_paused(paused)
+
     def cancel_task(self, task_id: str) -> Dict[str, Any]:
         task = self._task(task_id)
         task.cancel.set()
         return task.snapshot()
+
+    def close(self) -> None:
+        with self._lock:
+            tasks = [task for task in self._tasks.values() if task.status in RemoteTask.ACTIVE_STATES]
+        for task in tasks:
+            task.cancel.set()
+        deadline = time.monotonic() + 10
+        for task in tasks:
+            if task.thread and task.thread.ident is not None and task.thread is not threading.current_thread():
+                task.thread.join(timeout=max(0, deadline - time.monotonic()))
 
     def _task(self, task_id: str) -> RemoteTask:
         with self._lock:
@@ -2050,7 +2159,7 @@ class RemoteWebController:
 
     def _prune_locked(self) -> None:
         while len(self._tasks) > self._keep_tasks:
-            finished = [task for task in self._tasks.values() if task.status != "running"]
+            finished = [task for task in self._tasks.values() if task.status not in RemoteTask.ACTIVE_STATES]
             if not finished:
                 break
             oldest = min(finished, key=lambda item: item.created_at)
@@ -2061,6 +2170,7 @@ class ToolUnRarHTTPServer(ThreadingHTTPServer):
     """携带应用状态和本机会话凭据的 HTTP 服务。"""
 
     daemon_threads = True
+    allow_reuse_address = os.name != "nt"
 
     def __init__(
         self,
@@ -2072,6 +2182,8 @@ class ToolUnRarHTTPServer(ThreadingHTTPServer):
         netdisk_controller: NetdiskWebController,
         session_token: str,
         remote_controller: Optional[RemoteWebController] = None,
+        *,
+        fallback_if_port_in_use: bool = False,
     ) -> None:
         self.controller = controller
         self.cleanup_controller = cleanup_controller
@@ -2079,6 +2191,7 @@ class ToolUnRarHTTPServer(ThreadingHTTPServer):
         self.folder_tools = folder_tools
         self.netdisk_controller = netdisk_controller
         self.remote_controller = remote_controller
+        self.ssh_workspaces = SshWorkspaces(remote_controller.store if remote_controller is not None else None)
         self.session_token = session_token
         self.path_picker = NativePathPicker
         self.desktop_activate = None
@@ -2087,13 +2200,35 @@ class ToolUnRarHTTPServer(ThreadingHTTPServer):
         self.file_analysis = None
         self.operation_progress = OperationProgress()
         self.nas_runtime = None
+        self.fallback_if_port_in_use = fallback_if_port_in_use
         super().__init__(address, ToolUnRarRequestHandler)
+
+    def server_bind(self) -> None:
+        # Windows 的地址复用允许新版与旧版同时监听，浏览器可能收到旧版响应。
+        if os.name == "nt":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        try:
+            super().server_bind()
+        except OSError as error:
+            host, port = self.server_address
+            conflict = error.errno == errno.EADDRINUSE or (
+                os.name == "nt" and getattr(error, "winerror", None) == errno.WSAEACCES
+            )
+            if not port or not conflict:
+                raise
+            if not self.fallback_if_port_in_use:
+                raise WebAppError(f"端口 {port} 无法独占监听，请关闭占用程序或指定其他端口") from error
+            self.server_address = (host, 0)
+            super().server_bind()
 
     def server_close(self) -> None:
         """关闭 HTTP 监听前先停止文件夹监控线程。"""
 
         self.folder_monitor.close()
         self.controller.cancel_current()
+        self.ssh_workspaces.close()
+        if self.remote_controller is not None:
+            self.remote_controller.close()
         if self.nas_runtime is not None:
             task = self.controller._current_task
             if task is not None and task.thread is not None and task.thread is not threading.current_thread():
@@ -2109,6 +2244,15 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
+        if parsed.path == SSH_WORKSPACE_API:
+            if self._require_authorization():
+                session_id = parse_qs(parsed.query).get("id", [""])[0]
+                self._send_json(HTTPStatus.OK, self.server.ssh_workspaces.overview(session_id))
+            return
+        if parsed.path.startswith(SSH_WORKSPACE_API + "/"):
+            if self._require_authorization():
+                self._forward_workspace(parsed.path, parsed.query)
+            return
         if parsed.path in ("/api/nas", "/api/nas/browse"):
             if not self._require_authorization():
                 return
@@ -2117,10 +2261,9 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
                 if parsed.path == "/api/nas":
                     payload = runtime.overview() if runtime else {"enabled": False}
                 else:
-                    if runtime is None:
-                        raise ValueError("当前不是 NAS 常驻模式")
                     query = parse_qs(parsed.query)
-                    payload = runtime.browse(query.get("path", [""])[0], query.get("kind", ["directory"])[0])
+                    browse = runtime.browse if runtime else browse_local_paths
+                    payload = browse(query.get("path", [""])[0], query.get("kind", ["directory"])[0])
                 self._send_json(HTTPStatus.OK, payload)
             except (OSError, ValueError) as error:
                 self._send_error_json(HTTPStatus.BAD_REQUEST, str(error))
@@ -2139,6 +2282,11 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
             except (CleanupError, OSError, ValueError) as error:
                 self._send_error_json(HTTPStatus.CONFLICT, str(error))
             return
+        if parsed.path == "/api/workspace-activity":
+            if self._require_authorization():
+                self._send_json(HTTPStatus.OK, {"operations": self.server.operation_progress.recent(),
+                    "transfer_task_id": self.server.netdisk_controller.active_task_id()})
+            return
         if parsed.path.startswith("/api/operation-progress/"):
             if not self._require_authorization():
                 return
@@ -2151,6 +2299,27 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
             except ValueError as error:
                 self._send_error_json(HTTPStatus.BAD_REQUEST, str(error))
             return
+        if parsed.path == "/api/backups/download":
+            if not self._require_authorization():
+                return
+            backup_id = parse_qs(parsed.query).get("id", [""])[0]
+            try:
+                source = self.server.controller.backups.open_download(backup_id)
+            except (OSError, ValueError) as error:
+                self._send_error_json(HTTPStatus.NOT_FOUND, str(error))
+                return
+            with source:
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Disposition", 'attachment; filename="{0}"'.format(backup_id))
+                self.send_header("Content-Length", str(os.fstat(source.fileno()).st_size))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                try:
+                    shutil.copyfileobj(source, self.wfile)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+            return
         if parsed.path in ("/api/queue", "/api/local-tools/history", "/api/backups"):
             if not self._require_authorization():
                 return
@@ -2162,7 +2331,7 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
             except Exception as error:
                 self._send_error_json(HTTPStatus.INTERNAL_SERVER_ERROR, "本地记录读取失败：{0}".format(error))
             return
-        if parsed.path in ("/api/remote/hosts", "/api/remote/targets", "/api/remote/task"):
+        if parsed.path in ("/api/remote/hosts", "/api/remote/targets", "/api/remote/active", "/api/remote/task"):
             if not self._require_authorization():
                 return
             if self.server.remote_controller is None:
@@ -2170,6 +2339,9 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
                 return
             if parsed.path == "/api/remote/hosts":
                 self._send_json(HTTPStatus.OK, self.server.remote_controller.hosts())
+                return
+            if parsed.path == "/api/remote/active":
+                self._send_json(HTTPStatus.OK, self.server.remote_controller.active_tasks())
                 return
             query = parse_qs(parsed.query)
             if parsed.path == "/api/remote/targets":
@@ -2207,6 +2379,7 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
                 {
                     "status": "ok",
                     "version": __version__,
+                    "ssh_workspace_api": WORKSPACE_API_VERSION,
                     "time": time.time(),
                 },
             )
@@ -2350,6 +2523,11 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         if not self._require_authorization():
             return
+        if parsed.path.startswith(SSH_WORKSPACE_API + "/") and parsed.path not in (
+            SSH_WORKSPACE_API + "/connect", SSH_WORKSPACE_API + "/disconnect",
+        ):
+            self._forward_workspace(parsed.path, parsed.query)
+            return
         progress_token = None
         self._progress_id = None
         try:
@@ -2361,7 +2539,8 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
             if "_progress_id" in data:
                 if parsed.path not in ("/api/cleanup/scan", "/api/cleanup/clean", "/api/folder-tools/scan",
                                        "/api/folder-tools/apply", "/api/local-tools/scan", "/api/local-tools/apply",
-                                       "/api/file-analysis/scan", "/api/file-analysis/hash"):
+                                       "/api/file-analysis/scan", "/api/file-analysis/hash",
+                                       "/api/monitor/scan", "/api/netdisk/scan"):
                     raise ValueError("该接口不支持操作进度")
                 operation_id = data.pop("_progress_id")
                 progress_token = self.server.operation_progress.begin(operation_id, parsed.path)
@@ -2371,18 +2550,35 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
                 "/api/folder-tools/scan", "/api/local-tools/scan", "/api/file-analysis/scan", "/api/file-analysis/hash",
             ):
                 self.server.nas_runtime.map_target_paths(data)
-            if parsed.path == "/api/downloads/completed":
+            if parsed.path == SSH_WORKSPACE_API + "/connect":
+                try:
+                    port = int(str(data.get("port", 8765)))
+                except ValueError as error:
+                    raise ValueError("工作台端口必须是整数") from error
+                workspace = self.server.ssh_workspaces.connect(
+                    str(data.get("host_id", "")), port, str(data.get("previous_id", "")),
+                    data["remember"] if isinstance(data.get("remember"), bool) else None,
+                )
+                self._send_json(HTTPStatus.OK, workspace.metadata())
+            elif parsed.path == SSH_WORKSPACE_API + "/disconnect":
+                self.server.ssh_workspaces.disconnect(str(data.get("id", "")))
+                self._send_json(HTTPStatus.OK, {"message": "SSH 工作台已断开"})
+            elif parsed.path == "/api/downloads/completed":
                 if self.server.nas_runtime is None:
                     raise ValueError("下载回调仅用于 NAS 常驻模式")
                 data["path"] = self.server.nas_runtime.map_download_path(str(data.get("path", "")))
                 self._send_json(HTTPStatus.OK, self.server.folder_monitor.notify_download_complete(data))
-            elif parsed.path == "/api/nas/learn-samples":
-                if self.server.nas_runtime is None:
+            elif parsed.path in ("/api/nas/learn-samples", "/api/cleanup/library/learn-samples"):
+                runtime = self.server.nas_runtime
+                if not runtime and parsed.path == "/api/nas/learn-samples":
                     raise ValueError("当前不是 NAS 常驻模式")
                 paths = data.get("paths")
-                if not isinstance(paths, list):
+                if not isinstance(paths, list) or not all(isinstance(path, str) for path in paths):
                     raise ValueError("垃圾样本列表格式不正确")
-                paths = tuple(self.server.nas_runtime.allowed_path(str(path)) for path in paths)
+                if runtime:
+                    paths = tuple(runtime.allowed_path(path) for path in paths)
+                elif not all(Path(path).is_absolute() for path in paths):
+                    raise ValueError("垃圾样本需要使用完整的文件路径")
                 self._send_json(HTTPStatus.OK, self.server.cleanup_controller.add_local_samples(paths))
             elif parsed.path == "/api/pick":
                 if self.server.nas_runtime is not None:
@@ -2586,6 +2782,11 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
                 )
             elif parsed.path == "/api/remote/retry":
                 self._send_json(HTTPStatus.OK, self.server.remote_controller.retry_failed(data))
+            elif parsed.path in ("/api/remote/pause", "/api/remote/resume"):
+                result = self.server.remote_controller.set_task_paused(
+                    str(data.get("task_id", "")), parsed.path.endswith("/pause")
+                )
+                self._send_json(HTTPStatus.OK, result)
             elif parsed.path == "/api/remote/cancel":
                 self._send_json(
                     HTTPStatus.OK,
@@ -2621,6 +2822,80 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
                 self.server.operation_progress.finish(self._progress_id, 500, {"error": "操作未正常返回结果，请先核对记录，不要重复执行"})
                 self.server.operation_progress.reset(progress_token)
                 self._progress_id = None
+
+    def _forward_workspace(self, path: str, query: str) -> None:
+        matched = PROXY_PATH.fullmatch(path)
+        if matched is None:
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "SSH 工作台地址无效，请在顶部重新连接",
+                                                   "ssh_workspace_error": True})
+            return
+        session_id, endpoint = matched.groups()
+        if endpoint.startswith(("/api/ssh-workspace", "/api/remote/", "/api/desktop/")) or endpoint in (
+            "/api/pick", "/api/open-directory", "/api/downloads/completed",
+        ):
+            self._send_error_json(HTTPStatus.NOT_FOUND, "该操作请使用当前工作台的网页入口")
+            return
+        response_started = False
+        try:
+            if self.command == "GET" and endpoint == "/api/health":
+                self.server.ssh_workspaces.check_health(session_id)
+                self._send_json(HTTPStatus.OK, {"status": "ok", "version": __version__})
+                return
+            workspace = self.server.ssh_workspaces.get(session_id)
+            headers = {}
+            body = None
+            if self.command == "POST":
+                length = int(self.headers.get("Content-Length", "0"))
+                maximum = MAX_JUNK_SAMPLE_BYTES if endpoint == "/api/cleanup/sample" else MAX_REQUEST_BYTES
+                if not 0 < length <= maximum:
+                    raise ValueError("请求内容为空或超过大小限制")
+                headers = {"Content-Length": str(length),
+                           "Content-Type": self.headers.get("Content-Type", "application/json")}
+                if endpoint == "/api/cleanup/sample":
+                    headers["X-File-Name"] = self.headers.get("X-File-Name", "")
+                body = self._workspace_body(length)
+            request_path = endpoint + ("?" + query if query else "")
+            with workspace.request(self.command, request_path, headers, body) as response:
+                if endpoint == "/api/workspace-activity" and response.status == HTTPStatus.NOT_FOUND:
+                    self._send_error_json(HTTPStatus.NOT_FOUND, "远端版本暂未提供已有任务查询")
+                    return
+                content_type = response.getheader("Content-Type", "").split(";", 1)[0].strip().lower()
+                if content_type not in ("application/json", "image/jpeg", "application/zip"):
+                    raise RemoteError("远端服务返回了无法识别的响应")
+                self.send_response(response.status)
+                for name in ("Content-Type", "Content-Length", "Content-Disposition"):
+                    value = response.getheader(name)
+                    if value:
+                        self.send_header(name, value)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                response_started = True
+                self.end_headers()
+                shutil.copyfileobj(response, self.wfile, length=64 * 1024)
+        except WorkspaceDisconnected as error:
+            self._send_json(HTTPStatus.GONE, {"error": str(error), "ssh_workspace_error": True})
+        except WorkspaceSessionExpired as error:
+            self._send_json(HTTPStatus.BAD_GATEWAY, {"error": str(error), "ssh_workspace_error": True})
+        except ValueError as error:
+            self._send_error_json(HTTPStatus.BAD_REQUEST, str(error))
+        except (RemoteError, OSError, http.client.HTTPException) as error:
+            if not response_started:
+                try:
+                    self._send_json(HTTPStatus.BAD_GATEWAY, {
+                        "error": str(error) if endpoint == "/api/health" and isinstance(error, RemoteError)
+                        else "远端工作台暂时无法响应。已提交的操作可在远端任务记录中查看。",
+                        "ssh_workspace_error": True,
+                    })
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    pass
+
+    def _workspace_body(self, length: int):
+        while length:
+            chunk = self.rfile.read(min(length, 64 * 1024))
+            if not chunk:
+                raise OSError("请求体传输提前结束")
+            length -= len(chunk)
+            yield chunk
 
     def _serve_static(self, request_path: str) -> None:
         relative_name = "index.html" if request_path in ("", "/") else unquote(
@@ -2782,8 +3057,12 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
         )
         for name, value in (extra_headers or {}).items():
             self.send_header(name, value)
-        self.end_headers()
-        self.wfile.write(content)
+        try:
+            self.end_headers()
+            self.wfile.write(content)
+        except ConnectionError:
+            # 浏览器换页或 SSH 通道断开时，当前响应已无人接收。
+            pass
 
     def log_message(self, format_string: str, *arguments: object) -> None:
         return
@@ -2803,6 +3082,8 @@ def create_web_server(
     netdisk_controller: Optional[NetdiskWebController] = None,
     folder_tool_service: Optional[FolderToolService] = None,
     nas_runtime=None,
+    *,
+    fallback_if_port_in_use: bool = False,
 ) -> ToolUnRarHTTPServer:
     """创建服务实例，便于生产入口和自动化测试共用。"""
 
@@ -2927,6 +3208,7 @@ def create_web_server(
             active_netdisk_controller,
             session_token,
             remote_controller,
+            fallback_if_port_in_use=fallback_if_port_in_use,
         )
         server.local_tools = local_tools
         server.nas_runtime = nas_runtime
@@ -2950,11 +3232,15 @@ def launch_web_ui(
     config_path: Path,
     port: int = 0,
     open_browser: bool = True,
+    *,
+    fallback_if_port_in_use: bool = False,
 ) -> None:
     """启动本机网页服务，并按需在默认浏览器中打开页面。"""
 
-    server = create_web_server(settings, config_path, port=port)
+    server = create_web_server(settings, config_path, port=port, fallback_if_port_in_use=fallback_if_port_in_use)
     url = local_web_url(server)
+    if port and server.server_port != port:
+        print(f"端口 {port} 无法独占监听，已改用 {server.server_port}。")
     print("本地网页已启动：{0}".format(url))
     print("关闭此终端或按 Ctrl+C 可停止网页服务。")
     if open_browser:

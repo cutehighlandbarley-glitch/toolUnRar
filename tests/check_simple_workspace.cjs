@@ -38,7 +38,7 @@ async function main() {
     await page.goto(data.url);
     await page.waitForFunction(() => applicationStarted && loadedFeatures.has("extract"));
     async function checkDefault() {
-      assert.equal(await page.locator("[data-secondary-panel]").count(), 10);
+      assert.equal(await page.locator("[data-extraction-tool]").count(), 4);
       assert.equal(await page.locator("[data-secondary-panel][open]").count(), 0);
       assert.equal(await page.locator("#start-button").isVisible(), true);
       assert.equal(await page.locator("#target-path-add-input").isVisible(), true);
@@ -88,8 +88,8 @@ async function main() {
     await page.locator("#start-button").click();
     await page.waitForFunction(() => !extractionRunning && elements.summarySuccess.textContent === "1" && elements.taskState.textContent === "全部完成");
     assert.equal(fs.existsSync(path.join(data.archives, "test", "extracted.txt")), true);
-    assert.equal(await page.locator("#extraction-settings-panel").evaluate((node) => node.open), false);
-    assert.equal(await page.locator("#monitor-settings-panel").evaluate((node) => node.open), false);
+    assert.equal(await page.locator("#extraction-settings-panel").isVisible(), false);
+    assert.equal(await page.locator("#monitor-settings-panel").isVisible(), false);
     assert.ok((await page.locator("#event-log").textContent()).includes("test.7z"));
     await page.waitForFunction(() => settingsAutoSaveTimer === null && settingsSaveRequest === null);
 
@@ -98,12 +98,12 @@ async function main() {
     const postCount = posts.length;
     await page.locator("#workspace-navigation > summary").click();
     await page.locator('button[data-scroll-target="configuration-title"]').click();
-    assert.equal(await page.locator("#extraction-settings-panel").evaluate((node) => node.open), true);
+    assert.equal(await page.locator("#extraction-settings-panel").isVisible(), true);
     assert.equal(await page.locator("#password-quick-add-input").isVisible(), true);
     assert.ok((await page.locator("#password-statistics-list").textContent()).includes("普通密码"));
     assert.equal(await page.locator('#password-statistics-list input[type="password"]').count(), 0);
-    await page.locator("#extraction-settings-panel > summary").press("Enter");
-    assert.equal(await page.locator("#extraction-settings-panel").evaluate((node) => node.open), false);
+    await page.locator('[data-extraction-tool][aria-controls="extraction-settings-panel"]').press("Enter");
+    assert.equal(await page.locator("#extraction-settings-panel").isVisible(), false);
     assert.deepEqual(await page.evaluate(() => readSettings()), before);
     assert.equal(posts.length, postCount);
 

@@ -52,7 +52,7 @@ async function main() {
           assert.equal(await page.locator("#quick-navigation").isVisible(), true);
           const flow = await page.evaluate(() => ({
             bottom: document.getElementById("quick-navigation").getBoundingClientRect().bottom,
-            top: document.querySelector(".mode-selector").getBoundingClientRect().top,
+            top: document.querySelector(".workspace-entry").getBoundingClientRect().top,
             position: getComputedStyle(document.getElementById("quick-navigation")).position,
             overflow: document.documentElement.scrollWidth > innerWidth + 1,
           }));
@@ -75,11 +75,11 @@ async function main() {
     await icon.click();
     await page.locator('button[data-scroll-target="configuration-title"]').click();
     assert.equal(await page.locator("#workspace-navigation").evaluate((node) => node.open), false);
-    assert.equal(await page.locator("#extraction-settings-panel").evaluate((node) => node.open), true);
+    assert.equal(await page.locator("#extraction-settings-panel").isVisible(), true);
     assert.equal(await page.locator("#password-statistics-list").isVisible(), true);
-    await page.locator("#extraction-settings-panel > summary").click();
+    await page.locator('[data-extraction-tool][aria-controls="extraction-settings-panel"]').click();
     await icon.click();
-    await page.locator('[data-view="cleanup"]').click();
+    await page.locator("#workspace-mode").selectOption("cleanup");
     assert.equal(await page.locator("#workspace-navigation").evaluate((node) => node.open), false);
     assert.deepEqual(await page.evaluate(() => readSettings()), before);
     assert.deepEqual(writes, [], "打开提示、定位和展开内容不能写配置或启动任务");

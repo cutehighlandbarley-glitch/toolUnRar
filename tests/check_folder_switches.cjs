@@ -102,7 +102,7 @@ async function main() {
     await page.waitForFunction(() => applicationStarted);
     assert.deepEqual(await page.evaluate(() => folderEditors.tools.disabledValues), [data.tools, path.join(data.tools, "关闭子目录")]);
 
-    await page.evaluate(() => { switchFeature("extract"); document.querySelector(".task-queue-section").open = true; });
+    await page.evaluate(() => { switchFeature("extract"); WorkspaceLayout.reveal(document.getElementById("queue-title")); });
     await add("queue-targets", [data.archives, child].join("\n"));
     // 队列开关与主目录独立，刷新后仍保留。
     const queueSwitch = page.locator("#queue-targets").getByRole("switch", { name: `启用路径 ${child}`, exact: true });
@@ -110,7 +110,7 @@ async function main() {
     await page.reload();
     await page.waitForFunction(() => applicationStarted);
     assert.deepEqual(await page.evaluate(() => folderEditors.queue.disabledValues), [child]);
-    await page.evaluate(() => { document.querySelector(".task-queue-section").open = true; });
+    await page.evaluate(() => WorkspaceLayout.reveal(document.getElementById("queue-title")));
     await page.locator("#queue-add").click();
     await page.waitForFunction(() => workbench.queue?.tasks.some((item) => item.state === "completed"));
     const submitted = posts.find((item) => item.url === "/api/queue/enqueue");

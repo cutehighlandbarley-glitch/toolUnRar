@@ -11,6 +11,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from tool_unrar import __version__
 from tool_unrar.process_utils import background_process_options
 
 
@@ -50,7 +51,7 @@ def main():
         share_prefix = r"\\cutefn\Main\Baidu"
         arguments.extend(["-e", "TOOL_UNRAR_DOWNLOAD_SMB_PREFIX=" + share_prefix,
                           "-e", "TOOL_UNRAR_EXTRA_SCAN_DIR=" + extra_path])
-        container = command(*arguments, "toolunrar-fnos:5.26.6")
+        container = command(*arguments, "toolunrar-fnos:" + __version__)
         try:
             port = command("port", container, "8765/tcp").rsplit(":", 1)[1]
             base = "http://127.0.0.1:" + port

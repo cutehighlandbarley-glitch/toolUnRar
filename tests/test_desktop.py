@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 from urllib.request import Request
 
-from tool_unrar.config import save_settings
+from tool_unrar.config import load_settings, save_settings
 from tool_unrar.desktop import (
     LOCAL_OPENER,
     DesktopInstance,
@@ -22,6 +22,7 @@ from tool_unrar.desktop import (
     DESKTOP_ICON,
 )
 from tool_unrar.models import AppSettings
+from tool_unrar.web_app import WebAppError, create_web_server
 
 
 class DesktopTests(unittest.TestCase):
@@ -122,9 +123,13 @@ class DesktopTests(unittest.TestCase):
 
     def test_busy_saved_port_falls_back_without_reusing_other_service(self) -> None:
         with socket.socket() as occupied:
+            # 模拟旧版网页服务已启用地址复用，同时覆盖自动端口和指定端口。
+            occupied.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             occupied.bind(("127.0.0.1", 0))
             occupied.listen()
             port = occupied.getsockname()[1]
+            with self.assertRaisesRegex(WebAppError, f"端口 {port} 无法独占监听"):
+                create_web_server(load_settings(self.config), self.config, port=port, folder_monitor_start_worker=False)
             service = DesktopService(self.config, port)
             try:
                 service.start()

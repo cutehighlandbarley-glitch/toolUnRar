@@ -8,10 +8,10 @@ import threading
 import time
 from contextlib import closing
 from pathlib import Path
-from typing import Dict, Mapping, Optional, Sequence, Tuple
+from typing import Callable, Dict, Mapping, Optional, Sequence, Tuple
 
 from .local_tools import file_snapshot, now_text
-from .models import CancellationToken, ExtractionResult, ResultStatus
+from .models import ExtractionResult, ResultStatus
 from .path_selection import PathExclusions
 
 
@@ -21,14 +21,11 @@ class PauseGate:
     def __init__(self) -> None:
         self.requested = threading.Event()
 
-    def wait(self, token: CancellationToken, on_paused) -> bool:
-        announced = False
-        while self.requested.is_set() and not token.is_cancelled:
-            if not announced:
-                on_paused()
-                announced = True
+    def wait(self, is_cancelled: Callable[[], bool], on_paused: Callable[[], None]) -> bool:
+        while self.requested.is_set() and not is_cancelled():
+            on_paused()
             time.sleep(0.1)
-        return not token.is_cancelled
+        return not is_cancelled()
 
 
 class TaskQueueRepository:

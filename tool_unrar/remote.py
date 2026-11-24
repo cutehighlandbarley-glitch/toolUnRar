@@ -190,6 +190,7 @@ class RemoteHost:
     tool_path: str = ""
     auto_install_tool: bool = True
     tool_directory: str = DEFAULT_TOOL_DIRECTORY
+    workspace_autostart: bool = False
 
     def to_mapping(self) -> Dict[str, Any]:
         return {
@@ -208,6 +209,7 @@ class RemoteHost:
             "tool_path": self.tool_path,
             "auto_install_tool": self.auto_install_tool,
             "tool_directory": self.tool_directory,
+            "workspace_autostart": self.workspace_autostart,
         }
 
 
@@ -276,6 +278,7 @@ def host_from_mapping(data: Dict[str, Any]) -> RemoteHost:
         tool_path=tool_path,
         auto_install_tool=bool(data.get("auto_install_tool", True)),
         tool_directory=tool_directory,
+        workspace_autostart=data.get("workspace_autostart") is True,
     )
 
 
@@ -339,6 +342,23 @@ class RemoteHostStore:
         disabled = [str(item) for item in entry.get("disabled", []) if isinstance(item, str)]
         return {"paths": paths, "disabled": disabled}
 
+    def startup_workspace(self) -> Dict[str, Any]:
+        preference = self._read_document().get("startup_workspace")
+        if not isinstance(preference, dict):
+            return {}
+        if not any(host.host_id == preference.get("host_id") for host in self.load()):
+            return {}
+        port = preference.get("port")
+        return preference if type(port) is int and 1 <= port <= 65535 else {}
+
+    def save_startup_workspace(self, host_id: str, port: int, enabled: bool) -> None:
+        document = self._read_document()
+        if enabled:
+            document["startup_workspace"] = {"host_id": host_id, "port": port}
+        else:
+            document.pop("startup_workspace", None)
+        self._write_document(document)
+
     def save_targets(
         self, host_id: str, paths: Sequence[str], disabled: Sequence[str]
     ) -> Dict[str, List[str]]:
@@ -357,6 +377,8 @@ class RemoteHostStore:
                 # 界面编辑通常不回传指纹；保留首次记录，除非提交里明确给出。
                 if not str(data.get("fingerprint", "")).strip():
                     host = replace(host, fingerprint=existing.fingerprint)
+                if "workspace_autostart" not in data:
+                    host = replace(host, workspace_autostart=existing.workspace_autostart)
                 hosts[index] = host
                 break
         else:
@@ -378,6 +400,9 @@ class RemoteHostStore:
             if not (isinstance(entry, dict) and str(entry.get("id", "")) == host_id)
         ]
         document.get("targets", {}).pop(host_id, None)
+        startup = document.get("startup_workspace")
+        if isinstance(startup, dict) and startup.get("host_id") == host_id:
+            document.pop("startup_workspace", None)
         self._write_document(document)
 
     def set_fingerprint(self, host_id: str, fingerprint: str) -> RemoteHost:
@@ -503,6 +528,26 @@ class ParamikoConnection:
         self._client = client
         return self
 
+    def is_connected(self) -> bool:
+        transport = self._client.get_transport() if self._client else None
+        return transport is not None and transport.is_active()
+
+    def open_forward(self, address: str, port: int, timeout: float) -> Any:
+        """在同一个 SSH 连接上打开一个独立的 HTTP 转发通道。"""
+
+        transport = self._client.get_transport() if self._client else None
+        if transport is None or not transport.is_active():
+            raise RemoteError("SSH 连接已断开")
+        transport.set_keepalive(30)
+        try:
+            channel = transport.open_channel(
+                "direct-tcpip", (address, port), ("127.0.0.1", 0), timeout=CONNECT_TIMEOUT
+            )
+        except (paramiko.SSHException, OSError) as error:
+            raise RemoteError("SSH 无法转发到远端服务端口，请检查服务是否已启动以及 SSH 转发是否可用") from error
+        channel.settimeout(timeout)
+        return channel
+
     def _open_sftp(self) -> Any:
         if self._sftp is None:
             if self._client is None:
@@ -567,7 +612,8 @@ class ParamikoConnection:
         return str(self._open_sftp().normalize(path))
 
     def run(
-        self, command: str, timeout: float = EXTRACT_TIMEOUT, cancel: Optional[threading.Event] = None
+        self, command: str, timeout: float = EXTRACT_TIMEOUT, cancel: Optional[threading.Event] = None,
+        *, stdin: Optional[bytes] = None
     ) -> CommandResult:
         if self._client is None:
             raise RemoteError("SSH 连接已关闭")
@@ -632,6 +678,9 @@ class ParamikoConnection:
             ungrouped = "printf '{0}:%s:0\\n' \"$$\" >&2; {1}".format(marker, command)
             # SSH 启动的进程可能已是组长，setsid 会派生子进程。等待子进程才能拿到解压工具的退出码。
             channel.exec_command("if setsid --help 2>&1 | grep -q -- '--wait'; then exec setsid -w sh -c {0}; else exec sh -c {1}; fi".format(quote(grouped), quote(ungrouped)))
+            if stdin is not None:
+                channel.sendall(stdin)
+                channel.shutdown_write()
             deadline = time.monotonic() + timeout
             while True:
                 receive()
@@ -1166,11 +1215,12 @@ class RemoteExtractionService:
         self, host: RemoteHost, paths: Sequence[str], options: RemoteExtractOptions,
         emit: Optional[Callable[[Dict[str, Any]], None]] = None,
         cancel: Optional[threading.Event] = None,
+        *, before_archive: Optional[Callable[[], bool]] = None,
     ) -> Dict[str, Any]:
         """独立编排远端队列，密码统计与格式识别沿用本地实现。"""
 
         from .remote_batch import RemoteBatch
-        return RemoteBatch(self, host, options, emit, cancel).run(paths)
+        return RemoteBatch(self, host, options, emit, cancel).run(paths, before_archive=before_archive)
 
     @staticmethod
     def _is_password_failure(result: CommandResult) -> bool:

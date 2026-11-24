@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -147,6 +148,46 @@ class RemoteParityTests(unittest.TestCase):
             task.emit({"type": "remote_result", "status": "success"})
         self.assertEqual(task.snapshot()["summary"]["succeeded"], 4100)
         self.assertLess(len(task.snapshot()["events"]), 4100)
+
+    def test_remote_pause_keeps_the_same_task_and_waits_at_archive_boundary(self):
+        first_started = threading.Event()
+        release_first = threading.Event()
+
+        class PausableConnection(FakeConnection):
+            def run(self, command, timeout=60, cancel=None):
+                if " x " in command and "/data/a.7z" in command:
+                    first_started.set()
+                    if not release_first.wait(5):
+                        raise RemoteError("测试未释放第一个压缩包")
+                return super().run(command, timeout, cancel)
+
+        with tempfile.TemporaryDirectory() as directory:
+            connection = PausableConnection()
+            store = RemoteHostStore(Path(directory) / "hosts.json")
+            host = make_host()
+            store.save([host])
+            controller = RemoteWebController(store, RemoteExtractionService(lambda _: connection))
+            self.addCleanup(controller.close)
+            payload = {"host_id": host.host_id, "paths": ["/data/a.7z", "/data/b.7z"]}
+            task_id = controller.start_extract(payload)["task_id"]
+            try:
+                self.assertTrue(first_started.wait(3))
+                self.assertEqual(controller.set_task_paused(task_id, True)["status"], "pausing")
+            finally:
+                release_first.set()
+            deadline = time.monotonic() + 3
+            while controller.task_snapshot(task_id)["status"] == "pausing" and time.monotonic() < deadline:
+                time.sleep(0.02)
+            active, = controller.active_tasks()["tasks"]
+            self.assertEqual((active["task_id"], active["host_id"], active["status"]), (task_id, host.host_id, "paused"))
+            self.assertEqual(active["summary"]["succeeded"], 1)
+            self.assertFalse(any(" x " in command and "/data/b.7z" in command for command in connection.commands))
+            with self.assertRaisesRegex(RemoteError, "已有远端解压任务"):
+                controller.start_extract(payload)
+            self.assertEqual(controller.set_task_paused(task_id, False)["status"], "running")
+            controller._task(task_id).thread.join(3)
+            self.assertEqual(controller.task_snapshot(task_id)["summary"]["succeeded"], 2)
+            self.assertEqual(controller.active_tasks(), {"tasks": []})
 
 
 if __name__ == "__main__":

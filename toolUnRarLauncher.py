@@ -54,4 +54,5 @@ def ensure_initial_files(destination_directory: Optional[Path] = None) -> None:
 
 if __name__ == "__main__":
     ensure_initial_files()
-    raise SystemExit(main(launcher_arguments(sys.argv[1:])))
+    arguments = sys.argv[1:]
+    raise SystemExit(main(launcher_arguments(arguments), fallback_if_port_in_use=not arguments))

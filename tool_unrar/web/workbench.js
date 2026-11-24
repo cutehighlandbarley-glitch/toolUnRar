@@ -20,9 +20,6 @@ function workbenchElement(tag, text, className = "") {
 }
 
 async function workbenchPost(url, data = {}) {
-  if (["/api/local-tools/scan", "/api/local-tools/apply"].includes(url)) {
-    return apiWithProgress(url, { method: "POST", body: JSON.stringify(data) }, "local-tools-progress");
-  }
   return api(url, { method: "POST", body: JSON.stringify(data) });
 }
 
@@ -44,22 +41,26 @@ function workbenchPath(parent, label, path) {
   parent.append(field);
 }
 
-function adoptQueueTask(taskId) {
+function adoptQueueTask(taskId, showActive = false) {
   if (!taskId || extractionRunning) return;
   if (pollTimer !== null) window.clearTimeout(pollTimer);
+  window.RemoteExtraction?.showLocalTask();
   currentTaskId = taskId;
   lastSequence = 0;
+  localPollFailures = 0;
   taskCurrent = 0;
   taskTotal = 0;
+  clearLog();
   resetSummary();
   setRunning(true);
-  setTaskState("正在运行", "running");
-  setLiveLogActivity("正在读取队列任务", "running");
-  appendLog("开始处理队列中的下一项任务", "info");
-  pollTask();
+  setTaskState("正在读取任务进度", "running");
+  setLiveLogActivity("正在读取任务进度", "running");
+  setProgress(0, 0, "正在读取任务进度");
+  if (showActive && activeFeatureName() !== "extract") switchFeature("extract");
+  return pollTask();
 }
 
-async function loadQueueOverview() {
+async function loadQueueOverview(showActive = false) {
   if (workbench.queueRequest) return workbench.queueRequest;
   workbench.queueRequest = (async () => {
     const data = await api("/api/queue");
@@ -69,6 +70,9 @@ async function loadQueueOverview() {
     list.replaceChildren();
     const unfinished = data.tasks.filter((task) => ["queued", "interrupted", "paused", "pausing", "running", "preparing", "cancelled"].includes(task.state));
     workbenchNode("queue-count").textContent = unfinished.length ? `${unfinished.length} 项待完成 · 文件级进度保存在本机` : "运行中也可以追加目录";
+    const entryCount = workbenchNode("queue-entry-count");
+    entryCount.hidden = unfinished.length === 0;
+    entryCount.textContent = `${unfinished.length} 项`;
     for (const task of data.tasks) {
       const row = workbenchElement("article", undefined, "workbench-item");
       const heading = workbenchElement("div", undefined, "workbench-item-heading");
@@ -97,7 +101,7 @@ async function loadQueueOverview() {
     if (!data.tasks.length) list.append(workbenchElement("p", "暂无队列任务，开始解压或在上方追加目录。", "workbench-empty"));
     const active = data.tasks.find((task) => ["preparing", "running", "pausing", "paused"].includes(task.state));
     workbenchNode("queue-pause").disabled = !active || ["paused", "pausing"].includes(active.state);
-    adoptQueueTask(data.active_task_id);
+    await adoptQueueTask(data.active_task_id, showActive);
     updateWorkbenchTools();
     return data;
   })();
@@ -105,8 +109,8 @@ async function loadQueueOverview() {
 }
 window.loadQueueOverview = loadQueueOverview;
 
-async function pollWorkbenchQueue() {
-  try { await loadQueueOverview(); } catch { /* 服务中断由统一连接条显示，不重复弹出提示。 */ }
+async function pollWorkbenchQueue(showActive = false) {
+  try { await loadQueueOverview(showActive); } catch { /* 服务中断由统一连接条显示，不重复弹出提示。 */ }
   const busy = workbench.queue?.active_task_id || workbench.queue?.tasks?.some((task) => task.state === "queued");
   workbench.queueTimer = window.setTimeout(pollWorkbenchQueue, busy ? 1800 : 8000);
 }
@@ -182,7 +186,6 @@ function selectedLocalTools() {
 
 function updateWorkbenchTools() {
   localToolsBusy = workbench.busy;
-  updateFeatureActivity();
   updateFolderEditorControls();
   workbenchNode("local-rename-fields").hidden = workbenchNode("local-tools-mode").value !== "rename";
   workbenchNode("local-tools-scan").disabled = workbench.busy || analysisBusy;
@@ -264,8 +267,11 @@ workbenchNode("local-tools-select-all").addEventListener("click", () => {
   });
   updateWorkbenchTools();
 });
-workbenchNode("local-tools-scan").addEventListener("click", async () => {
-  try { folderEditors.tools.commitDraft(); folderEditors.tools.requireActive(); } catch (error) { toast(error.message, "error"); return; }
+async function scanLocalTools(resumeId = "") {
+  if (workbench.busy) return;
+  if (!resumeId) {
+    try { folderEditors.tools.commitDraft(); folderEditors.tools.requireActive(); } catch (error) { toast(error.message, "error"); return; }
+  }
   workbench.busy = true;
   workbench.scan = null;
   workbench.selected.clear();
@@ -273,7 +279,9 @@ workbenchNode("local-tools-scan").addEventListener("click", async () => {
   updateWorkbenchTools();
   setLocalToolState("正在扫描", "running");
   try {
-    workbench.scan = await workbenchPost("/api/local-tools/scan", readLocalToolSettings());
+    workbench.scan = await runWorkspaceOperation("/api/local-tools/scan", "local-tools-progress", resumeId,
+      resumeId ? null : readLocalToolSettings());
+    if (resumeId) workbenchNode("local-tools-mode").value = workbench.scan.mode;
     workbench.visible = 100;
     const items = workbench.scan.mode === "duplicates" ? workbench.scan.groups : workbench.scan.candidates;
     items.slice(0, workbench.visible).forEach((item) => workbench.selected.set(item.id, true));
@@ -285,13 +293,16 @@ workbenchNode("local-tools-scan").addEventListener("click", async () => {
     workbenchNode("local-tools-summary").textContent = error.message;
     toast(error.message, "error");
   } finally { workbench.busy = false; updateWorkbenchTools(); }
-});
-workbenchNode("local-tools-apply").addEventListener("click", async () => {
+}
+workbenchNode("local-tools-scan").addEventListener("click", () => scanLocalTools());
+async function applyLocalTools(resumeId = "") {
+  if (workbench.busy || (!resumeId && !workbench.scan)) return;
   workbench.busy = true;
   setLocalToolState("正在处理", "running");
   updateWorkbenchTools();
   try {
-    const result = await workbenchPost("/api/local-tools/apply", { scan_id: workbench.scan.scan_id, ...selectedLocalTools() });
+    const data = resumeId ? null : { scan_id: workbench.scan.scan_id, ...selectedLocalTools() };
+    const result = await runWorkspaceOperation("/api/local-tools/apply", "local-tools-progress", resumeId, data);
     workbench.scan = null;
     workbenchNode("local-tools-preview").replaceChildren();
     workbenchNode("local-tools-more").hidden = true;
@@ -308,7 +319,8 @@ workbenchNode("local-tools-apply").addEventListener("click", async () => {
     await loadLocalOperationHistory();
   } catch (error) { workbench.scan = null; setLocalToolState("处理失败", "error"); toast(error.message, "error"); }
   finally { workbench.busy = false; updateWorkbenchTools(); }
-});
+}
+workbenchNode("local-tools-apply").addEventListener("click", () => applyLocalTools());
 
 async function loadLocalOperationHistory() {
   const data = await api("/api/local-tools/history");
@@ -352,6 +364,10 @@ async function loadLocalBackups() {
   for (const item of data.backups) {
     const row = workbenchElement("article", undefined, "workbench-item");
     row.append(workbenchElement("strong", `${formatTimestamp(item.created_at)} · ${item.file_count} 个数据文件`), workbenchElement("small", `${formatBytes(item.size)} · ${item.reason === "before_restore" ? "恢复前备份" : item.reason === "automatic" ? "自动备份" : "手动备份"}`));
+    const download = workbenchElement("a", "下载备份", "button button-secondary");
+    download.href = SshWorkspace.apiPath(`/api/backups/download?id=${encodeURIComponent(item.id)}`);
+    download.download = item.id;
+    row.append(download);
     row.append(workbenchButton("下次启动恢复此备份", async () => {
       const result = await workbenchPost("/api/backups/restore", { id: item.id });
       toast(result.message);
@@ -388,6 +404,5 @@ window.useWebsiteForExtraction = async (url) => {
 };
 
 updateWorkbenchTools();
-pollWorkbenchQueue();
 loadLocalBackups().catch(() => {});
 loadLocalOperationHistory().catch(() => {});

@@ -30,19 +30,20 @@ async function main() {
     page.on("request", (request) => { if (request.method() === "POST") posts.push(new URL(request.url()).pathname); });
     await page.goto(data.url);
     await page.waitForFunction(() => applicationStarted);
-    await page.locator('.feature-tab[data-view="extract"]').focus();
-    await page.keyboard.press("End");
+    const mode = page.getByRole("combobox", { name: "任务工作台" });
+    await mode.selectOption("tools");
     assert.equal(await page.evaluate(() => activeFeatureName()), "tools");
-    await page.keyboard.press("Home");
+    await mode.selectOption("extract");
     assert.equal(await page.evaluate(() => activeFeatureName()), "extract");
-    assert.equal(await page.locator('.feature-tab[tabindex="0"]').count(), 1);
+    assert.equal(await page.locator("#workspace-mode").count(), 1);
+    assert.equal(await page.locator("dialog").count(), 0);
 
     // 四种目录列表使用同一个只读复制入口，停用路径同样可以复制。
     for (const [key, view] of [["extract", "extract"], ["cleanup", "cleanup"], ["tools", "tools"], ["queue", "extract"]]) {
       await page.evaluate(async ({ key, view, target }) => {
         switchFeature(view);
         await ensureFeatureLoaded(view);
-        if (key === "queue") document.querySelector(".task-queue-section").open = true;
+        if (key === "queue") WorkspaceLayout.reveal(document.getElementById("queue-title"));
         folderEditors[key].setValues([target], [target]);
       }, { key, view, target: data.target });
       const editorId = { extract: "target-path-editor", cleanup: "cleanup-target-paths-editor", tools: "folder-tool-targets-editor", queue: "queue-targets-editor" }[key];
@@ -59,12 +60,14 @@ async function main() {
     await page.locator("#cleanup-target-paths-add-input").fill(data.target);
     await page.locator("#scan-cleanup-button").click();
     await page.locator(".cleanup-candidate-checkbox").first().waitFor();
-    await page.locator('.feature-tab[data-view="extract"]').click();
-    assert.equal(await page.locator('.feature-tab[data-view="cleanup"]').getAttribute("data-busy"), "true");
-    assert.match(await page.locator('.feature-tab[data-view="cleanup"]').getAttribute("aria-label"), /正在处理/);
-    await page.locator('.feature-tab[data-view="cleanup"]').click();
+    await mode.selectOption("extract");
+    const activeCleanup = page.locator("#workspace-activity").getByRole("button", { name: /扫描垃圾文件/ });
+    await activeCleanup.click();
+    assert.equal(await mode.inputValue(), "extract");
+    assert.equal(await page.locator("#workspace-records-mode").inputValue(), "cleanup");
+    await mode.selectOption("cleanup");
     await page.waitForFunction(() => !cleanupBusy && cleanupScanId);
-    assert.equal(await page.locator('.feature-tab[data-view="cleanup"]').getAttribute("data-busy"), "false");
+    await activeCleanup.waitFor({ state: "detached" });
 
     const search = page.locator("#cleanup-result-search");
     const visible = page.locator("#cleanup-candidate-list .candidate-item:visible");
