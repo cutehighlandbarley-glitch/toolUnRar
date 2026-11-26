@@ -42,7 +42,7 @@ async function main() {
     let dialogs = 0;
     page.on("pageerror", (error) => errors.push(error.message));
     page.on("dialog", (dialog) => { dialogs += 1; dialog.dismiss(); });
-    page.on("request", (request) => { if (request.method() === "POST") posts.push(new URL(request.url()).pathname); });
+    page.on("request", (request) => { if (request.method() === "POST" && new URL(request.url()).pathname !== "/api/workspace-settings") posts.push(new URL(request.url()).pathname); });
     await page.goto(data.url);
     await page.waitForFunction(() => applicationStarted && folderEditors.extract.loaded);
     const values = (key) => page.evaluate((name) => folderEditors[name].values, key);
@@ -117,8 +117,9 @@ async function main() {
 
     await page.evaluate(() => switchFeature("tools"));
     await add("folder-tool-targets", data.paths[2]);
-    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("toolUnRar.folderToolSettings")).target_paths), data.paths.slice(0, 3));
+    await page.waitForFunction(async (paths) => JSON.stringify((await api("/api/workspace-settings")).folder_tools.target_paths) === JSON.stringify(paths), data.paths.slice(0, 3));
     await page.getByRole("button", { name: `移除路径 ${data.paths[0]}`, exact: true }).click();
+    await page.waitForFunction(async (paths) => JSON.stringify((await api("/api/workspace-settings")).folder_tools.target_paths) === JSON.stringify(paths), data.paths.slice(1, 3));
     await page.reload();
     await page.waitForFunction(() => applicationStarted && folderEditors.tools.loaded);
     assert.deepEqual(await values("tools"), data.paths.slice(1, 3));

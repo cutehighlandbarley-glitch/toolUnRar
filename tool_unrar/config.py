@@ -10,6 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, Iterable, Mapping, Optional, Tuple, Union
 
+from .settings_file import SETTINGS_SECTIONS, SettingsFile
 from .models import AppSettings, OverwriteMode
 from .path_selection import disabled_paths_from_data
 
@@ -330,7 +331,11 @@ def load_settings(config_path: Optional[Path] = None) -> AppSettings:
 
     if not isinstance(raw_data, dict):
         raise ConfigError("配置文件最外层必须是 JSON 对象")
-    return settings_from_mapping(raw_data, path.parent)
+    for name in SETTINGS_SECTIONS & raw_data.keys():
+        if not isinstance(raw_data[name], dict):
+            raise ConfigError(f"配置区段 {name} 必须是 JSON 对象")
+    return settings_from_mapping({key: value for key, value in raw_data.items()
+                                  if key not in SETTINGS_SECTIONS}, path.parent)
 
 
 def with_overrides(settings: AppSettings, **overrides: Any) -> AppSettings:
@@ -423,13 +428,9 @@ def settings_to_mapping(settings: AppSettings, config_directory: Path) -> Dict[s
 
 
 def save_settings(settings: AppSettings, config_path: Path) -> None:
-    path = Path(config_path).expanduser().resolve()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = settings_to_mapping(settings, path.parent)
+    file = SettingsFile(config_path)
     try:
-        path.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
-    except OSError as error:
+        with file.edit() as document:
+            document.update(settings_to_mapping(settings, file.path.parent))
+    except (OSError, ValueError) as error:
         raise ConfigError("无法保存配置文件：{0}".format(error)) from error

@@ -5,8 +5,6 @@ from __future__ import annotations
 import base64
 import ctypes
 import hashlib
-import json
-import os
 import shutil
 import subprocess
 import sys
@@ -15,6 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Tuple
 from urllib.parse import urlparse, urlunparse
+
+from .settings_file import SettingsSection, settings_store
 
 
 MAX_WEBSITE_ACCOUNTS = 20
@@ -103,8 +103,9 @@ def _data_blob(value: bytes) -> Tuple[_DataBlob, Any]:
 class WebsiteCredentialVault:
     """在 Windows DPAPI 或 Linux Secret Service 中保存网站密码。"""
 
-    def __init__(self, encrypted_store_path: Path) -> None:
-        self.path = Path(encrypted_store_path).expanduser().resolve()
+    def __init__(self, encrypted_store_path: Path | SettingsSection) -> None:
+        self._settings = settings_store(encrypted_store_path)
+        self.path = self._settings.path
         self._lock = threading.RLock()
 
     @staticmethod
@@ -150,11 +151,9 @@ class WebsiteCredentialVault:
     def _load_windows_store(self) -> Dict[str, str]:
         """读取只含 DPAPI 密文的本地 JSON 文件。"""
 
-        if not self.path.is_file():
-            return {}
         try:
-            payload = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError) as error:
+            payload = self._settings.read()
+        except (OSError, ValueError) as error:
             raise WebsiteAuthError("无法读取网站密码加密存储") from error
         credentials = payload.get("credentials", {}) if isinstance(payload, dict) else {}
         if not isinstance(credentials, dict):
@@ -168,30 +167,10 @@ class WebsiteCredentialVault:
     def _save_windows_store(self, credentials: Mapping[str, str]) -> None:
         """原子写入 DPAPI 密文，不允许生成明文临时文件。"""
 
-        temporary = self.path.with_name(
-            ".{0}.{1}.tmp".format(self.path.name, os.getpid())
-        )
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            temporary.write_text(
-                json.dumps(
-                    {"version": 1, "credentials": dict(credentials)},
-                    ensure_ascii=False,
-                    indent=2,
-                )
-                + "\n",
-                encoding="utf-8",
-            )
-            os.replace(str(temporary), str(self.path))
-        except OSError as error:
+            self._settings.write({"version": 1, "credentials": dict(credentials)})
+        except (OSError, ValueError) as error:
             raise WebsiteAuthError("无法保存网站密码密文") from error
-        finally:
-            try:
-                temporary.unlink()
-            except FileNotFoundError:
-                pass
-            except OSError:
-                pass
 
     def _protect_windows(self, origin: str, secret: bytes) -> bytes:
         """使用当前 Windows 用户的 DPAPI 加密密码。"""
@@ -362,17 +341,16 @@ class WebsiteCredentialVault:
 class WebsiteAccountStore:
     """保存网站账号元数据，密码由系统凭据保险库单独管理。"""
 
-    def __init__(self, path: Path, vault: WebsiteCredentialVault) -> None:
-        self.path = Path(path).expanduser().resolve()
+    def __init__(self, path: Path | SettingsSection, vault: WebsiteCredentialVault) -> None:
+        self._settings = settings_store(path)
+        self.path = self._settings.path
         self.vault = vault
         self._lock = threading.RLock()
 
     def _load(self) -> Dict[str, WebsiteAccount]:
-        if not self.path.is_file():
-            return {}
         try:
-            payload = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError) as error:
+            payload = self._settings.read()
+        except (OSError, ValueError) as error:
             raise WebsiteAuthError("无法读取网站账号配置") from error
         rows = payload.get("accounts", []) if isinstance(payload, dict) else []
         if not isinstance(rows, list):
@@ -386,42 +364,14 @@ class WebsiteAccountStore:
         return accounts
 
     def _save(self, accounts: Mapping[str, WebsiteAccount]) -> None:
-        temporary = self.path.with_name(
-            ".{0}.{1}.tmp".format(self.path.name, os.getpid())
-        )
+        payload = {"version": 1, "accounts": [
+            {"origin": account.origin, "username": account.username, "adapter": account.adapter}
+            for account in sorted(accounts.values(), key=lambda item: item.origin)
+        ]}
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            temporary.write_text(
-                json.dumps(
-                    {
-                        "version": 1,
-                        "accounts": [
-                            {
-                                "origin": account.origin,
-                                "username": account.username,
-                                "adapter": account.adapter,
-                            }
-                            for account in sorted(
-                                accounts.values(), key=lambda item: item.origin
-                            )
-                        ],
-                    },
-                    ensure_ascii=False,
-                    indent=2,
-                )
-                + "\n",
-                encoding="utf-8",
-            )
-            os.replace(str(temporary), str(self.path))
-        except OSError as error:
+            self._settings.write(payload)
+        except (OSError, ValueError) as error:
             raise WebsiteAuthError("无法保存网站账号配置") from error
-        finally:
-            try:
-                temporary.unlink()
-            except FileNotFoundError:
-                pass
-            except OSError:
-                pass
 
     def overview(self) -> Dict[str, object]:
         """列出账号安全摘要，绝不返回密码或密码密文。"""

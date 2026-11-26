@@ -16,6 +16,7 @@ window.SshWorkspace = (() => {
   const remember = byId("remember");
   let current = null;
   let startup = {};
+  let lastConnection = {};
   let hosts = [];
   let busy = false;
   let online = true;
@@ -36,7 +37,7 @@ window.SshWorkspace = (() => {
   }
 
   function selectPort() {
-    const last = rememberedConnection();
+    const last = lastConnection.host_id ? lastConnection : rememberedConnection();
     if (current?.host_id === host.value) port.value = current.port;
     else if (startup.host_id === host.value) port.value = startup.port;
     else port.value = last.host_id === host.value && Number.isInteger(last.port) ? last.port : 8765;
@@ -84,6 +85,7 @@ window.SshWorkspace = (() => {
     const data = await api(`/api/ssh-workspace?id=${encodeURIComponent(id)}`, { localWorkspace: true });
     current = data.connection;
     startup = data.startup || {};
+    lastConnection = data.last || {};
     hosts = data.hosts;
     updateConnectionDisplay();
     const execution = document.getElementById("extract-execution-place");
@@ -92,7 +94,7 @@ window.SshWorkspace = (() => {
       execution.textContent = `运行位置：${current?.name || "SSH 工作台"}`;
     }
     if (current && settings.hidden) return;
-    const previous = current?.host_id || host.value || startup.host_id || rememberedConnection().host_id;
+    const previous = current?.host_id || host.value || startup.host_id || lastConnection.host_id || rememberedConnection().host_id;
     const prompt = new Option(hosts.length ? "选择 SSH 主机" : "尚未添加 SSH 主机", "");
     host.replaceChildren(prompt, ...hosts.map((item) => new Option(
       `${item.name} · ${item.username}@${item.address}:${item.port}`, item.id)));
@@ -127,8 +129,6 @@ window.SshWorkspace = (() => {
         body: JSON.stringify({ host_id: host.value, port: port.valueAsNumber, previous_id: id,
           remember: automatic ? undefined : remember.checked }),
       });
-      try { window.localStorage.setItem(preferenceKey, JSON.stringify({ host_id: connection.host_id, port: connection.port })); }
-      catch { /* 禁用浏览器存储时仍可正常连接。 */ }
       view(connection.id, automatic);
       return true;
     } catch (error) {

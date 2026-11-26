@@ -17,6 +17,7 @@ from urllib.request import ProxyHandler, build_opener
 
 from . import __version__
 from .config import application_directory, load_settings
+from .settings_file import SettingsFile, SettingsSection, settings_store
 from .web_app import (
     NativeDirectoryOpener,
     PathPickerError,
@@ -36,16 +37,13 @@ LOCAL_OPENER = build_opener(ProxyHandler({}))
 class DesktopState:
     """只保存窗口与监听端口，业务配置继续由现有模块负责。"""
 
-    def __init__(self, path: Path) -> None:
-        self.path = path
-        self._lock = threading.Lock()
-        self.values: Dict[str, Any] = {}
+    def __init__(self, path: Path | SettingsSection) -> None:
+        self._settings = settings_store(path)
+        self.path = self._settings.path
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                self.values = data
+            self.values = self._settings.read()
         except (OSError, ValueError):
-            pass
+            self.values = {}
 
     def window_options(self) -> Dict[str, Any]:
         """限制异常尺寸，位置由系统居中处理以兼容显示器变化。"""
@@ -70,17 +68,12 @@ class DesktopState:
     def save(self, **values: Any) -> None:
         """原子替换配置，避免关闭窗口时留下不完整文件。"""
 
-        with self._lock:
+        try:
+            with self._settings.edit() as document:
+                document.update(values)
             self.values.update(values)
-            temporary = self.path.with_suffix(".tmp")
-            try:
-                temporary.write_text(
-                    json.dumps(self.values, ensure_ascii=False, indent=2),
-                    encoding="utf-8",
-                )
-                temporary.replace(self.path)
-            except OSError:
-                LOGGER.exception("无法保存桌面窗口状态")
+        except (OSError, ValueError):
+            LOGGER.exception("无法保存桌面窗口状态")
 
 
 class DesktopInstance:
@@ -252,8 +245,10 @@ def run_desktop(
         ensure_initial_files(data_directory)
         # 浏览器与桌面共用报告下载；桌面由原生保存窗口选择输出位置。
         webview.settings["ALLOW_DOWNLOADS"] = True
-        state = DesktopState(data_directory / "desktop_state.json")
-        service = DesktopService(data_directory / "config.json", state.port)
+        config = SettingsFile(data_directory / "config.json")
+        config.migrate_legacy()
+        state = DesktopState(config.section("desktop"))
+        service = DesktopService(config.path, state.port)
         url = service.start()
         state.save(port=service.server.server_address[1])
         instance.publish(url)

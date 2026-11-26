@@ -321,17 +321,20 @@ def _run_output_workflow(settings: AppSettings, summary, cancellation: Cancellat
     from .password_stats import PasswordStatistics
     from .web_app import CleanupWebController
     from .workflows import OutputWorkflow
+    from .settings_file import SettingsFile
 
     if summary.interrupted or not any((settings.workflow_cleanup, settings.workflow_flatten, settings.workflow_empty)):
         return
     journal = OperationJournal(directory / "file_operations.sqlite3")
-    library = JunkLibrary(directory / "junk_library.sqlite3", directory / "junk_files")
-    protected = (config_path, settings.password_file, directory / "cleanup_rules.json",
+    config = SettingsFile(config_path)
+    config.migrate_legacy()
+    library = JunkLibrary(directory / "junk_library.sqlite3", directory / "junk_files", config.section("junk"))
+    protected = (*config.managed_paths(), settings.password_file,
                  directory / "backups", directory / "backup_settings.json", directory / "pending_restore.json",
                  *journal.managed_paths(), *library.managed_paths(),
                  *PasswordStatistics.for_password_file(settings.password_file).managed_paths(),
                  *(directory / name for name in ("extraction_history.sqlite3", "task_queue.sqlite3", "netdisk_history.sqlite3", "folder_monitor.sqlite3", "netdisk_settings.json", "website_credentials.json", "tool_unrar", "build", "dist", "tests", "scripts", "_desktop_runtime", "desktop_profile", "7z.exe", "7z.dll", "7zzs", "toolUnRar-Desktop.exe", "toolUnRar-Launcher.exe")))
-    cleanup = CleanupWebController(directory / "cleanup_rules.json", library, managed_paths=protected)
+    cleanup = CleanupWebController(config.section("cleanup"), library, managed_paths=protected)
     tools = LocalFileTools(journal, library.get_quarantine_directory, protected)
     folder_tools = FolderToolService(journal=journal, excluded_paths=protected)
     task = SimpleNamespace(cancellation=cancellation, append_event=lambda event: print("  [自动处理] " + event["message"]))
@@ -348,7 +351,7 @@ def _run_cli(settings: AppSettings, verbose: bool, dry_run: bool, config_path: O
         include_no_password=settings.try_empty_password,
     )
     cancellation = CancellationToken()
-    summary = BatchExtractionService(backend).run(
+    summary = BatchExtractionService(backend, config_path=config_path or DEFAULT_CONFIG_PATH).run(
         settings=settings,
         password_book=password_book,
         cancellation=cancellation,

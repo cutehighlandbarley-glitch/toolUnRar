@@ -4,20 +4,13 @@
 
 from __future__ import annotations
 
-import shutil
 import sys
 from pathlib import Path
 from typing import List, Optional, Sequence
 
 from tool_unrar.cli import main
 from tool_unrar.config import application_directory
-
-
-INITIAL_FILE_NAMES = (
-    "config.json",
-    "passwords.txt",
-    "cleanup_rules.json",
-)
+from tool_unrar.settings_file import LEGACY_SECTIONS, SettingsFile, read_json
 
 
 def launcher_arguments(arguments: Sequence[str]) -> List[str]:
@@ -36,20 +29,25 @@ def bundled_defaults_directory() -> Path:
 
 
 def ensure_initial_files(destination_directory: Optional[Path] = None) -> None:
-    """首次启动时释放配置文件，已有用户文件绝不覆盖。"""
+    """根据公开示例初始化配置，并按需创建空密码本。"""
 
     source_directory = bundled_defaults_directory()
     destination_directory = destination_directory or application_directory()
     destination_directory.mkdir(parents=True, exist_ok=True)
-    for file_name in INITIAL_FILE_NAMES:
-        source = source_directory / file_name
-        destination = destination_directory / file_name
-        if destination.exists() or not source.is_file():
-            continue
-        try:
-            shutil.copy2(source, destination)
-        except OSError as error:
-            print("无法创建初始文件 {0}：{1}".format(destination, error))
+    config = SettingsFile(destination_directory / "config.json")
+    if not config.path.is_file():
+        template = read_json(source_directory / "config.example.json")
+        template.setdefault("password_file", "passwords.txt")
+        for name, filename in LEGACY_SECTIONS.items():
+            if (destination_directory / filename).is_file():
+                template.pop(name, None)
+        with config.edit() as current:
+            if not config.path.is_file():
+                current.update(template)
+    try:
+        (destination_directory / "passwords.txt").touch(exist_ok=False)
+    except FileExistsError:
+        pass
 
 
 if __name__ == "__main__":

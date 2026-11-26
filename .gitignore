@@ -27,5 +27,14 @@ task_queue.sqlite3-*
 file_operations.sqlite3
 file_operations.sqlite3-*
 remote_hosts.json
+config.json
+.config.json.*
+.config.json-state/
+cleanup_rules.json
+desktop_state.json
+desktop.instance
+desktop.log*
+backup_settings.json
+pending_restore.json
 nas_download_key.txt
 deploy/fnos/.env

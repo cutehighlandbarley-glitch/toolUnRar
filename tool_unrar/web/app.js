@@ -309,7 +309,7 @@ const loadingFeatures = new Map();
 const folderEditors = {
   extract: new FolderListEditor(document.querySelector("#target-path-editor"), { onChange: () => scheduleSettingsAutoSave(250) }),
   cleanup: new FolderListEditor(document.querySelector("#cleanup-target-paths-editor"), { onChange: () => { invalidateCleanupPreview(); scheduleCleanupAutoSave(250); } }),
-  tools: new FolderListEditor(document.querySelector("#folder-tool-targets-editor"), { onChange: () => { invalidateFolderPreviews(); saveFolderToolSettings(); } }),
+  tools: new FolderListEditor(document.querySelector("#folder-tool-targets-editor"), { onChange: () => { invalidateFolderPreviews(); scheduleFolderToolSave(); } }),
   queue: new FolderListEditor(document.querySelector("#queue-targets-editor"), { onChange: () => saveQueuePathDraft() }),
 };
 let localToolsBusy = false;
@@ -608,7 +608,8 @@ async function uploadJunkSample(file) {
 }
 
 function switchFeature(viewName) {
-  if (activeFeatureName() !== viewName) NasIntegration.closeBrowser();
+  const changed = activeFeatureName() !== viewName;
+  if (changed) NasIntegration.closeBrowser();
   document.body.dataset.activeFeature = viewName;
   elements.workspaceMode.value = viewName;
   elements.featureViews.forEach((view) => {
@@ -623,11 +624,7 @@ function switchFeature(viewName) {
     if (netdiskLogFollowing) scrollNetdiskLogToEnd();
     else updateNetdiskLogPosition();
   }
-  try {
-    window.localStorage.setItem("toolUnRar.activeFeature", viewName);
-  } catch {
-    // 浏览器禁用本地存储时仍可正常切换功能。
-  }
+  if (applicationStarted && changed) saveInterfaceSettings({ active_feature: viewName });
   if (applicationStarted) {
     ensureFeatureLoaded(viewName).catch((error) => {
       toast(error.message, "error");
@@ -647,26 +644,25 @@ function updateQuickNavigation(viewName = activeFeatureName()) {
 }
 
 function setCompactMode(enabled) {
+  const changed = document.body.classList.contains("is-compact") !== enabled;
   document.body.classList.toggle("is-compact", enabled);
   elements.compactModeButton.setAttribute("aria-pressed", String(enabled));
   elements.compactModeButton.textContent = enabled ? "标准模式" : "紧凑模式";
   WorkspaceLayout.refreshViewport();
-  try {
-    window.localStorage.setItem("toolUnRar.compactMode", String(enabled));
-  } catch {
-    // 浏览器禁用本地存储时，紧凑模式仍可在当前页面使用。
-  }
+  if (applicationStarted && changed) saveInterfaceSettings({ compact: enabled });
 }
 
-function loadCompactMode() {
-  let enabled = true;
-  try {
-    const saved = window.localStorage.getItem("toolUnRar.compactMode");
-    if (saved !== null) enabled = saved === "true";
-  } catch {
-    // 无法读取本地存储时仍采用简洁首屏，不影响功能。
+function saveInterfaceSettings(interfaceSettings) {
+  if (!workspacePreferencesAvailable) {
+    if (interfaceSettings.active_feature) writeBrowserPreference("toolUnRar.activeFeature", interfaceSettings.active_feature);
+    if ("compact" in interfaceSettings) writeBrowserPreference("toolUnRar.compactMode", String(interfaceSettings.compact));
+    return;
   }
-  setCompactMode(enabled);
+  // 按界面操作顺序保存，快速切换功能时保留最后一次选择。
+  interfaceSettingsWrite = interfaceSettingsWrite.catch(() => {}).then(() => api("/api/workspace-settings", {
+    method: "POST", keepalive: true, body: JSON.stringify({ interface: interfaceSettings }),
+  }));
+  interfaceSettingsWrite.catch((error) => toast(error.message, "error"));
 }
 
 function switchLibraryView(viewName) {
@@ -4150,7 +4146,7 @@ document.addEventListener("keydown", async (event) => {
       toast("垃圾清理规则和位置已保存");
     } else if (activeFeatureName() === "tools") {
       folderEditors.tools.commitDraft();
-      saveFolderToolSettings();
+      await saveFolderToolSettings();
       toast("文件工具配置已保存");
     } else {
       await saveNetdiskSettings(false);
@@ -4940,12 +4936,34 @@ function readFolderToolSettings() {
   };
 }
 
+let workspacePreferencesAvailable = false;
+let interfaceSettingsWrite = Promise.resolve();
+let folderSettingsWrite = Promise.resolve();
+
+function readBrowserPreference(key) {
+  try { return window.localStorage.getItem(key); }
+  catch { return null; }
+}
+
+function writeBrowserPreference(key, value) {
+  try { window.localStorage.setItem(key, value); }
+  catch { /* 旧版工作台仍可在当前页面中使用。 */ }
+}
+
 function saveFolderToolSettings(settings = readFolderToolSettings()) {
-  try {
-    window.localStorage.setItem(SshWorkspace.storageKey("toolUnRar.folderToolSettings"), JSON.stringify(settings));
-  } catch {
-    throw new Error("浏览器无法保存文件工具配置，请检查本地存储是否可用。");
+  if (!workspacePreferencesAvailable) {
+    writeBrowserPreference(SshWorkspace.storageKey("toolUnRar.folderToolSettings"), JSON.stringify(settings));
+    return Promise.resolve();
   }
+  const body = JSON.stringify({ folder_tools: settings });
+  folderSettingsWrite = folderSettingsWrite.catch(() => {}).then(() => api("/api/workspace-settings", {
+    method: "POST", body, keepalive: body.length < 16000,
+  }));
+  return folderSettingsWrite;
+}
+
+function scheduleFolderToolSave() {
+  saveFolderToolSettings().catch((error) => toast(error.message, "error"));
 }
 
 function invalidateFolderPreviews(message = "目录已更改，请重新扫描") {
@@ -5046,10 +5064,10 @@ function setFolderToolBusy(busy) {
   if (typeof updateFileAnalysisControls === "function") updateFileAnalysisControls();
 }
 
-elements.folderToolSaveSettings.addEventListener("click", () => {
+elements.folderToolSaveSettings.addEventListener("click", async () => {
   try {
     folderEditors.tools.commitDraft();
-    saveFolderToolSettings();
+    await saveFolderToolSettings();
     toast("文件工具配置已保存");
   } catch (error) {
     toast(error.message, "error");
@@ -5057,7 +5075,10 @@ elements.folderToolSaveSettings.addEventListener("click", () => {
 });
 
 for (const control of [elements.folderToolNaming, elements.folderToolConflict, elements.folderToolRecursive]) {
-  control.addEventListener("change", () => invalidateFolderPreviews("整理方式已更改，请重新扫描"));
+  control.addEventListener("change", () => {
+    invalidateFolderPreviews("整理方式已更改，请重新扫描");
+    scheduleFolderToolSave();
+  });
 }
 
 elements.folderToolUseExtractTargets.addEventListener("click", () => {
@@ -5094,11 +5115,7 @@ async function scanFolderTool(resumeId = "") {
     elements.folderToolCount.dataset.state = folderToolCandidates.length ? "success" : "idle";
     elements.folderToolState.textContent = folderToolCandidates.length ? "扫描完成" : "没有结果";
     elements.folderToolState.dataset.state = folderToolCandidates.length ? "success" : "idle";
-    try {
-      if (payload) saveFolderToolSettings(payload);
-    } catch {
-      // 浏览器禁用本地存储时不记忆文件工具设置。
-    }
+    if (payload) saveFolderToolSettings(payload).catch((error) => toast(error.message, "error"));
     toast(`扫描完成，发现 ${folderToolCandidates.length} 个可提取文件夹`);
     if (result.warnings?.length) toast(`部分目录未参与预览：${result.warnings[0]}`, "neutral");
   } catch (error) {
@@ -5158,18 +5175,58 @@ async function applyFolderTool(resumeId = "") {
 }
 elements.folderToolApply.addEventListener("click", () => applyFolderTool());
 
-function loadFolderToolSettings() {
-  folderEditors.tools.setValues([]);
-  try {
-    const saved = JSON.parse(window.localStorage.getItem(SshWorkspace.storageKey("toolUnRar.folderToolSettings")) || "{}");
-    if (Array.isArray(saved.target_paths)) folderEditors.tools.setValues(saved.target_paths, saved.disabled_target_paths || []);
-    if (["file", "folder", "folder_file"].includes(saved.naming_mode)) elements.folderToolNaming.value = saved.naming_mode;
-    if (["skip", "rename", "overwrite"].includes(saved.conflict_mode)) elements.folderToolConflict.value = saved.conflict_mode;
-    if (typeof saved.recursive === "boolean") elements.folderToolRecursive.checked = saved.recursive;
-  } catch {
-    // 损坏的浏览器记忆不会阻止页面加载。
-  }
+function applyFolderToolSettings(saved) {
+  folderEditors.tools.setValues(saved.target_paths || [], saved.disabled_target_paths || []);
+  if (["file", "folder", "folder_file"].includes(saved.naming_mode)) elements.folderToolNaming.value = saved.naming_mode;
+  if (["skip", "rename", "overwrite"].includes(saved.conflict_mode)) elements.folderToolConflict.value = saved.conflict_mode;
+  if (typeof saved.recursive === "boolean") elements.folderToolRecursive.checked = saved.recursive;
   WorkspaceLayout.refresh();
+}
+
+async function loadWorkspacePreferences() {
+  const folderKey = SshWorkspace.storageKey("toolUnRar.folderToolSettings");
+  const compact = readBrowserPreference("toolUnRar.compactMode");
+  const feature = readBrowserPreference("toolUnRar.activeFeature");
+  const interfaceDefaults = {};
+  if (compact !== null) interfaceDefaults.compact = compact === "true";
+  if (["extract", "cleanup", "netdisk", "tools"].includes(feature)) interfaceDefaults.active_feature = feature;
+  let folderDefaults = {};
+  try {
+    const old = JSON.parse(readBrowserPreference(folderKey) || "{}");
+    if (old && typeof old === "object" && !Array.isArray(old)) folderDefaults = old;
+  } catch { /* 无法解析的浏览器设置不影响当前工作台。 */ }
+
+  let preferences;
+  try {
+    preferences = await api("/api/workspace-settings");
+    workspacePreferencesAvailable = true;
+  } catch (error) {
+    // 老版本远端没有此接口，保留该工作台原有的浏览器设置方式。
+    if (error.status !== 404) throw error;
+    workspacePreferencesAvailable = false;
+    preferences = { folder_tools: folderDefaults, interface: interfaceDefaults };
+  }
+
+  const migration = {};
+  if (workspacePreferencesAvailable) {
+    if (!Object.keys(preferences.folder_tools).length && Object.keys(folderDefaults).length) {
+      migration.folder_tools = folderDefaults;
+    }
+    const interfaceMigration = Object.fromEntries(Object.entries(interfaceDefaults)
+      .filter(([key]) => !(key in preferences.interface)));
+    if (Object.keys(interfaceMigration).length) migration.interface = interfaceMigration;
+    if (Object.keys(migration).length) {
+      try {
+        preferences = await api("/api/workspace-settings", { method: "POST", body: JSON.stringify(migration) });
+      } catch (error) {
+        toast(`旧版设置迁移失败：${error.message}`, "error");
+      }
+    }
+  }
+  applyFolderToolSettings(preferences.folder_tools);
+  setCompactMode(preferences.interface.compact !== false);
+  const savedFeature = preferences.interface.active_feature;
+  if (["extract", "cleanup", "netdisk", "tools"].includes(savedFeature)) switchFeature(savedFeature);
 }
 
 function featureLoaders(viewName) {
@@ -5212,21 +5269,14 @@ async function loadWorkspaceSettings() {
   await NasIntegration.initialize();
   if (!applicationStarted && !NasIntegration.enabled && await SshWorkspace.connectOnStartup()) return false;
   await loadConfiguration();
+  await loadWorkspacePreferences();
   workspaceSettingsLoaded = true;
   return true;
 }
 
 async function loadApplication() {
   WorkspaceLayout.initialize();
-  loadCompactMode();
-  try {
-    const rememberedFeature = window.localStorage.getItem("toolUnRar.activeFeature");
-    if (["extract", "cleanup", "netdisk", "tools"].includes(rememberedFeature)) {
-      switchFeature(rememberedFeature);
-    }
-  } catch {
-    // 浏览器禁用本地存储时继续使用默认工作区。
-  }
+  setCompactMode(true);
   switchFeature(activeFeatureName());
   try {
     if (!await loadWorkspaceSettings()) return;
@@ -5247,7 +5297,6 @@ async function loadApplication() {
 }
 
 updateQuickNavigation();
-loadFolderToolSettings();
 loadQueuePathDraft();
 updateFolderEditorControls();
 loadApplication();

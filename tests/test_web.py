@@ -969,18 +969,18 @@ class LocalWebServerTests(unittest.TestCase):
             self.request("/api/cleanup/rules/normalize", method="POST", payload=payload, authorized=False)
         self.assertEqual(context.exception.code, 403)
         _, _, before = self.request("/api/cleanup/rules")
-        rules_path = self.root / "cleanup_rules.json"
-        self.assertFalse(rules_path.exists())
+        config_path = self.root / "config.json"
+        initial_config = config_path.read_bytes()
         self.request("/api/cleanup/rules/normalize", method="POST", payload=payload)
-        self.assertFalse(rules_path.exists())
+        self.assertEqual(config_path.read_bytes(), initial_config)
         self.assertEqual(self.request("/api/cleanup/rules")[2], before)
         self.assertIsNone(self.server.cleanup_controller._latest_scan)
         self.request("/api/cleanup/rules", method="POST", payload={
             "file_patterns": ["keep.txt"], "directory_patterns": [], "recursive": True,
         })
-        content = rules_path.read_bytes()
+        content = config_path.read_bytes()
         self.request("/api/cleanup/rules/normalize", method="POST", payload=payload)
-        self.assertEqual(rules_path.read_bytes(), content)
+        self.assertEqual(config_path.read_bytes(), content)
         self.assertEqual(self.request("/api/cleanup/rules")[2]["file_patterns"], ["keep.txt"])
 
     def test_cleanup_rule_lists_allow_empty_and_preserve_existing_arrays(self) -> None:
@@ -1024,10 +1024,10 @@ class LocalWebServerTests(unittest.TestCase):
         payload = {"target_paths": [str(target)], "file_patterns": ["*.tmp"], "directory_patterns": [],
                    "recursive": True, "download": {"enabled": True}}
         self.request("/api/cleanup/rules", method="POST", payload=payload)
-        rule_bytes = (self.root / "cleanup_rules.json").read_bytes()
+        rule_data = json.loads((self.root / "config.json").read_bytes())["cleanup"]
         _, _, scan = self.request("/api/cleanup/scan", method="POST", payload={**payload, "download_only": True})
         self.assertEqual([item["relative_path"] for item in scan["candidates"]], ["推广.url"])
-        self.assertEqual((self.root / "cleanup_rules.json").read_bytes(), rule_bytes)
+        self.assertEqual(json.loads((self.root / "config.json").read_bytes())["cleanup"], rule_data)
         self.assertEqual(self.request("/api/cleanup/rules")[2]["file_patterns"], ["*.tmp"])
         before = self.server.cleanup_controller._junk_library.signature_count()
         _, _, result = self.request("/api/cleanup/clean", method="POST", payload={
@@ -1319,7 +1319,7 @@ class LocalWebServerTests(unittest.TestCase):
         )
         self.assertEqual(status, 200)
         self.assertEqual(saved["rules"]["file_patterns"], ["*.tmp"])
-        self.assertTrue((self.root / "cleanup_rules.json").is_file())
+        self.assertEqual(json.loads((self.root / "config.json").read_bytes())["cleanup"]["file_patterns"], ["*.tmp"])
 
         status, _, scan = self.request(
             "/api/cleanup/scan", method="POST", payload=scan_payload

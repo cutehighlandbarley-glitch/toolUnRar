@@ -103,10 +103,12 @@ class BatchExtractionService:
         backend: ArchiveBackend,
         scanner: Optional[ArchiveScanner] = None,
         password_statistics: Optional[PasswordStatistics] = None,
+        config_path: Optional[Path] = None,
     ) -> None:
         self._backend = backend
         self._scanner = scanner or ArchiveScanner()
         self._password_statistics = password_statistics
+        self._config_path = config_path
 
     def scan(
         self,
@@ -194,7 +196,7 @@ class BatchExtractionService:
         ranking = PasswordRanking()
         if queue:
             try:
-                statistics = statistics or PasswordStatistics.for_password_file(settings.password_file)
+                statistics = statistics or PasswordStatistics.for_password_file(settings.password_file, self._config_path)
                 ranking = statistics.snapshot()
             except PasswordStatisticsError as error:
                 statistics = None

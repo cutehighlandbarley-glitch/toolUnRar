@@ -4,7 +4,7 @@
 
 ## 目录与运行用户
 
-配置、下载、结果和垃圾隔离使用四个独立目录，不挂载整块磁盘或 Docker 控制接口。配置目录保存密码本、数据库和下载回调密钥；镜像中不包含这些数据。
+配置、下载、结果和垃圾隔离使用四个独立目录，不挂载整块磁盘或 Docker 控制接口。配置目录保存 `config.json`、密码本、数据库和下载回调密钥。镜像中仅包含程序。
 
 1. 在飞牛启用 Docker，并为本应用创建数据、结果、隔离目录，下载目录使用原有文件夹。
 2. 将项目上传到 NAS，在 `deploy/fnos` 中复制 `.env.example` 为 `.env`，填写实际路径。
@@ -12,7 +12,7 @@
 4. 在该目录执行 `docker compose run --rm --build toolunrar --check` 检查目录和解压工具。
 5. 执行 `docker compose up -d --build`，访问 `http://NAS地址:8765/`。地址不包含 token，密码本保持明文。
 
-已导入本地镜像时可执行 `docker compose up -d --no-build`。默认镜像名为 `toolunrar-fnos:5.26.16`。
+已导入本地镜像时可执行 `docker compose up -d --no-build`。默认镜像名为 `toolunrar-fnos:5.26.17`。
 
 如果 Windows 通过共享目录访问同一下载位置，可在 `.env` 设置 `DOWNLOAD_SMB_PREFIX='\\cutefn\Main\Baidu'`。网页任务可继续使用这一共享路径或其子目录，服务会在已挂载的 `/downloads` 中处理。共享前缀填写对应 `DOWNLOADS_DIR` 的完整路径。
 

@@ -1,0 +1,109 @@
+{
+  "target_path": "",
+  "target_paths": [],
+  "disabled_target_paths": [],
+  "extensions": [
+    ".rar",
+    ".zip",
+    ".7z",
+    ".001",
+    ".tar",
+    ".gz",
+    ".tar.gz"
+  ],
+  "excluded_extensions": [
+    ".crdownload",
+    ".download",
+    ".torrent",
+    ".aria2",
+    ".part",
+    ".!ut",
+    ".apk",
+    ".exe",
+    ".img",
+    ".iso",
+    ".jar",
+    ".msi",
+    ".tmp",
+    ".whl"
+  ],
+  "include_extensionless_files": false,
+  "password_file": "passwords.txt",
+  "seven_zip_path": "",
+  "output_directory": "",
+  "extract_to_subdirectory": true,
+  "recursive": true,
+  "extract_generated_archives": true,
+  "try_empty_password": true,
+  "overwrite_mode": "skip",
+  "delete_after_success": true,
+  "follow_symlinks": false,
+  "password_origin_url": "",
+  "workflow_cleanup": false,
+  "workflow_flatten": false,
+  "workflow_empty": false,
+  "cleanup": {
+    "file_patterns": [
+      "Thumbs.db",
+      ".DS_Store",
+      "desktop.ini",
+      "*.tmp",
+      "*.temp",
+      "*.bak",
+      "*.old",
+      "*.crdownload",
+      "*.part"
+    ],
+    "directory_patterns": [
+      "__MACOSX",
+      "__pycache__",
+      ".pytest_cache",
+      ".mypy_cache"
+    ],
+    "recursive": true,
+    "download": {
+      "enabled": true,
+      "repeated_files": true,
+      "small_videos": true,
+      "website_shortcuts": true,
+      "promotional_links": true,
+      "bundled_programs": true,
+      "promotional_images": true,
+      "qr_images": true,
+      "image_outliers": true,
+      "download_entries": true,
+      "protect_collections": true
+    }
+  },
+  "ssh": {
+    "version": 1,
+    "hosts": [],
+    "targets": {}
+  },
+  "netdisk": {},
+  "website_accounts": {
+    "version": 1,
+    "accounts": []
+  },
+  "monitor": {
+    "enabled": false,
+    "auto_extract": false,
+    "interval_seconds": 30
+  },
+  "junk": {
+    "quarantine_directory": "junk_files",
+    "quarantine_retention_days": 30
+  },
+  "folder_tools": {},
+  "password_weights": {
+    "total": 35,
+    "recency": 45,
+    "recent": 20
+  },
+  "backup": {
+    "enabled": false,
+    "keep": 5
+  },
+  "interface": {},
+  "desktop": {}
+}

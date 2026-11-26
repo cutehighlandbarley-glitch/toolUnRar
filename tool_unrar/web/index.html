@@ -48,29 +48,13 @@
               <span aria-hidden="true" class="ssh-workspace-indicator"></span><span id="ssh-workspace-label">SSH 连接</span>
             </button>
           </div>
-          <h1><span class="hero-title-lead">批量处理，</span><span class="hero-title-rest">文件井然有序。</span></h1>
-          <p>递归解压加密压缩包，识别并隔离垃圾文件，也可以从公开网页提取百度网盘分享链接并安全转存。</p>
-          <div class="hero-features" aria-label="核心能力">
-            <span><i>01</i> 多密码轮询</span>
-            <span><i>02</i> 递归批处理</span>
-            <span><i>03</i> 本地样本库</span>
-          </div>
+          <h1>文件处理工作台</h1>
         </div>
         <aside class="system-card" aria-label="工作台连接状态">
           <div class="system-status">
             <span class="status-pulse" aria-hidden="true"></span>
-            <span><small>工作台连接</small><strong>连接正常</strong></span>
+            <strong>连接正常</strong>
             <b>v{{APP_VERSION}}</b>
-          </div>
-          <div class="archive-visual" aria-hidden="true">
-            <span class="archive-sheet archive-sheet-back"></span>
-            <span class="archive-sheet archive-sheet-middle"></span>
-            <span class="archive-sheet archive-sheet-front">
-              <i class="archive-fold"></i>
-              <i class="archive-line archive-line-one"></i>
-              <i class="archive-line archive-line-two"></i>
-              <i class="archive-zipper"></i>
-            </span>
           </div>
         </aside>
       </header>
@@ -128,9 +112,9 @@
         <kbd title="保存、执行和切换功能快捷键">Ctrl+S 保存 · Ctrl+Enter 执行 · Alt+1–4 切换</kbd>
       </nav>
 
-      <main id="file-workspace" class="file-workspace" aria-labelledby="workspace-mode-label">
+      <main id="file-workspace" class="file-workspace" aria-label="任务工作台">
         <header class="workspace-entry">
-          <label id="workspace-mode-label" for="workspace-mode">任务工作台</label>
+          <label id="workspace-mode-label" for="workspace-mode">任务类型</label>
           <select id="workspace-mode">
             <option value="extract">批量解压</option>
             <option value="cleanup">垃圾清理</option>

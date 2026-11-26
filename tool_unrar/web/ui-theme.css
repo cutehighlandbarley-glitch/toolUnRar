@@ -1,12 +1,12 @@
 /* 全局视觉规范集中在此处，页面只负责布局和交互，避免继续分散追加主题规则。 */
 :root {
-  --page: #f3f6fc;
+  --page: #f3f7fc;
   --surface: #fff;
   --surface-solid: #fff;
   --ink: #172b4d;
   --label: #334b68;
   --muted: #64748b;
-  --line: #dce5f0;
+  --line: #dce6f1;
   --line-strong: #c4d4e8;
   --brand: #2563eb;
   --brand-dark: #174eb5;
@@ -20,7 +20,7 @@
   --warning: #986316;
   --warning-soft: #fff8e9;
   --shadow: 0 4px 18px rgba(30, 60, 100, .045);
-  --radius-large: 16px;
+  --radius-large: 18px;
   --radius-medium: 12px;
   --panel-padding: clamp(18px, 1.75vw, 24px);
   --control-height: 42px;
@@ -33,6 +33,37 @@ body {
 }
 
 body::before { opacity: .35; }
+
+code {
+  font-family: "Cascadia Code", Consolas, "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", monospace;
+}
+
+/* 页首保持导航和连接可见，标准模式再显示工作台名称。 */
+body .hero {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px 16px;
+  margin-bottom: 14px;
+}
+.hero .brand-lockup { margin-bottom: 0; flex-wrap: wrap; gap: 6px 10px; }
+.hero h1 { margin: 12px 0 0; font-size: clamp(1.375rem, 2vw, 1.875rem); line-height: 1.25; letter-spacing: -.025em; }
+.hero .system-card,
+body.is-compact .hero .system-card {
+  min-width: 0;
+  min-height: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .6);
+  box-shadow: none;
+}
+.hero .system-card::after { display: none; }
+.hero .system-status { gap: 7px; }
+.hero .system-status strong { color: var(--label); font-size: .75rem; font-weight: 600; white-space: nowrap; }
+.hero .system-status b { color: var(--muted); font-weight: 550; }
+@media (max-width: 620px) {
+  body:not(.is-compact) .hero { grid-template-columns: 1fr; }
+  .hero .system-card { justify-self: start; }
+}
 
 /* 四个工作区共享卡片、标题、留白与蓝白色层次。 */
 .workspace,
@@ -52,19 +83,23 @@ body::before { opacity: .35; }
   grid-column: 1 / -1;
   min-width: 0;
   border: 1px solid var(--line);
-  border-radius: 16px;
-  background: #fff;
+  border-radius: var(--radius-large);
+  background: var(--surface);
+  box-shadow: 0 14px 36px -28px #24497073;
 }
 .workspace-entry {
   display: grid;
   grid-template-columns: max-content minmax(0, 240px) minmax(0, 1fr);
   align-items: center;
-  gap: 10px;
-  padding: 10px var(--panel-padding);
+  gap: 8px 12px;
+  padding: 11px var(--panel-padding);
   border-bottom: 1px solid var(--line);
+  border-radius: var(--radius-large) var(--radius-large) 0 0;
+  background: #f7faff;
 }
-.workspace-entry label { font-weight: 700; color: var(--label); }
+.workspace-entry label { font-size: .8125rem; font-weight: 650; color: var(--label); }
 .workspace-entry select { min-width: 0; }
+#workspace-mode { font-size: .875rem; font-weight: 650; min-height: 38px; }
 .file-workspace :is(.workspace, .netdisk-workspace) { gap: 0; }
 .file-workspace :is(.workspace, .netdisk-workspace) > .panel {
   border: 0;
@@ -172,8 +207,8 @@ body::before { opacity: .35; }
   box-shadow: none;
 }
 
-.button-primary { color: #fff; border-color: transparent; background: var(--brand); box-shadow: none; }
-.button-primary:hover:not(:disabled) { background: var(--brand-dark); box-shadow: none; }
+.button-primary { color: #fff; border-color: transparent; background: linear-gradient(135deg, #286ce9, #225acb); box-shadow: 0 2px 5px #174eb51a; }
+.button-primary:hover:not(:disabled) { background: var(--brand-dark); box-shadow: 0 3px 8px #174eb52b; }
 .button-secondary { color: var(--brand-dark); border-color: #cbdcf5; background: #f8fbff; }
 .button-quiet { color: var(--label); border-color: var(--line); background: #fff; }
 .button-danger { color: var(--danger); border-color: #f0cdd1; background: var(--danger-soft); }
@@ -186,7 +221,7 @@ body::before { opacity: .35; }
 #task-pause-button[hidden], #remote-watch-task[hidden], #backup-open[hidden], .nas-path-actions .button[hidden] { display: none; }
 .extraction-input-panel .task-actions.has-pause { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 #extract-execution-place { color: var(--label); overflow-wrap: anywhere; }
-.panel-primary-toolbar { padding: 10px; border-color: var(--line); border-radius: 12px; background: var(--brand-pale); }
+.panel-primary-toolbar { padding: 10px; border-color: #e2ebf5; border-radius: 12px; background: #f5f9ff; }
 .primary-action-hint,
 .safety-note,
 .history-retention-note { color: var(--muted); font-size: .75rem; line-height: 1.6; }
@@ -328,8 +363,25 @@ summary:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
 .website-account-panel { border-color: var(--line); border-radius: 12px; background: #fafcff; box-shadow: none; }
 .settings-section-body { border-color: var(--line); background: #fff; }
 .secondary-settings-actions { margin-bottom: 12px; }
-.disclosure-indicator { font-size: .75rem; font-weight: 550; }
-.settings-section.secondary-group > summary > .disclosure-indicator { min-height: 30px; border-radius: 8px; border-color: #d4e1f5; background: #edf4ff; }
+.disclosure-indicator { font-size: .75rem; font-weight: 600; }
+.settings-section.secondary-group > summary > .disclosure-indicator,
+.workspace-inline-tool > summary > .disclosure-indicator {
+  min-height: 28px;
+  border-color: transparent;
+  background: transparent;
+}
+.disclosure-indicator::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  margin-left: 2px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+details[open] > summary > .disclosure-indicator::after { transform: translateY(2px) rotate(225deg); }
+.secondary-group > summary:hover,
+.workspace-inline-tool > summary:hover { color: var(--brand-dark); }
 .password-editor-field,
 .library-settings,
 .library-upload-zone { border-color: var(--line); box-shadow: none; }
@@ -535,7 +587,12 @@ summary:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
 .file-workspace > .feature-view > :is(.workspace, .netdisk-workspace) {
   grid-template-columns: minmax(0, 1fr);
 }
-#workspace-records { min-width: 0; border-top: 1px solid var(--line); }
+#workspace-records {
+  min-width: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 var(--radius-large) var(--radius-large);
+  background: linear-gradient(180deg, #f7faff 0, #fff 16rem);
+}
 .workspace-records-header {
   display: flex;
   grid-column: 1 / -1;
@@ -544,7 +601,8 @@ summary:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
   flex-wrap: wrap;
   gap: 8px;
 }
-.workspace-records-header a { color: var(--brand-dark); font-weight: 700; font-size: .9rem; text-underline-offset: 3px; }
+.workspace-records-header a { color: var(--label); font-weight: 700; font-size: .875rem; text-underline-offset: 4px; }
+.workspace-records-header a:hover { color: var(--brand-dark); }
 .workspace-records-header select { min-height: 32px; padding-block: 4px; font-size: .8125rem; }
 .workspace-records-view > .panel {
   min-width: 0;
@@ -581,7 +639,7 @@ summary:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
   .file-workspace { grid-template-columns: minmax(330px, .82fr) minmax(0, 1.18fr); }
   .file-workspace > .workspace-entry, .file-workspace > #workspace-browser { grid-column: 1 / -1; }
   .file-workspace > .feature-view { grid-column: 1; }
-  #workspace-records { grid-column: 2; border-top: 0; border-inline-start: 1px solid var(--line); }
+  #workspace-records { grid-column: 2; border-top: 0; border-inline-start: 1px solid var(--line); border-bottom-left-radius: 0; }
 }
 @media (min-width: 721px) {
   .workspace-records-header { grid-column: 3; justify-content: flex-end; }

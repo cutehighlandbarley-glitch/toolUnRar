@@ -34,9 +34,7 @@ analysis = Analysis(
     ] + runtime_binaries,
     datas=[
         (str(project_directory / "tool_unrar" / "web"), "tool_unrar/web"),
-        (str(project_directory / "config.json"), "launcher_defaults"),
-        (str(project_directory / "passwords.txt"), "launcher_defaults"),
-        (str(project_directory / "cleanup_rules.json"), "launcher_defaults"),
+        (str(project_directory / "config.example.json"), "launcher_defaults"),
         # 远端缺少 7-Zip 时上传这个 Linux x64 静态版本。
         (str(project_directory / "7zzs"), "."),
     ] + copy_metadata("pillow") + copy_metadata("zxing-cpp"),

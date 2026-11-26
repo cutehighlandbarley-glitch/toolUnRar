@@ -29,7 +29,7 @@ async function main() {
       return route.abort();
     });
     page.on("pageerror", (error) => errors.push(error.message));
-    page.on("request", (request) => { if (request.method() === "POST") writes.push(new URL(request.url()).pathname); });
+    page.on("request", (request) => { if (request.method() === "POST" && new URL(request.url()).pathname !== "/api/workspace-settings") writes.push(new URL(request.url()).pathname); });
     await page.goto(data.url);
     await page.waitForFunction(() => applicationStarted);
     assert.equal(await page.locator("#workspace-location").innerText(), "本机");

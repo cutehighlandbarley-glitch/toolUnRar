@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
+from .settings_file import SettingsFile, SettingsSection
 from .models import AppSettings, CancellationToken
 from .scanner import ArchiveScanner
 from .path_selection import PathExclusions
@@ -97,9 +98,15 @@ def _path_key(path: Path) -> str:
 class FolderMonitorRepository:
     """封装监控设置、候选文件和事件日志的 SQLite 持久化。"""
 
-    def __init__(self, database_path: Path) -> None:
+    def __init__(self, database_path: Path, settings: Optional[SettingsSection] = None) -> None:
         self.database_path = Path(database_path).expanduser().resolve()
+        self._settings = settings or SettingsFile(self.database_path.parent / "config.json").section("monitor")
         self._initialize()
+
+    def use_settings(self, settings: SettingsSection) -> None:
+        if settings.read_optional() is None:
+            settings.initialize(self.load_settings().to_mapping())
+        self._settings = settings
 
     def _connect(self) -> sqlite3.Connection:
         try:
@@ -219,9 +226,12 @@ class FolderMonitorRepository:
             raise FolderMonitorError("无法初始化文件夹监控数据库") from error
 
     def load_settings(self) -> FolderMonitorSettings:
-        """读取持久化监控设置。"""
+        """读取集中设置，兼容旧数据库的监控开关。"""
 
         try:
+            data = self._settings.read()
+            if data:
+                return FolderMonitorSettings.from_mapping(data)
             with self._session() as connection:
                 row = connection.execute(
                     """
@@ -229,7 +239,7 @@ class FolderMonitorRepository:
                     FROM monitor_settings WHERE id = 1
                     """
                 ).fetchone()
-        except sqlite3.Error as error:
+        except (OSError, ValueError, sqlite3.Error) as error:
             raise FolderMonitorError("无法读取文件夹监控设置") from error
         if row is None:
             return FolderMonitorSettings()
@@ -252,22 +262,8 @@ class FolderMonitorRepository:
         """保存监控设置，不重置已建立的文件基线。"""
 
         try:
-            with self._session() as connection:
-                connection.execute(
-                    """
-                    UPDATE monitor_settings
-                    SET enabled = ?, auto_extract = ?, interval_seconds = ?,
-                        updated_at = ?
-                    WHERE id = 1
-                    """,
-                    (
-                        int(settings.enabled),
-                        int(settings.auto_extract),
-                        settings.interval_seconds,
-                        _utc_now(),
-                    ),
-                )
-        except sqlite3.Error as error:
+            self._settings.write(settings.to_mapping())
+        except (OSError, ValueError) as error:
             raise FolderMonitorError("无法保存文件夹监控设置") from error
 
     def apply_scan(

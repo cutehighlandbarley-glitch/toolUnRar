@@ -17,39 +17,31 @@ from pathlib import Path
 from typing import BinaryIO, Dict, Mapping
 
 from .local_tools import now_text, plain_path
+from .settings_file import PRIVATE_SECTIONS, SettingsFile, atomic_json
 
 
 BACKUP_FILES = ("config.json", "passwords.txt", "cleanup_rules.json", "password_stats.sqlite3",
                 "junk_library.sqlite3", "extraction_history.sqlite3", "netdisk_settings.json", "file_operations.sqlite3")
 MAX_BACKUP_BYTES = 256 * 1024 * 1024
-
-
-def atomic_json(path: Path, value: Mapping[str, object]) -> None:
-    """用独立临时文件原子替换配置，避免并发请求共用临时名称。"""
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
-    try:
-        temporary.write_text(json.dumps(dict(value), ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
+_OMIT_FROM_BACKUP = PRIVATE_SECTIONS | {"backup", "desktop"}
+_BACKUP_LEGACY_SECTIONS = {"cleanup_rules.json": "cleanup", "netdisk_settings.json": "netdisk"}
 
 
 class LocalBackups:
     """只读备份白名单文件，不复制网站凭据、浏览器资料或 OAuth 令牌。"""
 
-    def __init__(self, directory: Path, password_file: Path) -> None:
+    def __init__(self, directory: Path, password_file: Path, config: SettingsFile | None = None) -> None:
         self.directory = Path(directory).resolve()
         self.password_file = Path(password_file).resolve()
         self.backup_directory = self.directory / "backups"
-        self.policy_path = self.directory / "backup_settings.json"
+        self.config = config or SettingsFile(self.directory / "config.json")
+        self._policy = self.config.section("backup")
         self.pending_path = self.directory / "pending_restore.json"
         self._lock = threading.RLock()
 
     def policy(self) -> Dict[str, object]:
         try:
-            value = json.loads(self.policy_path.read_text(encoding="utf-8"))
+            value = self._policy.read()
             return {"enabled": value.get("enabled") is True, "keep": max(1, min(100, int(value.get("keep", 5)))), "last_backup_at": str(value.get("last_backup_at", ""))}
         except (OSError, ValueError, TypeError, AttributeError):
             return {"enabled": False, "keep": 5, "last_backup_at": ""}
@@ -58,12 +50,15 @@ class LocalBackups:
         if not isinstance(data.get("enabled"), bool) or type(data.get("keep")) is not int or not 1 <= data["keep"] <= 100:
             raise ValueError("自动备份开关或保留数量无效，保留数量应为 1～100")
         with self._lock:
-            atomic_json(self.policy_path, {**self.policy(), "enabled": data["enabled"], "keep": data["keep"]})
+            with self._policy.edit() as value:
+                value.update(enabled=data["enabled"], keep=data["keep"])
             if data["enabled"]:
                 self.maybe_backup()
         return self.overview()
 
     def _path(self, name: str) -> Path:
+        if name == "config.json":
+            return self.config.path
         if name == "passwords.txt":
             return self.password_file
         if name == "password_stats.sqlite3":
@@ -77,10 +72,13 @@ class LocalBackups:
             destination = self.backup_directory / backup_id
             temporary = destination.with_suffix(".tmp")
             manifest = {"format": 1, "created_at": now_text(), "reason": reason, "files": {}}
+            configuration = self.config.read()
             try:
                 with tempfile.TemporaryDirectory(prefix="toolUnRar-backup-") as staging, zipfile.ZipFile(temporary, "w", zipfile.ZIP_DEFLATED) as archive:
                     for name in BACKUP_FILES:
                         source = self._path(name)
+                        if name in _BACKUP_LEGACY_SECTIONS and _BACKUP_LEGACY_SECTIONS[name] in configuration:
+                            continue
                         if not source.is_file():
                             continue
                         plain_path(source)
@@ -90,6 +88,9 @@ class LocalBackups:
                             with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as original, closing(sqlite3.connect(str(staged))) as copy:
                                 original.backup(copy)
                             content = staged.read_bytes()
+                        elif name == "config.json":
+                            content = json.dumps({key: value for key, value in configuration.items()
+                                                  if key not in _OMIT_FROM_BACKUP}, ensure_ascii=False, indent=2).encode("utf-8")
                         else:
                             content = source.read_bytes()
                         if len(content) > MAX_BACKUP_BYTES:
@@ -101,7 +102,8 @@ class LocalBackups:
             finally:
                 temporary.unlink(missing_ok=True)
             policy = self.policy()
-            atomic_json(self.policy_path, {**policy, "last_backup_at": manifest["created_at"]})
+            with self._policy.edit() as value:
+                value["last_backup_at"] = manifest["created_at"]
             self._prune(int(policy["keep"]))
             return {"id": backup_id, "path": str(destination), "created_at": manifest["created_at"], "file_count": len(manifest["files"]), "message": "本地备份已完成"}
 
@@ -210,11 +212,15 @@ class LocalBackups:
                 return False
             backup_id = json.loads(self.pending_path.read_text(encoding="utf-8"))["id"]
             contents = self._validated_contents(backup_id)
-            safety_backup = self.create(reason="before_restore")
-            safety_contents = self._validated_contents(safety_backup["id"])
-            if "config.json" in contents:
+            self.create(reason="before_restore")
+            legacy_settings = {section: json.loads(contents.pop(name))
+                               for name, section in _BACKUP_LEGACY_SECTIONS.items() if name in contents}
+            if "config.json" in contents or legacy_settings:
                 # 换电脑恢复时仍使用当前选定的本地密码本位置。
-                configuration = json.loads(contents["config.json"])
+                configuration = self.config.read()
+                restored = json.loads(contents["config.json"]) if "config.json" in contents else {}
+                configuration.update({**legacy_settings, **{key: value for key, value in restored.items()
+                                                              if key not in _OMIT_FROM_BACKUP}})
                 configuration["password_file"] = str(self.password_file)
                 contents["config.json"] = json.dumps(configuration, ensure_ascii=False, indent=2).encode("utf-8")
             originals = {}
@@ -222,7 +228,7 @@ class LocalBackups:
             try:
                 for name, content in contents.items():
                     destination = plain_path(self._path(name))
-                    originals[name] = safety_contents.get(name)
+                    originals[name] = destination.read_bytes() if destination.is_file() else None
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     temporary = destination.with_name(destination.name + ".restore-" + uuid.uuid4().hex)
                     try:

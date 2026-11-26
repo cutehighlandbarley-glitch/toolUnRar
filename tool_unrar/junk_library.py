@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import BinaryIO, Dict, Iterator, Mapping, Optional, Sequence, Tuple
 
+from .settings_file import SettingsFile, SettingsSection
 from .cleanup import CleanupError, LearnedFileMatch, validate_quarantine_directory
 from .path_selection import disabled_paths_from_data
 from .progress import report_bytes
@@ -184,8 +185,9 @@ class JunkSignatureCatalog:
 class JunkLibrary:
     """封装 SQLite 表结构、样本注册、隔离目录设置和清理日志。"""
 
-    def __init__(self, database_path: Path, default_quarantine: Path) -> None:
+    def __init__(self, database_path: Path, default_quarantine: Path, settings: Optional[SettingsSection] = None) -> None:
         self.database_path = Path(database_path).expanduser().resolve()
+        self._settings = settings or SettingsFile(self.database_path.parent / "config.json").section("junk")
         self.default_quarantine = validate_quarantine_directory(
             default_quarantine
         )
@@ -723,82 +725,56 @@ class JunkLibrary:
         except (TypeError, ValueError, sqlite3.Error) as error:
             raise JunkLibraryError("无法删除垃圾文件特征") from error
 
-    def get_quarantine_directory(self) -> Path:
-        """读取隔离目录，未配置时使用数据库旁的默认目录。"""
+    def use_settings(self, settings: SettingsSection) -> None:
+        previous = self._settings.read_optional()
+        self._settings = settings
+        if settings.read_optional() is None:
+            settings.initialize(self._legacy_settings() if previous is None else previous)
 
+    def _legacy_settings(self) -> Dict[str, object]:
         try:
             with self._session() as connection:
-                row = connection.execute(
-                    "SELECT value FROM junk_settings WHERE key = ?",
-                    ("quarantine_directory",),
-                ).fetchone()
-        except sqlite3.Error as error:
-            raise JunkLibraryError("无法读取垃圾文件夹设置") from error
-        value = str(row["value"]) if row is not None else str(
-            self.default_quarantine
-        )
-        return validate_quarantine_directory(Path(value))
+                rows = dict(connection.execute("SELECT key, value FROM junk_settings").fetchall())
+            for key in ("cleanup_target_paths", "cleanup_disabled_target_paths"):
+                if key in rows:
+                    rows[key] = json.loads(rows[key])
+        except (sqlite3.Error, ValueError) as error:
+            raise JunkLibraryError("无法迁移原有垃圾清理设置") from error
+        return rows
+
+    def _configured(self) -> Dict[str, object]:
+        try:
+            data = self._settings.read_optional()
+            return self._legacy_settings() if data is None else data
+        except (OSError, ValueError) as error:
+            raise JunkLibraryError("无法读取垃圾清理设置") from error
+
+    def get_quarantine_directory(self) -> Path:
+        value = self._configured().get("quarantine_directory") or self.default_quarantine
+        return validate_quarantine_directory(self._settings.path.parent / Path(value).expanduser())
 
     def set_quarantine_directory(self, directory: Path) -> Path:
-        """校验并持久化统一隔离目录。"""
-
         resolved = validate_quarantine_directory(directory)
-        now = _utc_now()
-        try:
-            with self._session() as connection:
-                connection.execute(
-                    """
-                    INSERT INTO junk_settings (key, value, updated_at)
-                    VALUES (?, ?, ?)
-                    ON CONFLICT(key) DO UPDATE SET
-                        value = excluded.value,
-                        updated_at = excluded.updated_at
-                    """,
-                    ("quarantine_directory", str(resolved), now),
-                )
-        except sqlite3.Error as error:
-            raise JunkLibraryError("无法保存垃圾文件夹设置") from error
+        with self._settings.edit() as data:
+            if not data:
+                data.update(self._legacy_settings())
+            data["quarantine_directory"] = str(resolved)
         return resolved
 
-    def get_cleanup_target_paths(
-        self, default_target: Optional[Path] = None
-    ) -> Tuple[Path, ...]:
-        """读取持久化的待清理目录列表，并兼容旧版单目录默认值。"""
-
-        try:
-            with self._session() as connection:
-                row = connection.execute(
-                    "SELECT value FROM junk_settings WHERE key = ?",
-                    ("cleanup_target_paths",),
-                ).fetchone()
-        except sqlite3.Error as error:
-            raise JunkLibraryError("无法读取待清理目录列表") from error
-        if row is None:
-            if default_target is None:
-                return ()
-            return (Path(default_target).resolve(strict=False),)
-        try:
-            values = json.loads(str(row["value"]))
-        except (TypeError, json.JSONDecodeError) as error:
-            raise JunkLibraryError("待清理目录列表格式损坏") from error
-        if not isinstance(values, list) or any(
-            not isinstance(value, str) for value in values
-        ):
+    def get_cleanup_target_paths(self, default_target: Optional[Path] = None) -> Tuple[Path, ...]:
+        values = self._configured().get("cleanup_target_paths")
+        if values is None:
+            return (Path(default_target).resolve(strict=False),) if default_target is not None else ()
+        if not isinstance(values, list) or any(not isinstance(value, str) for value in values):
             raise JunkLibraryError("待清理目录列表格式损坏")
-        return tuple(
-            Path(value).expanduser().resolve(strict=False)
-            for value in values
-            if value
-        )
+        return tuple((self._settings.path.parent / Path(value).expanduser()).resolve(strict=False)
+                     for value in values if value)
 
     def get_cleanup_disabled_paths(self) -> Tuple[Path, ...]:
-        """读取目录开关，旧数据库没有此项时全部启用。"""
-
         try:
-            with self._session() as connection:
-                row = connection.execute("SELECT value FROM junk_settings WHERE key = ?", ("cleanup_disabled_target_paths",)).fetchone()
-            return disabled_paths_from_data(json.loads(row["value"]) if row is not None else [])
-        except (sqlite3.Error, ValueError, TypeError) as error:
+            return disabled_paths_from_data(self._configured().get("cleanup_disabled_target_paths", []),
+                                            self._settings.path.parent)
+        except (ValueError, TypeError) as error:
             raise JunkLibraryError("无法读取待清理目录开关") from error
 
     def set_cleanup_target_paths(
@@ -823,31 +799,14 @@ class JunkLibrary:
                     "待清理目录最多允许 {0} 个".format(MAX_CLEANUP_TARGETS)
                 )
         try:
-            with self._session() as connection:
-                if disabled_paths is not None:
-                    disabled = disabled_paths_from_data(disabled_paths)
-                    connection.execute(
-                        "INSERT INTO junk_settings (key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
-                        ("cleanup_disabled_target_paths", json.dumps([str(path) for path in disabled], ensure_ascii=False), _utc_now()),
-                    )
-                connection.execute(
-                    """
-                    INSERT INTO junk_settings (key, value, updated_at)
-                    VALUES (?, ?, ?)
-                    ON CONFLICT(key) DO UPDATE SET
-                        value = excluded.value,
-                        updated_at = excluded.updated_at
-                    """,
-                    (
-                        "cleanup_target_paths",
-                        json.dumps(
-                            [str(path) for path in normalized],
-                            ensure_ascii=False,
-                        ),
-                        _utc_now(),
-                    ),
-                )
-        except sqlite3.Error as error:
+            disabled = None if disabled_paths is None else disabled_paths_from_data(disabled_paths)
+            with self._settings.edit() as data:
+                if not data:
+                    data.update(self._legacy_settings())
+                data["cleanup_target_paths"] = [str(path) for path in normalized]
+                if disabled is not None:
+                    data["cleanup_disabled_target_paths"] = [str(path) for path in disabled]
+        except (OSError, ValueError) as error:
             raise JunkLibraryError("无法保存待清理目录列表") from error
         return tuple(normalized)
 
@@ -1180,13 +1139,8 @@ class JunkLibrary:
         """读取垃圾文件夹保留天数，默认保留三十天。"""
 
         try:
-            with self._session() as connection:
-                row = connection.execute(
-                    "SELECT value FROM junk_settings WHERE key = ?",
-                    ("quarantine_retention_days",),
-                ).fetchone()
-            return max(1, min(int(row["value"]), 3650)) if row else 30
-        except (TypeError, ValueError, sqlite3.Error) as error:
+            return max(1, min(int(self._configured().get("quarantine_retention_days", 30)), 3650))
+        except (TypeError, ValueError) as error:
             raise JunkLibraryError("无法读取垃圾文件夹保留天数") from error
 
     def set_quarantine_retention_days(self, days: int) -> int:
@@ -1199,22 +1153,11 @@ class JunkLibrary:
         if normalized < 1 or normalized > 3650:
             raise JunkLibraryError("保留天数必须在 1 到 3650 之间")
         try:
-            with self._session() as connection:
-                connection.execute(
-                    """
-                    INSERT INTO junk_settings (key, value, updated_at)
-                    VALUES (?, ?, ?)
-                    ON CONFLICT(key) DO UPDATE SET
-                        value = excluded.value,
-                        updated_at = excluded.updated_at
-                    """,
-                    (
-                        "quarantine_retention_days",
-                        str(normalized),
-                        _utc_now(),
-                    ),
-                )
-        except sqlite3.Error as error:
+            with self._settings.edit() as data:
+                if not data:
+                    data.update(self._legacy_settings())
+                data["quarantine_retention_days"] = normalized
+        except (OSError, ValueError) as error:
             raise JunkLibraryError("无法保存垃圾文件夹保留天数") from error
         return normalized
 

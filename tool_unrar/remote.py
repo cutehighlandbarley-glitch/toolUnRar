@@ -1,7 +1,7 @@
 """远端 SSH/SFTP 解压：主机配置、目录浏览、工具探测和解压执行。
 
 约定：
-- 主机账号密码只保存在本机 remote_hosts.json，界面明文显示，不写入日志。
+- 主机账号密码只保存在本机配置的 ssh 区段，界面明文显示，不写入日志。
 - 远端命令一律经过 shell 转义；路径和密码中的控制字符会被拒绝。
 - 首次连接记录主机指纹，之后指纹变化必须由用户显式重新信任。
 """
@@ -11,13 +11,11 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-import os
 import posixpath
 import re
 import shlex
 import stat
 import sys
-import tempfile
 import threading
 import time
 import uuid
@@ -26,6 +24,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, Iterable, List, Optional, Protocol, Sequence, Tuple
 
 from .scanner import ArchiveScanner
+from .settings_file import SettingsSection, settings_store
 
 try:  # 远端解压是可选功能，未安装依赖时给出中文提示而不是导入失败。
     import paramiko
@@ -283,42 +282,23 @@ def host_from_mapping(data: Dict[str, Any]) -> RemoteHost:
 
 
 class RemoteHostStore:
-    """remote_hosts.json 的读写，保持明文、原子替换，并保存每台主机的远端文件夹。"""
+    """保存 SSH 主机、工作台首选项和各自的远端目录。"""
 
-    def __init__(self, path: Path) -> None:
-        self.path = Path(path)
+    def __init__(self, path: Path | SettingsSection) -> None:
+        self._settings = settings_store(path)
+        self.path = self._settings.path
 
     def _read_document(self) -> Dict[str, Any]:
-        if not self.path.is_file():
-            return {"version": 1, "hosts": [], "targets": {}}
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
+            return self._settings.read()
         except (OSError, ValueError) as error:
-            raise RemoteConfigError("无法读取远端主机配置：{0}".format(error)) from error
-        if not isinstance(data, dict):
-            return {"version": 1, "hosts": [], "targets": {}}
-        data.setdefault("hosts", [])
-        data.setdefault("targets", {})
-        return data
-
-    def _write_document(self, document: Dict[str, Any]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        descriptor, temporary = tempfile.mkstemp(
-            prefix="remote_hosts-", suffix=".json", dir=str(self.path.parent)
-        )
-        try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                json.dump(document, handle, ensure_ascii=False, indent=2)
-            os.replace(temporary, self.path)
-        except OSError as error:
-            try:
-                os.unlink(temporary)
-            except OSError:
-                pass
-            raise RemoteConfigError("无法保存远端主机配置：{0}".format(error)) from error
+            raise RemoteConfigError("无法读取远端主机配置") from error
 
     def load(self) -> Tuple[RemoteHost, ...]:
-        data = self._read_document()
+        return self._load_hosts(self._read_document())
+
+    @staticmethod
+    def _load_hosts(data: Dict[str, Any]) -> Tuple[RemoteHost, ...]:
         entries = data.get("hosts", [])
         hosts: List[RemoteHost] = []
         for entry in entries:
@@ -330,10 +310,8 @@ class RemoteHostStore:
         return tuple(hosts)
 
     def save(self, hosts: Sequence[RemoteHost]) -> None:
-        document = self._read_document()
-        document["version"] = 1
-        document["hosts"] = [host.to_mapping() for host in hosts]
-        self._write_document(document)
+        with self._settings.edit() as document:
+            document.update(version=1, hosts=[host.to_mapping() for host in hosts])
 
     def targets(self, host_id: str) -> Dict[str, List[str]]:
         document = self._read_document()
@@ -352,38 +330,44 @@ class RemoteHostStore:
         return preference if type(port) is int and 1 <= port <= 65535 else {}
 
     def save_startup_workspace(self, host_id: str, port: int, enabled: bool) -> None:
-        document = self._read_document()
-        if enabled:
-            document["startup_workspace"] = {"host_id": host_id, "port": port}
-        else:
-            document.pop("startup_workspace", None)
-        self._write_document(document)
+        with self._settings.edit() as document:
+            document["last_workspace"] = {"host_id": host_id, "port": port}
+            if enabled:
+                document["startup_workspace"] = document["last_workspace"]
+            else:
+                document.pop("startup_workspace", None)
+
+    def last_workspace(self) -> Dict[str, Any]:
+        data = self._read_document()
+        preference = data.get("last_workspace", data.get("startup_workspace", {}))
+        return preference if isinstance(preference, dict) else {}
 
     def save_targets(
         self, host_id: str, paths: Sequence[str], disabled: Sequence[str]
     ) -> Dict[str, List[str]]:
-        self.get(host_id)
-        document = self._read_document()
         normalized = normalize_remote_targets(paths, disabled)
-        document.setdefault("targets", {})[host_id] = normalized
-        self._write_document(document)
+        with self._settings.edit() as document:
+            if not any(host.host_id == host_id for host in self._load_hosts(document)):
+                raise RemoteConfigError("远端主机不存在")
+            document.setdefault("targets", {})[host_id] = normalized
         return normalized
 
     def upsert(self, data: Dict[str, Any]) -> RemoteHost:
-        hosts = list(self.load())
         host = host_from_mapping(data)
-        for index, existing in enumerate(hosts):
-            if existing.host_id == host.host_id:
-                # 界面编辑通常不回传指纹；保留首次记录，除非提交里明确给出。
-                if not str(data.get("fingerprint", "")).strip():
-                    host = replace(host, fingerprint=existing.fingerprint)
-                if "workspace_autostart" not in data:
-                    host = replace(host, workspace_autostart=existing.workspace_autostart)
-                hosts[index] = host
-                break
-        else:
-            hosts.append(host)
-        self.save(hosts)
+        with self._settings.edit() as document:
+            hosts = list(self._load_hosts(document))
+            for index, existing in enumerate(hosts):
+                if existing.host_id == host.host_id:
+                    # 普通界面编辑保留已有主机指纹和未编辑的自动启动选项。
+                    if not str(data.get("fingerprint", "")).strip():
+                        host = replace(host, fingerprint=existing.fingerprint)
+                    if "workspace_autostart" not in data:
+                        host = replace(host, workspace_autostart=existing.workspace_autostart)
+                    hosts[index] = host
+                    break
+            else:
+                hosts.append(host)
+            document.update(version=1, hosts=[item.to_mapping() for item in hosts])
         return host
 
     def get(self, host_id: str) -> RemoteHost:
@@ -393,26 +377,24 @@ class RemoteHostStore:
         raise RemoteConfigError("远端主机不存在")
 
     def delete(self, host_id: str) -> None:
-        document = self._read_document()
-        document["hosts"] = [
-            entry
-            for entry in document.get("hosts", [])
-            if not (isinstance(entry, dict) and str(entry.get("id", "")) == host_id)
-        ]
-        document.get("targets", {}).pop(host_id, None)
-        startup = document.get("startup_workspace")
-        if isinstance(startup, dict) and startup.get("host_id") == host_id:
-            document.pop("startup_workspace", None)
-        self._write_document(document)
+        with self._settings.edit() as document:
+            document["hosts"] = [entry for entry in document.get("hosts", [])
+                                 if not (isinstance(entry, dict) and str(entry.get("id", "")) == host_id)]
+            document.get("targets", {}).pop(host_id, None)
+            for name in ("startup_workspace", "last_workspace"):
+                preference = document.get(name)
+                if isinstance(preference, dict) and preference.get("host_id") == host_id:
+                    document.pop(name, None)
 
     def set_fingerprint(self, host_id: str, fingerprint: str) -> RemoteHost:
-        hosts = list(self.load())
-        for index, host in enumerate(hosts):
-            if host.host_id == host_id:
-                hosts[index] = replace(host, fingerprint=fingerprint)
-                self.save(hosts)
-                return hosts[index]
-        raise RemoteConfigError("远端主机不存在")
+        with self._settings.edit() as document:
+            hosts = list(self._load_hosts(document))
+            for index, host in enumerate(hosts):
+                if host.host_id == host_id:
+                    hosts[index] = replace(host, fingerprint=fingerprint)
+                    document["hosts"] = [item.to_mapping() for item in hosts]
+                    return hosts[index]
+            raise RemoteConfigError("远端主机不存在")
 
 
 @dataclass(frozen=True)
@@ -877,6 +859,7 @@ class RemoteExtractOptions:
     password_file: Optional[Path] = None
     password_origin_url: str = ""
     scan_roots: Tuple[str, ...] = ()
+    config_path: Optional[Path] = None
 
 
 class RemoteExtractionService:

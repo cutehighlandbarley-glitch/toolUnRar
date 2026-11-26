@@ -27,7 +27,7 @@ class LauncherTests(unittest.TestCase):
             destination = root / "destination"
             source.mkdir()
             destination.mkdir()
-            (source / "config.json").write_text("new", encoding="utf-8")
+            (source / "config.example.json").write_text('{"recursive": false}', encoding="utf-8")
             (source / "passwords.txt").write_text("secret", encoding="utf-8")
             (source / "cleanup_rules.json").write_text("rules", encoding="utf-8")
             (destination / "config.json").write_text("saved", encoding="utf-8")
@@ -47,12 +47,9 @@ class LauncherTests(unittest.TestCase):
             )
             self.assertEqual(
                 (destination / "passwords.txt").read_text(encoding="utf-8"),
-                "secret",
+                "",
             )
-            self.assertEqual(
-                (destination / "cleanup_rules.json").read_text(encoding="utf-8"),
-                "rules",
-            )
+            self.assertFalse((destination / "cleanup_rules.json").exists())
 
 
 if __name__ == "__main__":

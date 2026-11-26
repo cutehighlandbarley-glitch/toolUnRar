@@ -35,6 +35,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener, getproxies
 
+from .settings_file import SettingsSection, settings_store
 from .website_auth import (
     WebsiteAccount,
     WebsiteAccountStore,
@@ -1075,39 +1076,27 @@ class NetdiskSettings:
 
 
 class NetdiskSettingsStore:
-    """把不含令牌的网盘连接设置保存为本地 JSON。"""
+    """保存网盘连接设置，OAuth 令牌由连接器管理。"""
 
-    def __init__(self, path: Path) -> None:
-        self.path = Path(path).expanduser().resolve()
-        self._lock = threading.RLock()
+    def __init__(self, path: Path | SettingsSection) -> None:
+        self._settings = settings_store(path)
+        self.path = self._settings.path
 
     def load(self) -> NetdiskSettings:
-        with self._lock:
-            if not self.path.is_file():
-                return NetdiskSettings()
-            try:
-                payload = json.loads(self.path.read_text(encoding="utf-8"))
-            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
-                raise NetdiskError("无法读取网盘连接设置") from error
-            if not isinstance(payload, dict):
-                raise NetdiskError("网盘连接设置格式无效")
-            return NetdiskSettings.from_mapping(payload)
+        try:
+            payload = self._settings.read()
+        except (OSError, ValueError) as error:
+            raise NetdiskError("无法读取网盘连接设置") from error
+        return NetdiskSettings.from_mapping(payload)
 
     def save(self, data: Mapping[str, Any]) -> NetdiskSettings:
-        with self._lock:
-            settings = NetdiskSettings.from_mapping(data, self.load())
-            try:
-                self.path.parent.mkdir(parents=True, exist_ok=True)
-                temporary = self.path.with_name(self.path.name + ".tmp")
-                temporary.write_text(
-                    json.dumps(settings.to_mapping(), ensure_ascii=False, indent=2)
-                    + "\n",
-                    encoding="utf-8",
-                )
-                os.replace(str(temporary), str(self.path))
-            except OSError as error:
-                raise NetdiskError("无法保存网盘连接设置") from error
-            return settings
+        try:
+            with self._settings.edit() as payload:
+                settings = NetdiskSettings.from_mapping(data, NetdiskSettings.from_mapping(payload))
+                payload.update(settings.to_mapping())
+        except (OSError, ValueError) as error:
+            raise NetdiskError("无法保存网盘连接设置") from error
+        return settings
 
 
 Runner = Callable[[Sequence[str], int], subprocess.CompletedProcess[str]]

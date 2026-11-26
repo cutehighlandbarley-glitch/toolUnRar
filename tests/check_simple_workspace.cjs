@@ -33,7 +33,7 @@ async function main() {
     const posts = [];
     let dialogs = 0;
     page.on("pageerror", (error) => errors.push(error.message));
-    page.on("request", (request) => { if (request.method() === "POST") posts.push(new URL(request.url()).pathname); });
+    page.on("request", (request) => { if (request.method() === "POST" && new URL(request.url()).pathname !== "/api/workspace-settings") posts.push(new URL(request.url()).pathname); });
     page.on("dialog", (dialog) => { dialogs += 1; dialog.dismiss(); });
     await page.goto(data.url);
     await page.waitForFunction(() => applicationStarted && loadedFeatures.has("extract"));

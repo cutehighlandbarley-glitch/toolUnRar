@@ -121,7 +121,8 @@ class SshWorkspaces:
                       username=host.username, port=host.port, workspace_autostart=host.workspace_autostart)
                  for host in self.store.load()] if self.store is not None else []
         return {"hosts": hosts, "connection": current.metadata() if current else None,
-                "startup": self.store.startup_workspace() if self.store else {}}
+                "startup": self.store.startup_workspace() if self.store else {},
+                "last": self.store.last_workspace() if self.store else {}}
 
     def get(self, session_id: str) -> SshWorkspace:
         with self._lock:

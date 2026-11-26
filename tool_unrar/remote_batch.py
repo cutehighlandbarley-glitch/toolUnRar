@@ -89,7 +89,7 @@ class RemoteBatch:
         self.candidates = tuple(PasswordCandidate(value, index + 1 if value else None) for index, value in enumerate(values))
         if self.options.password_file:
             try:
-                self.statistics = PasswordStatistics.for_password_file(self.options.password_file)
+                self.statistics = PasswordStatistics.for_password_file(self.options.password_file, self.options.config_path)
                 self.ranking = self.statistics.snapshot()
             except PasswordStatisticsError as error:
                 self.statistics = None

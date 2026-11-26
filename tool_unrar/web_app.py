@@ -55,11 +55,13 @@ from .cleanup import (
 )
 from .config import (
     ConfigError,
+    MAX_TARGET_PATHS,
     save_settings,
     load_settings,
     settings_from_mapping,
     validate_for_run,
 )
+from .settings_file import SettingsFile, SettingsSection
 from .extraction_history import ExtractionHistory, ExtractionHistoryError
 from .remote import (
     RemoteConfigError,
@@ -75,7 +77,7 @@ from .folder_monitor import (
     FolderMonitorRepository,
     FolderMonitorService,
 )
-from .folder_tools import FolderToolError, FolderToolService
+from .folder_tools import FolderToolError, FolderToolService, VALID_NAMING_MODES, VALID_CONFLICT_MODES
 from .models import (
     AppSettings,
     BatchSummary,
@@ -477,7 +479,7 @@ class WebTaskController:
         database_path = password_file.expanduser().resolve().parent / "password_stats.sqlite3"
         with self._password_statistics_lock:
             if self._password_statistics is None or self._password_statistics.database_path != database_path:
-                self._password_statistics = PasswordStatistics(database_path)
+                self._password_statistics = PasswordStatistics(database_path, self.config_path)
             return self._password_statistics
 
     def _password_statistics_overview(
@@ -786,7 +788,7 @@ class WebTaskController:
                 settings.password_file,
                 include_no_password=settings.try_empty_password,
             )
-            summary = BatchExtractionService(backend).run(
+            summary = BatchExtractionService(backend, config_path=self.config_path).run(
                 settings=settings,
                 password_book=password_book,
                 cancellation=task.cancellation,
@@ -963,7 +965,7 @@ class CleanupWebController:
 
     def __init__(
         self,
-        rule_path: Path,
+        rule_path: Path | SettingsSection,
         junk_library: JunkLibrary,
         initial_target: Optional[Path] = None,
         service: Optional[CleanupService] = None,
@@ -1866,8 +1868,10 @@ class RemoteWebController:
         keep_tasks: int = 8,
         settings_provider: Optional[Callable[[], AppSettings]] = None,
         history: Optional[ExtractionHistory] = None,
+        config_path: Optional[Path] = None,
     ) -> None:
         self.store = store
+        self._config_path = config_path
         self.service = service or RemoteExtractionService()
         self._tasks: Dict[str, RemoteTask] = {}
         self._lock = threading.Lock()
@@ -1996,6 +2000,7 @@ class RemoteWebController:
             password_file=settings.password_file if settings else None,
             password_origin_url=settings.password_origin_url if settings else "",
             scan_roots=tuple(str(item) for item in folders),
+            config_path=self._config_path,
         )
         identity = "{0}@{1}:{2}".format(host.username, host.address, host.port)
         task = RemoteTask(submission_id or None, host.host_id, identity)
@@ -2389,6 +2394,13 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
                 return
             self._send_json(HTTPStatus.OK, self.server.controller.get_settings())
             return
+        if parsed.path == "/api/workspace-settings":
+            if self._require_authorization():
+                try:
+                    self._send_json(HTTPStatus.OK, workspace_settings(self.server.controller.config_path))
+                except (OSError, ValueError):
+                    self._send_error_json(HTTPStatus.INTERNAL_SERVER_ERROR, "无法读取工作台设置")
+            return
         if parsed.path == "/api/password-book":
             if not self._require_authorization():
                 return
@@ -2605,6 +2617,9 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
                     HTTPStatus.OK,
                     {"message": "配置已保存", "settings": settings},
                 )
+            elif parsed.path == "/api/workspace-settings":
+                result = workspace_settings(self.server.controller.config_path, data)
+                self._send_json(HTTPStatus.OK, result)
             elif parsed.path == "/api/password-book":
                 result = self.server.controller.save_password_book(data)
                 self._send_json(HTTPStatus.OK, result)
@@ -3068,6 +3083,51 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
         return
 
 
+_WORKSPACE_SETTINGS_SECTIONS = frozenset(("folder_tools", "interface"))
+
+
+def workspace_settings(config_path: Path, changes: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    config = SettingsFile(config_path)
+    if changes is None:
+        document = config.read()
+        return {name: document.get(name, {}) for name in _WORKSPACE_SETTINGS_SECTIONS}
+    if not changes or set(changes) - _WORKSPACE_SETTINGS_SECTIONS:
+        raise ValueError("未知的工作台设置")
+    normalized = {}
+    if "interface" in changes:
+        interface = changes["interface"]
+        if not isinstance(interface, dict) or set(interface) - {"compact", "active_feature"}:
+            raise ValueError("界面设置无效")
+        if "compact" in interface and type(interface["compact"]) is not bool:
+            raise ValueError("紧凑模式必须是布尔值")
+        if "active_feature" in interface and interface["active_feature"] not in ("extract", "cleanup", "netdisk", "tools"):
+            raise ValueError("工作台功能无效")
+        normalized["interface"] = interface
+    if "folder_tools" in changes:
+        tools = changes["folder_tools"]
+        directory_keys = ("target_paths", "disabled_target_paths")
+        if not isinstance(tools, dict) or set(tools) - {*directory_keys, "naming_mode", "conflict_mode", "recursive"}:
+            raise ValueError("文件工具设置无效")
+        for key in directory_keys:
+            if key not in tools:
+                continue
+            paths = tools[key]
+            if not isinstance(paths, list) or len(paths) > MAX_TARGET_PATHS or any(
+                not isinstance(path, str) or not path.strip() or len(path) > 4096 or "\0" in path for path in paths
+            ):
+                raise ValueError("文件工具目录列表无效")
+        for key, allowed in (("naming_mode", VALID_NAMING_MODES), ("conflict_mode", VALID_CONFLICT_MODES)):
+            if key in tools and (not isinstance(tools[key], str) or tools[key] not in allowed):
+                raise ValueError("文件工具命名或冲突规则无效")
+        if "recursive" in tools and type(tools["recursive"]) is not bool:
+            raise ValueError("递归设置必须是布尔值")
+        normalized["folder_tools"] = tools
+    with config.edit() as document:
+        for key, value in normalized.items():
+            document.setdefault(key, {}).update(value)
+        return {name: document.get(name, {}) for name in _WORKSPACE_SETTINGS_SECTIONS}
+
+
 def create_web_server(
     settings: AppSettings,
     config_path: Path,
@@ -3091,9 +3151,13 @@ def create_web_server(
         raise WebAppError("网页服务只能监听本机回环地址")
     if port < 0 or port > 65535:
         raise WebAppError("端口必须在 0 到 65535 之间")
-    config_directory = Path(config_path).resolve().parent
+    config = SettingsFile(config_path)
+    config_directory = config.path.parent
+    if not config.path.is_file():
+        save_settings(settings, config.path)
+    config.migrate_legacy()
     nas_managed = (nas_runtime.data_directory,) if nas_runtime else ()
-    active_backups = LocalBackups(config_directory, settings.password_file)
+    active_backups = LocalBackups(config_directory, settings.password_file, config)
     if active_backups.apply_pending_restore():
         settings = load_settings(config_path)
     active_history = extraction_history or ExtractionHistory(
@@ -3106,6 +3170,11 @@ def create_web_server(
         extraction_history=active_history,
     )
     controller.backups = active_backups
+    try:
+        controller._statistics_for(settings.password_file).use_configured_weights()
+    except (OSError, ValueError, PasswordStatisticsError):
+        # 无法读取统计时，解压任务仍会按原顺序尝试密码。
+        pass
     journal = OperationJournal(config_directory / "file_operations.sqlite3")
     active_junk_library = junk_library or JunkLibrary(
         database_path=config_directory / "junk_library.sqlite3",
@@ -3115,18 +3184,13 @@ def create_web_server(
         folder_monitor_repository
         or FolderMonitorRepository(config_directory / "folder_monitor.sqlite3")
     )
+    active_junk_library.use_settings(config.section("junk"))
+    active_monitor_repository.use_settings(config.section("monitor"))
     if netdisk_controller is None:
-        credential_vault = WebsiteCredentialVault(
-            config_directory / "website_credentials.json"
-        )
-        account_store = WebsiteAccountStore(
-            config_directory / "website_accounts.json",
-            credential_vault,
-        )
+        credential_vault = WebsiteCredentialVault(config.section("website_credentials"))
+        account_store = WebsiteAccountStore(config.section("website_accounts"), credential_vault)
         active_netdisk_controller = NetdiskWebController(
-            settings_store=NetdiskSettingsStore(
-                config_directory / "netdisk_settings.json"
-            ),
+            settings_store=NetdiskSettingsStore(config.section("netdisk")),
             history=NetdiskHistoryRepository(
                 config_directory / "netdisk_history.sqlite3"
             ),
@@ -3142,12 +3206,13 @@ def create_web_server(
         else ()
     )
     cleanup_controller = CleanupWebController(
-        rule_path=config_directory / "cleanup_rules.json",
+        rule_path=config.section("cleanup"),
         junk_library=active_junk_library,
         initial_target=(settings.scan_targets[0] if settings.scan_targets else None),
         service=cleanup_service,
         managed_paths=(
             *nas_managed,
+            *config.managed_paths(),
             *active_history.managed_paths(),
             *controller.password_statistics_paths(),
             *controller.queue.managed_paths(),
@@ -3168,6 +3233,7 @@ def create_web_server(
         start_worker=False,
         managed_paths=(
             *nas_managed,
+            *config.managed_paths(),
             *active_history.managed_paths(),
             *controller.password_statistics_paths(),
             *controller.queue.managed_paths(),
@@ -3181,17 +3247,18 @@ def create_web_server(
     )
     session_token = secrets.token_urlsafe(32)
     remote_controller = RemoteWebController(
-        RemoteHostStore(config_directory / "remote_hosts.json"),
+        RemoteHostStore(config.section("ssh")),
         settings_provider=controller.get_settings_model,
         history=active_history,
+        config_path=config.path,
     )
     active_folder_tools = folder_tool_service or FolderToolService(journal=journal)
     local_tools = LocalFileTools(journal, active_junk_library.get_quarantine_directory,
-                                excluded=(*nas_managed, *journal.managed_paths(), *controller.queue.managed_paths(), *controller.password_statistics_paths(),
+                                excluded=(*nas_managed, *config.managed_paths(), *journal.managed_paths(), *controller.queue.managed_paths(), *controller.password_statistics_paths(),
                                           *active_history.managed_paths(), *active_monitor_repository.managed_paths(), *active_junk_library.managed_paths(),
                                           *active_netdisk_controller.history.managed_paths(), *account_managed_paths,
-                                          config_directory / "backups", config_directory / "config.json", settings.password_file,
-                                          config_directory / "cleanup_rules.json", config_directory / "remote_hosts.json", config_directory / "desktop_profile", config_directory / "_desktop_runtime",
+                                          config_directory / "backups", settings.password_file,
+                                          config_directory / "desktop_profile", config_directory / "_desktop_runtime",
                                           config_directory / "backup_settings.json", config_directory / "pending_restore.json",
                                           *(config_directory / name for name in ("toolUnRar-Desktop.exe", "toolUnRar-Launcher.exe", "7z.exe", "7z.dll", "7zzs", "desktop.instance", "desktop_state.json", "desktop.log", "tool_unrar", "build", "tests", "scripts", "dist")),
                                           active_netdisk_controller.settings_store.path))

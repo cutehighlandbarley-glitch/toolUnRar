@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ctypes
 import fnmatch
-import json
 import os
 import platform
 import re
@@ -28,6 +27,7 @@ from typing import (
     Tuple,
 )
 
+from .settings_file import SettingsSection, settings_store
 from .download_junk import DownloadEvidence, DownloadJunkAnalyzer, DownloadJunkOptions, IMAGE_EXTENSIONS, stable_sha256
 from .path_selection import PathExclusions
 from .progress import report_progress, report_candidate
@@ -155,35 +155,22 @@ class CleanupRules:
 class CleanupRuleStore:
     """负责垃圾特征配置的加载和原子保存。"""
 
-    def __init__(self, path: Path) -> None:
-        self.path = Path(path).resolve()
+    def __init__(self, path: Path | SettingsSection) -> None:
+        self._settings = settings_store(path)
+        self.path = self._settings.path
 
     def load(self) -> CleanupRules:
-        if not self.path.exists():
-            return CleanupRules()
         try:
-            payload = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError) as error:
-            raise CleanupRuleError(
-                "无法读取垃圾清理规则：{0}".format(self.path)
-            ) from error
-        if not isinstance(payload, dict):
-            raise CleanupRuleError("垃圾清理规则文件的最外层必须是对象")
+            payload = self._settings.read()
+        except (OSError, ValueError) as error:
+            raise CleanupRuleError(f"无法读取垃圾清理规则：{self.path}") from error
         return CleanupRules.from_mapping(payload)
 
     def save(self, rules: CleanupRules) -> None:
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            temporary_path = self.path.with_name(self.path.name + ".tmp")
-            temporary_path.write_text(
-                json.dumps(rules.to_mapping(), ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
-            temporary_path.replace(self.path)
-        except OSError as error:
-            raise CleanupRuleError(
-                "无法保存垃圾清理规则：{0}".format(self.path)
-            ) from error
+            self._settings.write(rules.to_mapping())
+        except (OSError, ValueError) as error:
+            raise CleanupRuleError(f"无法保存垃圾清理规则：{self.path}") from error
 
 
 FileFingerprint = Tuple[int, int, int, int, int]

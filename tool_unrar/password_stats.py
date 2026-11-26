@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Dict, Iterator, Mapping, Sequence, Tuple
 
 from .models import PasswordCandidate
+from .settings_file import SettingsFile
 
 
 RECENT_SUCCESS_WINDOW = 50
@@ -162,8 +163,9 @@ class PasswordRanking:
 class PasswordStatistics:
     """用短事务保存累计命中、成功序号、最近窗口和排序设置。"""
 
-    def __init__(self, database_path: Path) -> None:
+    def __init__(self, database_path: Path, config_path: Path | None = None) -> None:
         self.database_path = Path(database_path).expanduser().resolve()
+        self._weights = SettingsFile(config_path or self.database_path.parent / "config.json").section("password_weights")
         self._lock = threading.RLock()
         try:
             self.database_path.parent.mkdir(parents=True, exist_ok=True)
@@ -199,10 +201,10 @@ class PasswordStatistics:
             raise PasswordStatisticsError("无法创建密码统计数据库目录") from error
 
     @classmethod
-    def for_password_file(cls, path: Path) -> "PasswordStatistics":
+    def for_password_file(cls, path: Path, config_path: Path | None = None) -> "PasswordStatistics":
         """网页、桌面、监控和命令行共用密码本旁的数据库。"""
 
-        return cls(Path(path).expanduser().resolve().parent / "password_stats.sqlite3")
+        return cls(Path(path).expanduser().resolve().parent / "password_stats.sqlite3", config_path)
 
     def managed_paths(self) -> Tuple[Path, ...]:
         """排除数据库、事务日志和共享内存，防止垃圾清理误移。"""
@@ -234,8 +236,13 @@ class PasswordStatistics:
             if connection is not None:
                 connection.close()
 
-    @staticmethod
-    def _read_ranking(connection: sqlite3.Connection) -> PasswordRanking:
+    def use_configured_weights(self) -> None:
+        if self._weights.read_optional() is None:
+            with self._session() as connection:
+                row = connection.execute("SELECT weight_total, weight_recency, weight_recent FROM password_ranking_state WHERE id = 1").fetchone()
+            self._weights.initialize(PasswordWeights(*row).to_mapping())
+
+    def _read_ranking(self, connection: sqlite3.Connection) -> PasswordRanking:
         state = connection.execute(
             "SELECT * FROM password_ranking_state WHERE id = 1"
         ).fetchone()
@@ -260,11 +267,15 @@ class PasswordStatistics:
         recent = tuple(row["password"] for row in connection.execute(
             "SELECT password FROM password_recent_successes ORDER BY sequence"
         ))
+        try:
+            weights = self._weights.read_optional()
+        except (OSError, ValueError) as error:
+            raise PasswordStatisticsError("无法读取密码排序权重") from error
         return PasswordRanking(
             total_successes=state["total_successes"],
             records=records,
             recent_passwords=recent,
-            weights=PasswordWeights(
+            weights=PasswordWeights.from_mapping(weights) if weights else PasswordWeights(
                 state["weight_total"], state["weight_recency"], state["weight_recent"],
             ),
         )
@@ -337,8 +348,7 @@ class PasswordStatistics:
         return tuple(ordered)
 
     def save_weights(self, weights: PasswordWeights) -> None:
-        with self._lock, self._session(write=True) as connection:
-            connection.execute("""
-                UPDATE password_ranking_state
-                SET weight_total = ?, weight_recency = ?, weight_recent = ? WHERE id = 1
-            """, (weights.total, weights.recency, weights.recent))
+        try:
+            self._weights.write(weights.to_mapping())
+        except (OSError, ValueError) as error:
+            raise PasswordStatisticsError("无法保存密码排序权重") from error
