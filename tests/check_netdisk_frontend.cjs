@@ -28,6 +28,7 @@ function createFixture(connector = { state: "unchecked" }) {
     syncWebsiteAccountFromSource: () => {},
     loadWebsiteAccounts: async () => {},
     toast: () => {},
+    SshWorkspace: { storageKey: (key) => key },
     api: async (url) => {
       requests.push(url);
       if (url === "/api/netdisk?check_connector=0") return { settings: context.settings, connector, history: {} };
@@ -114,6 +115,7 @@ async function readyWithoutWaitingForConnector(promise) {
       netdiskPollTimer: null, netdiskBusy: true,
       window: { clearTimeout: () => {}, setTimeout: () => { throw new Error("任务已结束，不应继续轮询"); } },
       appendNetdiskTaskEvent: () => {}, setNetdiskBusy: () => {},
+      WorkspaceActivity: { updateTransfer: () => {} },
       fillNetdiskConnector: () => {}, renderNetdiskHistory: () => {},
       toast: (message) => messages.push(message),
       api: async (url) => {
@@ -126,7 +128,7 @@ async function readyWithoutWaitingForConnector(promise) {
     vm.createContext(taskContext);
     vm.runInContext(application.slice(
       application.indexOf("function stopNetdiskPolling("),
-      application.indexOf("elements.featureTabs.forEach(", application.indexOf("function stopNetdiskPolling(")),
+      application.indexOf('elements.workspaceMode.addEventListener("change",', application.indexOf("function stopNetdiskPolling(")),
     ), taskContext);
     await taskContext.pollNetdiskTask();
     assert.equal(taskContext.elements.netdiskTaskPending.textContent, String(summary.pending));

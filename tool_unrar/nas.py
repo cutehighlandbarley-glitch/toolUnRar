@@ -32,6 +32,7 @@ class NasRuntime:
     download_share: str = ""
     extra_scan_directory: Optional[Path] = None
     browse_start: str = ""
+    native_identity: str = ""
 
     def _named_roots(self) -> Tuple[Tuple[Path, str], ...]:
         roots = ((self.download_directory, "下载目录"), (self.output_directory, "解压结果"),
@@ -165,6 +166,7 @@ def prepare_nas(environment: Mapping[str, str] = os.environ):
             if first == second or first in second.parents or second in first.parents or os.path.samefile(first, second):
                 raise ValueError("配置、下载、解压结果、垃圾隔离和额外扫描目录必须使用独立目录")
     data, downloads, output, junk = values[:4]
+    native_identity = environment.get("TOOL_UNRAR_NATIVE_WORKSPACE", "")
     key_path = data / "nas_download_key.txt"
     if not key_path.exists():
         try:
@@ -187,14 +189,16 @@ def prepare_nas(environment: Mapping[str, str] = os.environ):
         save_settings(settings, config_path)
     else:
         settings = load_settings(config_path)
-    if fresh:
+    if fresh and not native_identity:
         FolderMonitorRepository(data / "folder_monitor.sqlite3").save_settings(
             FolderMonitorSettings(enabled=True, auto_extract=True, interval_seconds=30))
+    if fresh:
         JunkLibrary(data / "junk_library.sqlite3", junk).set_quarantine_directory(junk)
     runtime = NasRuntime(data, downloads, output, junk, key,
                          environment.get("TOOL_UNRAR_DOWNLOAD_SOURCE_PREFIX", str(downloads)), download_share,
                          extra_scan_directory=extra_directory,
-                         browse_start=environment.get("TOOL_UNRAR_BROWSE_START", "").strip())
+                         browse_start=environment.get("TOOL_UNRAR_BROWSE_START", "").strip(),
+                         native_identity=native_identity)
     return runtime, settings, config_path
 
 
@@ -217,7 +221,8 @@ def main(argv=None) -> int:
             print(json.dumps({"passed": True, "version": __version__, "data_directory": str(runtime.data_directory), "seven_zip": str(backend.executable)}, ensure_ascii=False))
             return 0
         from .web_app import create_web_server
-        server = create_web_server(settings, config_path, host="0.0.0.0", port=port, nas_runtime=runtime)
+        bind_host = "127.0.0.1" if runtime.native_identity else "0.0.0.0"
+        server = create_web_server(settings, config_path, host=bind_host, port=port, nas_runtime=runtime)
         def stop(signum, frame):
             threading.Thread(target=server.shutdown, daemon=True).start()
         signal.signal(signal.SIGTERM, stop)

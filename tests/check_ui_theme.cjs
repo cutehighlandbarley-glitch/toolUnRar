@@ -5,7 +5,7 @@ const path = require("node:path");
 const readline = require("node:readline");
 const { spawn } = require("node:child_process");
 const { chromium } = require("playwright");
-const { expandSecondaryPanels } = require("./ui_helpers.cjs");
+const { expandSecondaryPanels, openWorkspaceTool, closeWorkspaceTool } = require("./ui_helpers.cjs");
 
 async function main() {
   const root = path.resolve(__dirname, "..");
@@ -101,6 +101,7 @@ async function main() {
     await expandSecondaryPanels(page);
     await page.evaluate(() => { switchFeature("tools"); setLocalToolState("预览已就绪", "success"); });
     assert.equal(await page.locator("#local-tools-state").getAttribute("data-state"), "success");
+    await openWorkspaceTool(page, "batch-tools-panel");
     await page.locator("#local-tools-mode").selectOption("rename");
     assert.equal(await page.locator("#local-tools-state").getAttribute("data-state"), "idle", "切换工具后不能保留旧成功状态");
     assert.deepEqual(await page.evaluate(() => readSettings()), settingsBefore);

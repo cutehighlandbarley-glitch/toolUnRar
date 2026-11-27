@@ -6808,11 +6808,6 @@ body.is-desktop .mode-selector {
   height: 100%;
 }
 
-.extraction-secondary-tools {
-  order: 3;
-  grid-column: 1 / -1;
-  min-width: 0;
-}
 
 @media (min-width: 721px) {
   body.is-desktop .feature-tab,

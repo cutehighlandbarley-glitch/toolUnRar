@@ -609,7 +609,10 @@ async function uploadJunkSample(file) {
 
 function switchFeature(viewName) {
   const changed = activeFeatureName() !== viewName;
-  if (changed) NasIntegration.closeBrowser();
+  if (changed) {
+    WorkspaceLayout.closeTools();
+    NasIntegration.closeBrowser();
+  }
   document.body.dataset.activeFeature = viewName;
   elements.workspaceMode.value = viewName;
   elements.featureViews.forEach((view) => {
@@ -1066,6 +1069,7 @@ function setRunning(running) {
   document.querySelector('[data-workspace-records="extract"] .task-panel')
     ?.classList.toggle("is-running", running);
   elements.startButton.disabled = running || cleanupBusy || passwordBookAdding;
+  elements.cancelButton.hidden = !running;
   elements.cancelButton.disabled = !running;
   elements.saveButton.disabled = running;
   updatePasswordAddControls();
@@ -1299,9 +1303,10 @@ function appendLog(message, tone = "neutral", metadata = {}) {
 function toast(message, tone = "neutral") {
   if (!message) return;
   if (toastTimer) window.clearTimeout(toastTimer);
+  const region = WorkspaceLayout.toolsOpen ? WorkspaceLayout.toolFeedback : elements.toastRegion;
   const item = document.createElement("div");
-  item.returnFocus = elements.toastRegion.contains(document.activeElement)
-    ? elements.toastRegion.firstElementChild?.returnFocus : document.activeElement;
+  item.returnFocus = region.contains(document.activeElement)
+    ? region.firstElementChild?.returnFocus : document.activeElement;
   item.className = `toast ${tone}`;
   const text = document.createElement("span");
   text.textContent = message;
@@ -1311,7 +1316,8 @@ function toast(message, tone = "neutral") {
   close.textContent = "×";
   close.setAttribute("aria-label", "关闭提示");
   item.append(text, close);
-  elements.toastRegion.replaceChildren(item);
+  (region === elements.toastRegion ? WorkspaceLayout.toolFeedback : elements.toastRegion).replaceChildren();
+  region.replaceChildren(item);
   const dismiss = () => {
     if (!item.isConnected) return;
     const restoreFocus = item.contains(document.activeElement);
@@ -4107,7 +4113,7 @@ document.addEventListener("keydown", async (event) => {
 
   if ((event.ctrlKey || event.metaKey) && key === "enter") {
     event.preventDefault();
-    if (event.repeat) return;
+    if (event.repeat || WorkspaceLayout.toolsOpen) return;
     const action = {
       extract: elements.startButton,
       cleanup: elements.scanCleanupButton,
@@ -4179,7 +4185,7 @@ document.querySelectorAll(".picker-button").forEach((button) => {
         }
         if (elements.settingsForm.contains(target) || target === elements.targetPath) {
           await saveConfiguration(false);
-        } else if (elements.cleanupForm.contains(target)) {
+        } else if (target.form === elements.cleanupForm || elements.cleanupForm.contains(target)) {
           await saveCleanupRules(false);
         }
       }
@@ -4780,17 +4786,15 @@ elements.refreshJunkLogButton.addEventListener("click", async () => {
   }
 });
 
-elements.cleanupForm.addEventListener("input", (event) => {
+function onCleanupSettingsInput(event) {
+  if (event.target.form !== elements.cleanupForm && !elements.cleanupForm.contains(event.target)) return;
   if (event.target.closest(".pattern-editor, .folder-list-editor")) return;
   if (event.target.matches("[data-download-option]")) updateDownloadControls();
-  scheduleCleanupAutoSave();
-});
+  scheduleCleanupAutoSave(event.type === "change" ? 250 : undefined);
+}
 
-elements.cleanupForm.addEventListener("change", (event) => {
-  if (event.target.closest(".pattern-editor, .folder-list-editor")) return;
-  if (event.target.matches("[data-download-option]")) updateDownloadControls();
-  scheduleCleanupAutoSave(250);
-});
+document.addEventListener("input", onCleanupSettingsInput);
+document.addEventListener("change", onCleanupSettingsInput);
 
 elements.saveCleanupRulesButton.addEventListener("click", async () => {
   elements.saveCleanupRulesButton.disabled = true;
@@ -5180,7 +5184,7 @@ function applyFolderToolSettings(saved) {
   if (["file", "folder", "folder_file"].includes(saved.naming_mode)) elements.folderToolNaming.value = saved.naming_mode;
   if (["skip", "rename", "overwrite"].includes(saved.conflict_mode)) elements.folderToolConflict.value = saved.conflict_mode;
   if (typeof saved.recursive === "boolean") elements.folderToolRecursive.checked = saved.recursive;
-  WorkspaceLayout.refresh();
+  WorkspaceLayout.refreshViewport();
 }
 
 async function loadWorkspacePreferences() {

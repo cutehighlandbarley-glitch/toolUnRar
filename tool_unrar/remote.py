@@ -190,6 +190,7 @@ class RemoteHost:
     auto_install_tool: bool = True
     tool_directory: str = DEFAULT_TOOL_DIRECTORY
     workspace_autostart: bool = False
+    workspace_native_root: str = ""
 
     def to_mapping(self) -> Dict[str, Any]:
         return {
@@ -209,6 +210,7 @@ class RemoteHost:
             "auto_install_tool": self.auto_install_tool,
             "tool_directory": self.tool_directory,
             "workspace_autostart": self.workspace_autostart,
+            "workspace_native_root": self.workspace_native_root,
         }
 
 
@@ -261,6 +263,11 @@ def host_from_mapping(data: Dict[str, Any]) -> RemoteHost:
         str(data.get("tool_directory", "")).strip() or DEFAULT_TOOL_DIRECTORY,
         "工具安装目录",
     )
+    native_root = str(data.get("workspace_native_root", "")).strip()
+    if native_root:
+        native_root = normalize_remote_path(native_root, "原生工作台目录")
+        if not native_root.startswith(("/", "~/")) or native_root in ("/", "~/"):
+            raise RemoteConfigError("原生工作台目录必须是绝对路径或以 ~/ 开头")
     return RemoteHost(
         host_id=str(data.get("id", "")).strip() or uuid.uuid4().hex,
         name=name,
@@ -278,6 +285,7 @@ def host_from_mapping(data: Dict[str, Any]) -> RemoteHost:
         auto_install_tool=bool(data.get("auto_install_tool", True)),
         tool_directory=tool_directory,
         workspace_autostart=data.get("workspace_autostart") is True,
+        workspace_native_root=native_root,
     )
 
 
@@ -363,6 +371,8 @@ class RemoteHostStore:
                         host = replace(host, fingerprint=existing.fingerprint)
                     if "workspace_autostart" not in data:
                         host = replace(host, workspace_autostart=existing.workspace_autostart)
+                    if "workspace_native_root" not in data:
+                        host = replace(host, workspace_native_root=existing.workspace_native_root)
                     hosts[index] = host
                     break
             else:
@@ -529,6 +539,25 @@ class ParamikoConnection:
             raise RemoteError("SSH 无法转发到远端服务端口，请检查服务是否已启动以及 SSH 转发是否可用") from error
         channel.settimeout(timeout)
         return channel
+
+    def open_command_stream(self, command: str, timeout: float) -> Any:
+        """为应用自己的流式接口打开 SSH 命令通道。"""
+
+        transport = self._client.get_transport() if self._client else None
+        if transport is None or not transport.is_active():
+            raise RemoteError("SSH 连接已断开")
+        transport.set_keepalive(30)
+        try:
+            channel = transport.open_session(timeout=CONNECT_TIMEOUT)
+            try:
+                channel.settimeout(timeout)
+                channel.exec_command(command)
+            except BaseException:
+                channel.close()
+                raise
+            return channel
+        except (paramiko.SSHException, OSError) as error:
+            raise RemoteError("SSH 无法打开原生工作台命令通道") from error
 
     def _open_sftp(self) -> Any:
         if self._sftp is None:

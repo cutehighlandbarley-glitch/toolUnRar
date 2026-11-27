@@ -5,6 +5,7 @@ const path = require("node:path");
 const readline = require("node:readline");
 const { spawn } = require("node:child_process");
 const { chromium } = require("playwright");
+const { openWorkspaceTool, closeWorkspaceTool } = require("./ui_helpers.cjs");
 
 async function main() {
   const root = path.resolve(__dirname, "..");
@@ -36,7 +37,7 @@ async function main() {
     await mode.selectOption("extract");
     assert.equal(await page.evaluate(() => activeFeatureName()), "extract");
     assert.equal(await page.locator("#workspace-mode").count(), 1);
-    assert.equal(await page.locator("dialog").count(), 0);
+    assert.equal(await page.locator("dialog[open]").count(), 0);
 
     // 四种目录列表使用同一个只读复制入口，停用路径同样可以复制。
     for (const [key, view] of [["extract", "extract"], ["cleanup", "cleanup"], ["tools", "tools"], ["queue", "extract"]]) {

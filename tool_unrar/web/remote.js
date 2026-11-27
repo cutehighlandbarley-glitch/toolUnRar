@@ -23,7 +23,7 @@
       password: "remote-host-password", key: "remote-host-key", defaultPath: "remote-host-default-path",
       outputDirectory: "remote-host-output-directory",
       toolPath: "remote-host-tool-path", autoInstall: "remote-host-auto-install",
-      workspaceAutostart: "remote-host-workspace-autostart",
+      workspaceAutostart: "remote-host-workspace-autostart", nativeRoot: "remote-host-native-root",
       toolDirField: "remote-host-tool-dir-field", toolDir: "remote-host-tool-dir",
       cancelHost: "remote-host-cancel", browser: "remote-browser", path: "remote-path",
       up: "remote-up", refresh: "remote-refresh", addFolder: "remote-add-folder",
@@ -72,6 +72,7 @@
       if (elements.startButton.disabled !== disabled) elements.startButton.disabled = disabled;
       elements.startButton.textContent = remote.running ? "远端解压中…" : "开始远端解压";
       const stopDisabled = !remote.running || !remote.taskId || remote.cancelling;
+      elements.cancelButton.hidden = !remote.running;
       if (elements.cancelButton.disabled !== stopDisabled) elements.cancelButton.disabled = stopDisabled;
       elements.cancelButton.textContent = remote.cancelling ? "正在停止…" : "停止远端解压";
     } else {
@@ -79,6 +80,7 @@
       if (elements.startButton.disabled !== disabled) elements.startButton.disabled = disabled;
       elements.startButton.textContent = "开始解压";
       elements.cancelButton.textContent = "停止任务";
+      elements.cancelButton.hidden = !extractionRunning;
       if (elements.cancelButton.disabled !== !extractionRunning) elements.cancelButton.disabled = !extractionRunning;
     }
   }
@@ -90,9 +92,8 @@
   }
 
   function setOpen(open) {
-    el.section.open = Boolean(open);
-    el.toggle.setAttribute("aria-expanded", String(Boolean(open)));
     if (open) WorkspaceLayout.reveal(el.section, { block: "nearest" });
+    else if (WorkspaceLayout.isToolOpen(el.section)) WorkspaceLayout.closeTools();
   }
 
   async function loadHosts() {
@@ -136,6 +137,8 @@
       defaultPath: host.default_path || "~", outputDirectory: host.output_directory || "", toolPath: host.tool_path || "", toolDir: host.tool_directory || "~/.local/bin" })) el[key].value = value;
     el.autoInstall.checked = host.auto_install_tool !== false;
     el.workspaceAutostart.checked = host.workspace_autostart === true;
+    el.nativeRoot.value = host.id ? host.workspace_native_root || "" : "~/.toolunrar-workspace";
+    el.workspaceAutostart.closest("label").hidden = Boolean(el.nativeRoot.value.trim());
     el.toolDirField.hidden = !el.autoInstall.checked;
     setSaveState(el.formState, "账号密码仅保存在本机，已有内容保持明文显示。", "neutral");
     el.form.hidden = false;
@@ -150,7 +153,7 @@
       key_path: el.key.value.trim(), default_path: el.defaultPath.value.trim() || "~", tool_path: el.toolPath.value.trim(),
       output_directory: el.outputDirectory.value.trim(), output_mode: el.outputDirectory.value.trim() ? "custom" : "subdir",
       auto_install_tool: el.autoInstall.checked, tool_directory: el.toolDir.value.trim() || "~/.local/bin",
-      workspace_autostart: el.workspaceAutostart.checked };
+      workspace_autostart: el.workspaceAutostart.checked, workspace_native_root: el.nativeRoot.value.trim() };
     setBusy(true);
     try {
       await flushTargets();
@@ -566,6 +569,7 @@
     el.cancelHost.addEventListener("click", () => { el.form.hidden = true; });
     el.form.addEventListener("submit", saveHost);
     el.autoInstall.addEventListener("change", () => { el.toolDirField.hidden = !el.autoInstall.checked; });
+    el.nativeRoot.addEventListener("input", () => { el.workspaceAutostart.closest("label").hidden = Boolean(el.nativeRoot.value.trim()); });
     el.trust.addEventListener("click", trustHost);
     el.up.addEventListener("click", () => listPath(remote.parent));
     el.refresh.addEventListener("click", () => listPath(el.path.value));
@@ -573,10 +577,11 @@
     el.selectAll.addEventListener("click", () => { for (const entry of remote.entries) if (entry.is_archive) remote.selected.add(entry.path); renderEntries(); updateSelection(); });
     el.clearSelection.addEventListener("click", () => { remote.selected.clear(); renderEntries(); updateSelection(); });
     el.addFolder.addEventListener("click", () => { if (!remote.host || remote.busy || extractionRunning) return; remote.editor.addPaths([remote.path]); report(`已加入远端目录：${remote.path}`, "success"); });
-    el.toggle.addEventListener("click", () => setOpen(!el.section.open));
+    el.toggle.removeAttribute("aria-expanded");
+    el.toggle.setAttribute("aria-haspopup", "dialog");
+    el.toggle.addEventListener("click", () => setOpen(true));
     el.modeOpen.addEventListener("click", () => setOpen(true));
     el.watchTask.addEventListener("click", () => watchActiveTask().catch((error) => toast(error.message, "error")));
-    el.section.addEventListener("toggle", () => el.toggle.setAttribute("aria-expanded", String(el.section.open)));
     document.getElementById("remote-return").addEventListener("click", () => { setOpen(false); WorkspaceLayout.reveal(elements.startButton); });
     for (const radio of document.querySelectorAll('[name="extract-mode"]')) radio.addEventListener("change", () => { if (radio.checked) setMode(radio.value); });
     const observer = new MutationObserver(syncControls);

@@ -2171,6 +2171,34 @@ class RemoteWebController:
             self._tasks.pop(oldest.task_id, None)
 
 
+class NativeWorkspaceUpdate:
+    """仅原生进程使用。更新期间不给连接或后台监控分配新的任务。"""
+
+    def __init__(self, token: str) -> None:
+        self.token = token
+        self._lock = threading.Lock()
+        self._in_flight = 0
+        self._stopping = False
+
+    def enter(self) -> bool:
+        with self._lock:
+            if self._stopping:
+                return False
+            self._in_flight += 1
+            return True
+
+    def leave(self) -> None:
+        with self._lock:
+            self._in_flight -= 1
+
+    def prepare(self, busy: Callable[[], bool]) -> bool:
+        with self._lock:
+            if self._in_flight or busy() or self._stopping:
+                return False
+            self._stopping = True
+            return True
+
+
 class ToolUnRarHTTPServer(ThreadingHTTPServer):
     """携带应用状态和本机会话凭据的 HTTP 服务。"""
 
@@ -2205,6 +2233,7 @@ class ToolUnRarHTTPServer(ThreadingHTTPServer):
         self.file_analysis = None
         self.operation_progress = OperationProgress()
         self.nas_runtime = None
+        self.native_update = None
         self.fallback_if_port_in_use = fallback_if_port_in_use
         super().__init__(address, ToolUnRarRequestHandler)
 
@@ -2385,6 +2414,7 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
                     "status": "ok",
                     "version": __version__,
                     "ssh_workspace_api": WORKSPACE_API_VERSION,
+                    "native_workspace": getattr(self.server.nas_runtime, "native_identity", ""),
                     "time": time.time(),
                 },
             )
@@ -2532,6 +2562,39 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
         self._serve_static(parsed.path)
 
     def do_POST(self) -> None:
+        update = self.server.native_update
+        if urlparse(self.path).path == "/api/native-workspace/upgrade":
+            provided = self.headers.get("X-Tool-UnRar-Native", "")
+            if update is None or self.client_address[0] != "127.0.0.1" or not update.token or not secrets.compare_digest(update.token, provided):
+                self._send_error_json(HTTPStatus.FORBIDDEN, "原生更新许可无效")
+                return
+
+            def busy():
+                return bool(
+                    self.server.controller.queue_overview()["active_task_id"]
+                    or self.server.netdisk_controller.active_task_id()
+                    or self.server.remote_controller.active_tasks()["tasks"]
+                    or any(record["state"] == "running" for record in self.server.operation_progress.recent())
+                )
+
+            if not update.prepare(busy):
+                self._send_error_json(HTTPStatus.CONFLICT, "有任务正在执行，更新将在下次空闲连接时继续")
+                return
+            try:
+                self._send_json(HTTPStatus.OK, {"stopping": True})
+            finally:
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
+            return
+        if update is not None and not update.enter():
+            self._send_error_json(HTTPStatus.SERVICE_UNAVAILABLE, "原生工作台正在更新，请稍后重连")
+            return
+        try:
+            self._handle_post()
+        finally:
+            if update is not None:
+                update.leave()
+
+    def _handle_post(self) -> None:
         parsed = urlparse(self.path)
         if not self._require_authorization():
             return
@@ -2845,7 +2908,7 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
                                                    "ssh_workspace_error": True})
             return
         session_id, endpoint = matched.groups()
-        if endpoint.startswith(("/api/ssh-workspace", "/api/remote/", "/api/desktop/")) or endpoint in (
+        if endpoint.startswith(("/api/ssh-workspace", "/api/remote/", "/api/desktop/", "/api/native-workspace/")) or endpoint in (
             "/api/pick", "/api/open-directory", "/api/downloads/completed",
         ):
             self._send_error_json(HTTPStatus.NOT_FOUND, "该操作请使用当前工作台的网页入口")
@@ -3226,10 +3289,23 @@ def create_web_server(
             *account_managed_paths,
         ),
     )
+    native_update = (NativeWorkspaceUpdate(os.environ.get("TOOL_UNRAR_NATIVE_CONTROL", ""))
+                     if getattr(nas_runtime, "native_identity", "") else None)
+
+    def start_monitored_archives(paths):
+        if native_update is None:
+            return controller.start_monitored_archives(paths)
+        if not native_update.enter():
+            raise FolderMonitorError("原生工作台正在更新，自动入队已暂缓")
+        try:
+            return controller.start_monitored_archives(paths)
+        finally:
+            native_update.leave()
+
     folder_monitor = FolderMonitorService(
         repository=active_monitor_repository,
         settings_provider=controller.get_settings_model,
-        start_archives=controller.start_monitored_archives,
+        start_archives=start_monitored_archives,
         start_worker=False,
         managed_paths=(
             *nas_managed,
@@ -3279,6 +3355,7 @@ def create_web_server(
         )
         server.local_tools = local_tools
         server.nas_runtime = nas_runtime
+        server.native_update = native_update
         server.file_analysis = FileAnalysisService(lambda: (*local_tools.protected_paths, active_junk_library.get_quarantine_directory()))
         if folder_monitor_start_worker:
             folder_monitor.start()

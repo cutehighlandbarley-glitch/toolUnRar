@@ -5,6 +5,8 @@ from PyInstaller.utils.hooks import copy_metadata
 
 
 project_directory = Path(SPECPATH)
+native_wheels = [(str(wheel), "workspace_wheels") for wheel in
+                 sorted((project_directory / "build" / "native-python311-wheels").glob("*.whl"))]
 runtime_binary_directory = Path(sys.prefix) / "Library" / "bin"
 runtime_binary_names = (
     "ffi.dll",
@@ -35,9 +37,11 @@ analysis = Analysis(
     datas=[
         (str(project_directory / "tool_unrar" / "web"), "tool_unrar/web"),
         (str(project_directory / "config.example.json"), "launcher_defaults"),
+        (str(project_directory / "tool_unrar" / "*.py"), "workspace_sources/tool_unrar"),
+        (str(project_directory / "tool_unrar" / "web"), "workspace_sources/tool_unrar/web"),
         # 远端缺少 7-Zip 时上传这个 Linux x64 静态版本。
         (str(project_directory / "7zzs"), "."),
-    ] + copy_metadata("pillow") + copy_metadata("zxing-cpp"),
+    ] + copy_metadata("pillow") + copy_metadata("zxing-cpp") + native_wheels,
     hiddenimports=["PIL.JpegImagePlugin", "PIL.PngImagePlugin", "PIL.GifImagePlugin",
                    "PIL.WebPImagePlugin", "PIL.BmpImagePlugin", "zxingcpp.zxingcpp"],
     hookspath=[],

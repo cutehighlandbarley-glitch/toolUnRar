@@ -2,6 +2,22 @@
 
 程序在 NAS 上直接处理文件，电脑与浏览器关闭后任务仍然继续。当前实测 x86_64；Dockerfile 使用对应架构的 Python 和 Debian 7-Zip 软件包，ARM64 可在相应设备构建，但未做 ARM64 实机验证。
 
+## 通过 SSH 运行原生工作台
+
+在本机工作台打开「SSH 连接 → 管理 SSH 主机」，为飞牛填写 SSH 连接信息、原生工作台目录和默认目录。原生目录可用已有上级目录下的新路径，例如 `/vol2/1000/Documents/toolUnRar/native-workspace`。目录应由 SSH 账号管理，待扫目录与原生目录需要独立。回到顶部「SSH 连接」，选择该主机和独立工作台端口，默认 18765。
+
+连接时客户端通过 SSH 上传所需的程序版本，飞牛用系统 Python 运行。要求 Linux 和 Python 3.10 或更新版本。x86_64 可使用随程序提供的静态 7-Zip，其他架构使用飞牛系统已安装的兼容版本。应用接口通过专用 SSH 命令调用，原生服务只监听飞牛的本机地址。Docker 部署和原生部署各用自己的数据目录，可连接同一批待处理文件。新原生工作台默认关闭自动监控，防止首次接入时同时处理现有目录。
+
+再次连接时检测版本。已有任务时延后升级，空闲时连接即可更新。程序各版本保存在原生目录的 `releases`，`data` 独立保存配置、密码本和业务记录。关闭浏览器后服务继续运行。飞牛重启后可重新连接并启动，原生目录所在存储卷需已挂载。旧容器入口可以通过留空原生目录继续使用。
+
+图片组件按远端 Python 与 CPU 匹配。针对 CPython 3.11、Linux x86_64 的可选离线组件，可在客户端重新打包前下载到 `build/native-python311-wheels`。客户端仅将匹配的安装包交给远端工作台，安装目录与系统 Python 环境独立。其他环境可使用本机已安装的 Pillow 和 zxing-cpp，缺少时解压、清理规则和文件整理仍可用。
+
+```powershell
+python -m pip download --only-binary=:all: --platform manylinux_2_28_x86_64 --implementation cp --python-version 3.11 --abi cp311 --no-deps --dest build/native-python311-wheels "Pillow>=12.0,<13" "zxing-cpp>=3.0,<4"
+```
+
+## Docker 兼容部署
+
 ## 目录与运行用户
 
 配置、下载、结果和垃圾隔离使用四个独立目录，不挂载整块磁盘或 Docker 控制接口。配置目录保存 `config.json`、密码本、数据库和下载回调密钥。镜像中仅包含程序。
@@ -12,7 +28,7 @@
 4. 在该目录执行 `docker compose run --rm --build toolunrar --check` 检查目录和解压工具。
 5. 执行 `docker compose up -d --build`，访问 `http://NAS地址:8765/`。地址不包含 token，密码本保持明文。
 
-已导入本地镜像时可执行 `docker compose up -d --no-build`。默认镜像名为 `toolunrar-fnos:5.26.17`。
+已导入本地镜像时可执行 `docker compose up -d --no-build`。默认镜像名为 `toolunrar-fnos:5.26.18`。
 
 如果 Windows 通过共享目录访问同一下载位置，可在 `.env` 设置 `DOWNLOAD_SMB_PREFIX='\\cutefn\Main\Baidu'`。网页任务可继续使用这一共享路径或其子目录，服务会在已挂载的 `/downloads` 中处理。共享前缀填写对应 `DOWNLOADS_DIR` 的完整路径。
 

@@ -5,6 +5,7 @@ const path = require("node:path");
 const readline = require("node:readline");
 const { spawn } = require("node:child_process");
 const { chromium } = require("playwright");
+const { openWorkspaceTool } = require("./ui_helpers.cjs");
 
 async function main() {
   const root = path.resolve(__dirname, "..");
@@ -41,8 +42,8 @@ async function main() {
     await page.waitForFunction(() => settingsAutoSaveTimer === null && settingsSaveRequest === null && elements.settingsSaveState.dataset.state === "saved");
     assert.equal(await page.locator("#start-button").evaluate((element) => element.closest(".extraction-input-panel") !== null), true);
     assert.equal(await page.locator("#target-path-editor").evaluate((element) => element.closest(".extraction-input-panel") !== null), true);
-    assert.equal(await page.locator(".task-queue-section").evaluate((element) => element.parentElement.classList.contains("extraction-secondary-tools")), true);
-    assert.equal(await page.locator("#extraction-history-panel").evaluate((element) => Boolean(element.closest("#workspace-records"))), true);
+    assert.equal(await page.locator(".task-queue-section").evaluate((element) => Boolean(element.closest("#workspace-tool-dialog"))), true);
+    assert.equal(await page.locator("#extraction-history-panel").evaluate((element) => Boolean(element.closest("#workspace-tool-dialog"))), true);
     assert.equal(await page.locator("[data-extraction-tool-panel]:visible").count(), 0);
     const settings = await page.evaluate(() => readSettings());
     const output = path.join(root, "build/ui-check");
@@ -59,9 +60,8 @@ async function main() {
         };
         return {
           left: rectangle(".extraction-input-panel"), right: rectangle("#workspace-records"),
-          history: rectangle('[data-extraction-tool][aria-controls="extraction-history-panel"]'),
-          settings: rectangle('[data-extraction-tool][aria-controls="extraction-settings-panel"]'),
-          controls: Object.fromEntries(["#start-button", "#cancel-button", "#target-path", "#target-path-add-input", "#target-path-editor .extension-add-button", "#target-path-editor .picker-button", "#progress-label", "#summary-total", "#summary-success", "#summary-failed", "#event-log"].map((selector) => [selector, rectangle(selector)])),
+          more: rectangle("#workspace-more-button"),
+          controls: Object.fromEntries(["#start-button", "#target-path", "#target-path-add-input", "#target-path-editor .extension-add-button", "#target-path-editor .picker-button", "#progress-label", "#summary-total", "#summary-success", "#summary-failed", "#event-log"].map((selector) => [selector, rectangle(selector)])),
           overflow: document.documentElement.scrollWidth > innerWidth + 1,
         };
       });
@@ -77,39 +77,35 @@ async function main() {
         assert.ok(layout.right.y >= layout.left.bottom - 1, `${label} 窄屏应自动上下排列`);
         assert.ok(Math.abs(layout.left.x - layout.right.x) < 1, `${label} 上下区块应左右对齐`);
       }
-      assert.ok(layout.settings.y >= layout.left.y && layout.settings.y < layout.left.bottom, `${label} 设置应位于操作区`);
-      assert.ok(layout.history.y >= layout.right.y && layout.history.y < layout.right.bottom, `${label} 历史应位于进度区`);
+      assert.ok(layout.more.height > 0 && layout.more.y < layout.left.y, `${label} 更多操作应位于统一任务栏`);
       await page.screenshot({ path: path.join(output, `extraction-workspace-${viewport.width}.png`) });
     }
 
     // 运行期间仍保持同一布局，长日志只在右侧区域内部滚动。
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    const settingsButton = page.locator('[data-extraction-tool][aria-controls="extraction-settings-panel"]');
-    await settingsButton.press("Enter");
-    await page.locator("#password-quick-add-input").fill("切换面板时保留的草稿");
+    const more = page.locator("#workspace-more-button");
+    assert.equal(await page.locator("#cancel-button").isVisible(), false);
+    await more.press("Enter");
+    assert.equal(await page.getByRole("dialog", { name: "更多操作" }).isVisible(), true);
+    await openWorkspaceTool(page, "extraction-settings-panel");
+    await page.locator("#password-quick-add-input").fill("切换工具时保留的草稿");
     const logHeight = await page.locator("#event-log").evaluate((node) => node.clientHeight);
     for (const id of ["extraction-queue-panel", "extraction-history-panel", "monitor-settings-panel", "extraction-settings-panel"]) {
-      const button = page.locator(`[data-extraction-tool][aria-controls="${id}"]`);
-      await button.click();
-      assert.equal(await button.getAttribute("aria-expanded"), "true");
+      await openWorkspaceTool(page, id);
       assert.equal(await page.locator("[data-extraction-tool-panel]:visible").count(), 1);
-      const expansion = await page.locator(`#${id}`).evaluate((element) => ({ width: element.getBoundingClientRect().width, parent: element.parentElement.getBoundingClientRect().width, padding: parseFloat(getComputedStyle(element).paddingLeft), expected: parseFloat(getComputedStyle(document.querySelector(".extraction-input-panel")).paddingLeft) }));
-      assert.ok(Math.abs(expansion.width - expansion.parent) < 1, `${id} 展开后占满整行`);
-      assert.ok(Math.abs(expansion.padding - expansion.expected) < 1, `${id} 展开后保持正常面板留白：${JSON.stringify(expansion)}`);
+      assert.equal(await page.locator(`#workspace-tool-dialog #${id}`).isVisible(), true);
     }
     assert.equal(await page.locator("#event-log").evaluate((node) => node.clientHeight), logHeight);
-    assert.equal(await page.locator("#password-quick-add-input").inputValue(), "切换面板时保留的草稿");
+    assert.equal(await page.locator("#password-quick-add-input").inputValue(), "切换工具时保留的草稿");
     await page.locator("#password-quick-add-input").clear();
-    await page.locator("#extraction-detail-return").press("Enter");
-    assert.equal(await settingsButton.evaluate((button) => document.activeElement === button), true);
-    assert.equal(await settingsButton.getAttribute("aria-expanded"), "false");
-    assert.equal(await page.locator("[data-extraction-tool-panel]:visible").count(), 0);
-    await settingsButton.press("Space");
-    await page.locator("#password-quick-add-input").focus();
     await page.keyboard.press("Escape");
-    assert.equal(await settingsButton.getAttribute("aria-expanded"), "false");
-    assert.equal(await settingsButton.evaluate((button) => document.activeElement === button), true);
+    assert.equal(await more.evaluate((button) => document.activeElement === button), true);
+    assert.equal(await more.getAttribute("aria-expanded"), "false");
+    assert.equal(await page.locator("[data-extraction-tool-panel]:visible").count(), 0);
+    await more.press("Space");
+    assert.equal(await page.getByRole("dialog", { name: "更多操作" }).isVisible(), true);
+    await page.locator("#workspace-tool-close").click();
     await page.evaluate(() => {
       clearLog();
       elements.logAutoFollow.checked = false;

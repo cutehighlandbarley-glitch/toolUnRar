@@ -31,7 +31,9 @@ window.SshWorkspace = (() => {
     byId("label").textContent = !active ? "SSH 连接" : online && current ? "管理连接" : "重新连接";
     byId("button").dataset.connected = String(Boolean(online && current));
     byId("button").title = current ? `${current.name} · ${current.origin}` : "";
-    byId("current").textContent = current && online ? `已连接 ${current.name}` :
+    const native = current?.runtime === "native"
+      ? ` · 原生工作台 ${current.version}${current.update_deferred ? " · 更新待重连" : ""}` : "";
+    byId("current").textContent = current && online ? `已连接 ${current.name}${native}` :
       active ? "当前连接暂不可用，可重新连接。" : "当前工作台尚未连接 SSH。";
     connect.textContent = active ? "重新连接 SSH 工作台" : "连接 SSH 工作台";
   }
@@ -40,7 +42,10 @@ window.SshWorkspace = (() => {
     const last = lastConnection.host_id ? lastConnection : rememberedConnection();
     if (current?.host_id === host.value) port.value = current.port;
     else if (startup.host_id === host.value) port.value = startup.port;
-    else port.value = last.host_id === host.value && Number.isInteger(last.port) ? last.port : 8765;
+    else {
+      const selected = hosts.find((item) => item.id === host.value);
+      port.value = last.host_id === host.value && Number.isInteger(last.port) ? last.port : selected?.workspace_native ? 18765 : 8765;
+    }
     remember.checked = startup.host_id === host.value;
   }
 
@@ -120,8 +125,8 @@ window.SshWorkspace = (() => {
     if (busy) return false;
     setBusy(true);
     const selection = hosts.find((item) => item.id === host.value);
-    setStatus(selection?.workspace_autostart
-      ? "正在连接 SSH。远端尚未运行时会自动启动工作台，请稍候…"
+    setStatus(selection?.workspace_native ? "正在连接 SSH，并检查原生工作台版本…"
+      : selection?.workspace_autostart ? "正在连接 SSH，必要时启动已有工作台…"
       : "正在建立 SSH 连接并检查远端工作台…");
     try {
       const connection = await api("/api/ssh-workspace/connect", {

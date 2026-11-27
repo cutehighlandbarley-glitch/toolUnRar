@@ -38,7 +38,7 @@ async function main() {
     await page.goto(data.url);
     await page.waitForFunction(() => applicationStarted && loadedFeatures.has("extract"));
     async function checkDefault() {
-      assert.equal(await page.locator("[data-extraction-tool]").count(), 4);
+      assert.equal(await page.locator("#workspace-more-button").count(), 1);
       assert.equal(await page.locator("[data-secondary-panel][open]").count(), 0);
       assert.equal(await page.locator("#start-button").isVisible(), true);
       assert.equal(await page.locator("#target-path-add-input").isVisible(), true);
@@ -102,7 +102,7 @@ async function main() {
     assert.equal(await page.locator("#password-quick-add-input").isVisible(), true);
     assert.ok((await page.locator("#password-statistics-list").textContent()).includes("普通密码"));
     assert.equal(await page.locator('#password-statistics-list input[type="password"]').count(), 0);
-    await page.locator('[data-extraction-tool][aria-controls="extraction-settings-panel"]').press("Enter");
+    await page.locator("#workspace-tool-close").press("Enter");
     assert.equal(await page.locator("#extraction-settings-panel").isVisible(), false);
     assert.deepEqual(await page.evaluate(() => readSettings()), before);
     assert.equal(posts.length, postCount);
@@ -113,10 +113,10 @@ async function main() {
       transfer.items.add(new File(["用于简洁布局验证的垃圾样本"], "界面测试样本.txt", { type: "text/plain" }));
       document.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }));
     });
-    await page.waitForFunction(() => !cleanupBusy && elements.junkUploadState.dataset.state === "saved" && document.querySelector("#junk-library-panel").open);
+    await page.waitForFunction(() => !cleanupBusy && elements.junkUploadState.dataset.state === "saved" && !document.querySelector("#junk-library-panel").hidden);
     assert.equal(await page.locator("#junk-upload-state").isVisible(), true);
     assert.equal(fs.existsSync(path.join(path.dirname(data.tools), "junk_files", "界面测试样本.txt")), true);
-    assert.equal(await page.locator("#cleanup-detection-settings").evaluate((node) => node.open), false);
+    assert.equal(await page.locator("#cleanup-detection-settings").isVisible(), false);
 
     await page.reload();
     await page.waitForFunction(() => applicationStarted);

@@ -99,7 +99,7 @@ async function main() {
           }
           if (width > 1100 && (height >= 800 || desktop)) {
             assert.ok(metrics.panels.every((box) => box.bottom <= height + 1), `${label} 操作与结果应同屏：${JSON.stringify(metrics)}`);
-            assert.ok(metrics.lists.every((box) => box.height >= 218 && box.bottom <= height), `${label} 列表必须保留阅读空间`);
+            assert.ok(metrics.lists.every((box) => box.height >= (height <= 820 ? 198 : 218) && box.bottom <= height), `${label} 列表必须保留阅读空间`);
             if (desktop && height === 1080 && name === "extract") assert.ok(metrics.lists[0].height > 460, "运行中的日志也应利用大窗口空间，不能被旧固定上限限制");
           }
           if (width > 1100) {
@@ -133,7 +133,7 @@ async function main() {
     await page.locator(".netdisk-page-details > summary").press("Enter");
     await page.evaluate(() => { switchFeature("tools"); scrollTo(0, 0); });
     const selected = await page.locator(".folder-tool-checkbox:checked").count();
-    assert.equal(await page.locator("#folder-processing-settings").evaluate((node) => Boolean(node.closest("#folder-tool-form"))), true);
+    assert.equal(await page.locator("#folder-processing-settings").evaluate((node) => Boolean(node.closest("#workspace-tool-dialog"))), true);
     assert.equal(await page.locator("#folder-tool-naming").evaluate((node) => node.form.id), "folder-tool-form");
     await page.locator("#folder-tool-progress summary").press("Enter");
     assert.equal(await page.locator("#folder-tool-progress .operation-progress-path").isVisible(), true);

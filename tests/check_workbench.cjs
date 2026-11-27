@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const readline = require("node:readline");
 const { spawn } = require("node:child_process");
 const { chromium } = require("playwright");
-const { expandSecondaryPanels } = require("./ui_helpers.cjs");
+const { expandSecondaryPanels, openWorkspaceTool, closeWorkspaceTool } = require("./ui_helpers.cjs");
 
 async function layout(page) {
   const problems = await page.evaluate(() => {
@@ -46,6 +46,8 @@ async function main() {
     await expandSecondaryPanels(page);
     await page.evaluate(() => switchFeature("tools"));
     await page.locator("#folder-tool-targets-add-input").fill(data.tools);
+    await page.locator("#folder-tool-targets-add-input").press("Enter");
+    await openWorkspaceTool(page, "batch-tools-panel");
     await page.locator("#local-tools-scan").click();
     await page.waitForFunction(() => !workbench.busy && workbench.scan !== null);
     assert.equal(await page.locator(".duplicate-file-choice").count(), 2);
@@ -83,9 +85,11 @@ async function main() {
     await page.locator("#local-tools-apply").click();
     await page.waitForFunction(() => !workbench.busy && workbench.scan === null);
     assert.match(await page.locator("#local-tools-summary").textContent(), /完成 1 项，失败 0 项/);
+    await closeWorkspaceTool(page);
     await page.locator("#workspace-records .workbench-details:has(#local-history-list) > summary").click();
     await page.locator("#local-history-list button").first().click();
     await page.waitForFunction(() => document.querySelector("#local-history-list").textContent.includes("已撤销"));
+    await openWorkspaceTool(page, "batch-tools-panel");
     await page.locator("#local-tools-mode").selectOption("rename");
     assert.equal(await page.locator("#local-rename-fields").isVisible(), true);
     await page.locator("#local-rename-find").fill("广告_");
@@ -102,13 +106,13 @@ async function main() {
     await page.locator("#local-tools-apply").click();
     await page.waitForFunction(() => !workbench.busy && workbench.scan === null);
     await page.evaluate(() => switchFeature("extract"));
-    await page.locator('[data-extraction-tool][aria-controls="extraction-queue-panel"]').click();
+    await openWorkspaceTool(page, "extraction-queue-panel");
     await page.locator("#queue-targets-add-input").fill(data.archives);
     await page.locator("#queue-add").click();
     await page.waitForFunction(() => workbench.queue?.tasks.some((task) => task.state === "completed"));
     assert.ok((await page.locator("#queue-list").textContent()).includes("已完成"));
     assert.equal(await page.locator("#queue-targets .folder-path-item").count(), 0);
-    await page.locator('[data-extraction-tool][aria-controls="extraction-settings-panel"]').click();
+    await openWorkspaceTool(page, "extraction-settings-panel");
     await page.locator(".backup-section summary").click();
     await page.locator("#backup-create").click();
     await page.waitForFunction(() => !workbench.backupBusy && workbench.backups?.backups.length === 1);
@@ -127,7 +131,7 @@ async function main() {
       await layout(page);
       await page.evaluate(() => WorkspaceLayout.reveal(document.getElementById("configuration-title")));
       await page.locator(".backup-section").screenshot({ path: path.join(output, `workbench-backups-${width}.png`) });
-      await page.locator('[data-extraction-tool][aria-controls="extraction-queue-panel"]').click();
+      await openWorkspaceTool(page, "extraction-queue-panel");
       await page.locator(".task-queue-section").screenshot({ path: path.join(output, `workbench-queue-${width}.png`) });
     }
     assert.deepEqual(errors, [], "新功能不应出现网页脚本异常");

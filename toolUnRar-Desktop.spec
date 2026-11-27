@@ -7,6 +7,8 @@ from PyInstaller.utils.hooks import collect_data_files, copy_metadata
 
 
 project_directory = Path(SPECPATH)
+native_wheels = [(str(wheel), "workspace_wheels") for wheel in
+                 sorted((project_directory / "build" / "native-python311-wheels").glob("*.whl"))]
 runtime_directory = Path(sys.prefix) / "Library" / "bin"
 # conda 把 expat、bz2、lzma、OpenSSL 的 DLL 放在 Library\bin，默认不在 PATH 中；
 # 在这里显式列出，避免 PyInstaller 依赖分析漏收后运行时报 DLL 加载失败。
@@ -37,9 +39,11 @@ analysis = Analysis(
     datas=[
         (str(project_directory / "tool_unrar" / "web"), "tool_unrar/web"),
         (str(project_directory / "config.example.json"), "launcher_defaults"),
+        (str(project_directory / "tool_unrar" / "*.py"), "workspace_sources/tool_unrar"),
+        (str(project_directory / "tool_unrar" / "web"), "workspace_sources/tool_unrar/web"),
         # 远端缺少 7-Zip 时上传这个 Linux x64 静态版本，路径由 sys._MEIPASS 解析。
         (str(project_directory / "7zzs"), "."),
-    ] + collect_data_files("webview") + copy_metadata("pillow") + copy_metadata("zxing-cpp"),
+    ] + native_wheels + collect_data_files("webview") + copy_metadata("pillow") + copy_metadata("zxing-cpp"),
     hiddenimports=[
         "webview.platforms.winforms",
         "webview.platforms.edgechromium",

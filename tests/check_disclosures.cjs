@@ -1,4 +1,4 @@
-// 验证折叠入口的文字宽度、箭头排布、缩放和键盘操作，全部使用隔离服务。
+// 验证共用弹窗的入口数量、尺寸、焦点返回和文档流，全部使用隔离服务。
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -36,74 +36,59 @@ async function main() {
     await page.waitForFunction(() => applicationStarted);
     const output = path.join(root, "build/ui-check");
     fs.mkdirSync(output, { recursive: true });
+    const expected = {
+      extract: ["extraction-settings-panel", "extraction-queue-panel", "monitor-settings-panel", "extraction-history-panel"],
+      cleanup: ["cleanup-detection-settings", "junk-library-panel"],
+      netdisk: ["netdisk-connection-panel"],
+      tools: ["folder-processing-settings", "batch-tools-panel"],
+    };
+    const trigger = page.locator("#workspace-more-button");
+    const popup = page.locator("#workspace-tool-dialog");
     for (const desktop of [false, true]) {
-      for (const [width, zoom] of [[1440, 1], [900, 1.25], [640, 1.5], [360, 1], [1440, 2]]) {
-        // 浏览器缩放会同步缩小布局视口；不能用不改变媒体查询的 CSS 缩放替代。
-        await page.setViewportSize({ width: Math.round(width / zoom), height: Math.round(900 / zoom) });
-        await page.evaluate(({ desktop }) => {
-          document.body.classList.toggle("is-desktop", desktop);
-        }, { desktop, zoom });
-        for (const feature of ["extract", "cleanup", "netdisk", "tools"]) {
-          await page.evaluate(async (name) => { switchFeature(name); await ensureFeatureLoaded(name); }, feature);
-          await page.waitForFunction(() => getComputedStyle(document.querySelector(".feature-view.is-active")).opacity === "1");
-          for (const group of ["cleanup-detection-settings", "folder-processing-settings"]) {
-            const summary = page.locator(`#${group} > summary`);
-            if (!await summary.isVisible()) continue;
-            for (const opened of [false, true]) {
-              await page.locator(`#${group}`).evaluate((element, value) => { element.open = value; }, opened);
-              const metrics = await summary.evaluate((element) => {
-                const copy = element.firstElementChild;
-                const indicator = element.querySelector(".disclosure-indicator");
-                const title = copy.querySelector("strong");
-                const range = document.createRange();
-                range.selectNodeContents(title);
-                const style = getComputedStyle(element);
-                const usable = element.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-                const rangeRect = range.getBoundingClientRect();
-                return {
-                  copyWidth: copy.getBoundingClientRect().width,
-                  usable, titleHeight: rangeRect.height,
-                  fontSize: parseFloat(getComputedStyle(title).fontSize),
-                  indicatorHeight: indicator.getBoundingClientRect().height,
-                  indicatorDisplay: getComputedStyle(indicator).display,
-                  summaryHeight: element.getBoundingClientRect().height,
-                  contentOverflow: element.scrollWidth > element.clientWidth + 1,
-                };
-              });
-              const label = `${desktop ? "桌面" : "网页"} ${width} 像素 ${zoom} 倍缩放 ${group} ${opened ? "展开" : "折叠"}`;
-              assert.ok(metrics.copyWidth >= Math.min(220, metrics.usable * 0.6), `${label} 说明不能被挤进图标列：${JSON.stringify(metrics)}`);
-              assert.ok(metrics.titleHeight <= metrics.fontSize * 1.7, `${label} 标题不能竖排`);
-              assert.ok(["inline-flex", "flex"].includes(metrics.indicatorDisplay), `${label} 展开文字和箭头应在同一行`);
-              assert.ok(metrics.indicatorHeight <= 44, `${label} 展开标记不能分成两行`);
-              assert.ok(metrics.summaryHeight <= 160, `${label} 入口高度不能异常拉长`);
-              assert.equal(metrics.contentOverflow, false, `${label} 不能横向溢出`);
+      await page.evaluate((value) => document.body.classList.toggle("is-desktop", value), desktop);
+      for (const [width, height] of [[1440, 900], [960, 720], [640, 780], [360, 640]]) {
+        await page.setViewportSize({ width, height });
+        for (const [feature, ids] of Object.entries(expected)) {
+          await page.evaluate(async (name) => { switchFeature(name); await ensureFeatureLoaded(name); scrollTo(0, 0); }, feature);
+          assert.equal(await popup.isVisible(), false);
+          assert.equal(await page.locator("[data-workspace-tool]:visible").count(), 0);
+          const workspace = page.locator("#file-workspace");
+          const before = await workspace.boundingBox();
+          await trigger.press("Enter");
+          assert.deepEqual(await popup.locator("[data-workspace-tool-option]:visible").evaluateAll(
+            (buttons) => buttons.map((button) => button.dataset.workspaceToolOption)), ids);
+          for (const id of ids) {
+            const option = popup.locator(`[data-workspace-tool-option="${id}"]`);
+            await option.press("Space");
+            assert.equal(await popup.locator(`#${id}`).isVisible(), true);
+            const bounds = await popup.boundingBox();
+            assert.ok(bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= width + 1
+              && bounds.y + bounds.height <= height + 1, `${id} 弹窗应位于视口内`);
+            const overflow = await popup.locator(".workspace-tool-dialog-scroll").evaluate((node) => node.scrollWidth > node.clientWidth + 1);
+            assert.equal(overflow, false, `${id} 在 ${width} 像素下不能横向溢出`);
+            if (!desktop && [1440, 360].includes(width) && id === "extraction-queue-panel") {
+              await popup.screenshot({ path: path.join(output, `workspace-dialog-queue-${width}.png`) });
             }
-            await page.locator(`#${group}`).evaluate((element) => { element.open = false; });
-            await summary.focus();
-            await page.keyboard.press("Enter");
-            assert.equal(await page.locator(`#${group}`).evaluate((element) => element.open), true);
-            await page.keyboard.press("Space");
-            assert.equal(await page.locator(`#${group}`).evaluate((element) => element.open), false);
+            await page.locator("#workspace-tool-back").press("Enter");
+            assert.equal(await option.evaluate((node) => node === document.activeElement), true);
           }
-          const pageOverflow = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: innerWidth }));
-          assert.ok(pageOverflow.scroll <= pageOverflow.viewport + 1, `${desktop ? "桌面" : "网页"} ${width} 像素 ${zoom} 倍缩放 ${feature} 页面不能横向溢出：${JSON.stringify(pageOverflow)}`);
-          const summaries = page.locator(".feature-view.is-active [data-secondary-panel] > summary");
-          for (const summary of await summaries.all()) {
-            if (!await summary.isVisible()) continue;
-            if (await summary.evaluate((element) => element.parentElement.id === "workspace-navigation")) continue;
-            assert.ok(["inline-flex", "flex"].includes(await summary.locator(".disclosure-indicator").evaluate((element) => getComputedStyle(element).display)));
-          }
-          if (!desktop && zoom === 1 && [1440, 360].includes(width) && feature === "cleanup") {
-            await page.locator("#cleanup-detection-settings").screenshot({ path: path.join(output, `disclosure-cleanup-${width}.png`) });
-          }
+          await page.keyboard.press("Escape");
+          assert.equal(await popup.isVisible(), false);
+          assert.equal(await trigger.evaluate((node) => node === document.activeElement), true);
+          const after = await workspace.boundingBox();
+          assert.ok(Math.abs(before.height - after.height) <= 1, "关闭弹窗后工作区高度不变");
+          assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);
         }
       }
     }
+    await trigger.click();
+    await page.mouse.click(2, 2);
+    assert.equal(await popup.isVisible(), false, "点击遮罩关闭弹窗");
     assert.equal(dialogs, 0);
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);
-    assert.deepEqual(posts, [], "展开和收起设置不能保存配置或执行文件任务");
-    console.log("折叠入口的桌面与网页布局、五种尺寸与缩放组合、文字宽度、箭头同排、开合状态和键盘操作检查通过");
+    assert.deepEqual(posts, [], "打开和关闭工具不能保存配置或执行文件任务");
+    console.log("共用工具弹窗在四个工作区、桌面与网页及四种尺寸下的布局、焦点返回和遮罩检查通过");
   } finally {
     if (browser) await browser.close();
     if (fixture.exitCode === null) fixture.stdin.end("停止\n");

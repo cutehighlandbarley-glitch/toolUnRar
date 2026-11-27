@@ -5,7 +5,7 @@ const path = require("node:path");
 const readline = require("node:readline");
 const { spawn } = require("node:child_process");
 const { chromium } = require("playwright");
-const { expandSecondaryPanels } = require("./ui_helpers.cjs");
+const { expandSecondaryPanels, openWorkspaceTool, closeWorkspaceTool } = require("./ui_helpers.cjs");
 
 async function main() {
   const root = path.resolve(__dirname, "..");
@@ -43,6 +43,7 @@ async function main() {
     assert.equal(await page.locator("#cleanup-directory-patterns").evaluate((node) => node.tagName), "UL");
     await page.locator("#cleanup-target-paths-add-input").fill(data.target);
     await page.locator("#cleanup-target-paths-add-input").press("Enter");
+    await openWorkspaceTool(page, "cleanup-detection-settings");
 
     async function settled() {
       await page.waitForFunction(() => Object.values(cleanupRuleEditors).every((editor) => !editor.pending));
@@ -148,6 +149,7 @@ async function main() {
     await expandSecondaryPanels(page);
     assert.deepEqual(await page.evaluate(() => cleanupRuleEditors.file_patterns.values), remaining);
     assert.deepEqual(await page.evaluate(() => cleanupRuleEditors.directory_patterns.values), ["缓存 文件夹", "__MACOSX"]);
+    await openWorkspaceTool(page, "cleanup-detection-settings");
     await page.evaluate(() => document.querySelector(".cleanup-settings-section").open = true);
 
     // 刚添加的规则仍在校验时点击扫描，扫描必须等待且使用最新规则。
@@ -163,6 +165,7 @@ async function main() {
     await page.locator("#cleanup-file-rule-add").click();
     await page.waitForFunction(() => window.ruleValidationEntered);
     assert.equal(await page.locator("#cleanup-file-patterns button").first().isDisabled(), true);
+    await closeWorkspaceTool(page);
     await page.locator("#scan-cleanup-button").click();
     assert.equal(requests.filter((name) => name === "/api/cleanup/scan").length, 0);
     await page.evaluate(() => window.releaseRuleValidation());
@@ -176,6 +179,7 @@ async function main() {
     await saved();
 
     // 已存数组中的逗号是名称内容，加载时不能再次拆分。
+    await openWorkspaceTool(page, "cleanup-detection-settings");
     await page.evaluate(async () => {
       await api("/api/cleanup/rules", { method: "POST", body: JSON.stringify({ ...readCleanupRules(), file_patterns: ["a,b.txt", "*.TMP", "很长的名称".repeat(35)] }) });
       await loadCleanupRules();

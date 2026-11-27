@@ -6,4 +6,15 @@ async function expandSecondaryPanels(page) {
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 }
 
-module.exports = { expandSecondaryPanels };
+async function openWorkspaceTool(page, id) {
+  if (await page.locator(`#${id}`).isVisible()) return;
+  if (!(await page.locator("#workspace-tool-dialog").isVisible())) await page.locator("#workspace-more-button").click();
+  if (await page.locator("#workspace-tool-back").isVisible()) await page.locator("#workspace-tool-back").click();
+  await page.locator(`[data-workspace-tool-option="${id}"]`).click();
+}
+
+async function closeWorkspaceTool(page) {
+  if (await page.locator("#workspace-tool-dialog").isVisible()) await page.locator("#workspace-tool-close").click();
+}
+
+module.exports = { expandSecondaryPanels, openWorkspaceTool, closeWorkspaceTool };

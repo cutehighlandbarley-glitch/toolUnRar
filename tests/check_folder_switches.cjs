@@ -5,7 +5,7 @@ const path = require("node:path");
 const readline = require("node:readline");
 const { spawn } = require("node:child_process");
 const { chromium } = require("playwright");
-const { expandSecondaryPanels } = require("./ui_helpers.cjs");
+const { expandSecondaryPanels, openWorkspaceTool, closeWorkspaceTool } = require("./ui_helpers.cjs");
 
 async function main() {
   const root = path.resolve(__dirname, "..");
@@ -90,11 +90,13 @@ async function main() {
     await add("folder-tool-targets", [data.tools, path.join(data.tools, "关闭子目录")].join("\n"));
     await toggle(path.join(data.tools, "关闭子目录"), false);
     await expandSecondaryPanels(page);
+    await openWorkspaceTool(page, "batch-tools-panel");
     await page.locator("#local-tools-mode").selectOption("rename");
     await page.locator("#local-rename-prefix").fill("新_");
     await page.locator("#local-tools-scan").click();
     await page.waitForFunction(() => !workbench.busy && workbench.scan !== null);
     assert.equal(await page.evaluate(() => workbench.scan.candidates.some((item) => item.source.includes("不应重命名"))), false);
+    await closeWorkspaceTool(page);
     await toggle(data.tools, false);
     assert.equal(await page.evaluate(() => workbench.scan), null);
     assert.equal(await page.locator("#local-tools-apply").isDisabled(), true);

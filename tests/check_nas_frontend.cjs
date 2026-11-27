@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const readline = require("node:readline");
 const { spawn } = require("node:child_process");
 const { chromium } = require("playwright");
+const { openWorkspaceTool, closeWorkspaceTool } = require("./ui_helpers.cjs");
 
 async function main() {
   const root = path.resolve(__dirname, "..");
@@ -65,8 +66,7 @@ async function main() {
     await page.waitForFunction((folder) => folderEditors.extract.values.includes(folder), data.folder);
     assert.ok(!writes.includes("/api/pick"), "NAS 浏览目录不得调用本机选择窗口");
     assert.ok(!writes.includes("/api/start"), "选目录不能自动执行任务");
-    await page.evaluate(() => switchFeature("cleanup"));
-    await page.waitForFunction(() => loadedFeatures.has("cleanup"));
+    await page.evaluate(async () => { switchFeature("cleanup"); await ensureFeatureLoaded("cleanup"); });
     await page.evaluate(() => { folderEditors.cleanup.setValues([folderEditors.extract.values.at(-1)]); pickLocalJunkSamples(); });
     await page.locator("#workspace-browser").waitFor();
     await page.locator("#workspace-browser").getByText("垃圾样本.txt", { exact: true }).click();
@@ -75,9 +75,7 @@ async function main() {
     assert.ok(writes.includes("/api/nas/learn-samples"));
     assert.ok(!writes.includes("/api/cleanup/library/pick-samples"));
     assert.ok(!writes.includes("/api/cleanup/clean"));
-    if (!(await page.locator("#junk-library-panel").evaluate((panel) => panel.open))) {
-      await page.locator("#junk-library-panel > summary").press("Enter");
-    }
+    await openWorkspaceTool(page, "junk-library-panel");
     const quarantineTab = page.locator("#library-quarantine-tab");
     if (await quarantineTab.isVisible()) await quarantineTab.click();
     await page.locator("#open-quarantine-button").click();

@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import json
 import re
+import shlex
 import threading
 import time
 import uuid
@@ -15,6 +16,7 @@ from typing import Callable
 
 from . import __version__
 from .remote import ParamikoConnection, RemoteError, RemoteHost, RemoteHostStore
+from .ssh_native import ensure_native_workspace
 
 
 SESSION_COOKIE_NAME = "tool_unrar_session"
@@ -64,6 +66,31 @@ class ForwardedHTTPConnection(http.client.HTTPConnection):
             super().close()
 
 
+@contextmanager
+def workspace_response(connection, address, port, timeout, method, path, headers, body=None, rpc_path=""):
+    if rpc_path:
+        channel = connection.open_command_stream(shlex.join(["python3", rpc_path]), timeout)
+        try:
+            channel.sendall(json.dumps({"method": method, "route": path, "headers": headers}).encode("utf-8") + b"\n")
+            if body is not None:
+                for chunk in body:
+                    channel.sendall(chunk)
+            channel.shutdown_write()
+            with http.client.HTTPResponse(channel, method=method) as response:
+                response.begin()
+                yield response
+        finally:
+            channel.close()
+        return
+    destination = ForwardedHTTPConnection(connection, address, port, timeout)
+    try:
+        destination.request(method, path, body=body, headers=headers)
+        with destination.getresponse() as response:
+            yield response
+    finally:
+        destination.close()
+
+
 def service_origin(address: str, port: int) -> str:
     address = address.strip("[]")
     authority = f"[{address}]" if ":" in address else address
@@ -78,29 +105,29 @@ class SshWorkspace:
     port: int
     connection: ParamikoConnection
     service_cookie: str
+    runtime: str = "existing"
+    version: str = ""
+    update_deferred: bool = False
+    rpc_path: str = ""
     recovery_lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     @property
     def origin(self) -> str:
-        return service_origin(self.host.address, self.port)
+        return service_origin(self.address if self.runtime == "native" else self.host.address, self.port)
 
     def metadata(self) -> dict:
         return {"id": self.session_id, "host_id": self.host.host_id, "name": self.host.name,
-                "origin": self.origin, "port": self.port}
+                "origin": self.origin, "port": self.port, "runtime": self.runtime,
+                "version": self.version, "update_deferred": self.update_deferred}
 
     @contextmanager
     def request(self, method: str, path: str, headers: dict, body=None, *, timeout: float = 3600):
-        destination = ForwardedHTTPConnection(self.connection, self.address, self.port, timeout)
-        try:
-            forwarded = {**headers, "Origin": service_origin(self.address, self.port),
-                         "Cookie": self.service_cookie}
-            destination.request(method, path, body=body, headers=forwarded)
-            with destination.getresponse() as response:
-                if response.status == 403:
-                    raise WorkspaceSessionExpired("远端服务会话已失效，正在重新连接")
-                yield response
-        finally:
-            destination.close()
+        forwarded = {**headers, "Origin": service_origin(self.address, self.port), "Cookie": self.service_cookie}
+        with workspace_response(self.connection, self.address, self.port, timeout, method, path,
+                                forwarded, body, self.rpc_path) as response:
+            if response.status == 403:
+                raise WorkspaceSessionExpired("远端服务会话已失效，正在重新连接")
+            yield response
 
 
 class SshWorkspaces:
@@ -118,7 +145,8 @@ class SshWorkspaces:
         with self._lock:
             current = self._workspaces.get(session_id)
         hosts = [dict(id=host.host_id, name=host.name, address=host.address,
-                      username=host.username, port=host.port, workspace_autostart=host.workspace_autostart)
+                      username=host.username, port=host.port, workspace_autostart=host.workspace_autostart,
+                      workspace_native=bool(host.workspace_native_root))
                  for host in self.store.load()] if self.store is not None else []
         return {"hosts": hosts, "connection": current.metadata() if current else None,
                 "startup": self.store.startup_workspace() if self.store else {},
@@ -140,9 +168,21 @@ class SshWorkspaces:
         host = self.store.get(host_id)
         connection = self.connector(host).connect()
         try:
-            address, cookie = self._connect_endpoint(connection, host, port)
+            native = {}
+            if host.workspace_native_root:
+                native = ensure_native_workspace(connection, host, port)
+                address = "127.0.0.1"
+                rpc_path = native.get("rpc_path", "")
+                if not isinstance(rpc_path, str) or not rpc_path.startswith("/") or not rpc_path.endswith("/rpc.py"):
+                    raise RemoteError("远端原生工作台接口入口无效")
+                cookie = self._verify_service(connection, address, port, rpc_path)
+            else:
+                address, cookie = self._connect_endpoint(connection, host, port)
+                rpc_path = ""
             verified_host = replace(host, fingerprint=connection.fingerprint())
-            workspace = SshWorkspace(uuid.uuid4().hex, verified_host, address, port, connection, cookie)
+            workspace = SshWorkspace(uuid.uuid4().hex, verified_host, address, port, connection, cookie,
+                                     "native" if native else "existing", str(native.get("version", "")),
+                                     bool(native.get("deferred") or native.get("rollback")), rpc_path)
             with self._lock:
                 if self._closed:
                     raise RemoteError("本机工作台正在关闭")
@@ -219,7 +259,7 @@ class SshWorkspaces:
             if not connection.is_connected():
                 connection = self.connector(workspace.host).connect()
             try:
-                cookie = self._verify_service(connection, workspace.address, workspace.port)
+                cookie = self._verify_service(connection, workspace.address, workspace.port, workspace.rpc_path)
                 with self._lock:
                     if self._workspaces.get(session_id) is not workspace:
                         raise WorkspaceDisconnected("SSH 工作台连接已结束，请在顶部重新连接")
@@ -232,24 +272,21 @@ class SshWorkspaces:
                 workspace.connection.close()
 
     @staticmethod
-    def _verify_service(connection: ParamikoConnection, address: str, port: int) -> str:
+    def _verify_service(connection: ParamikoConnection, address: str, port: int, rpc_path: str = "") -> str:
         def read(path: str, cookie: str = "") -> tuple[bytes, str]:
-            client = ForwardedHTTPConnection(connection, address, port, 5)
             try:
-                try:
-                    client.request("GET", path, headers={"Cookie": cookie} if cookie else {})
-                    response = client.getresponse()
-                except (OSError, http.client.HTTPException, RemoteError) as error:
-                    if path == "/api/health":
-                        raise WorkspaceEndpointUnavailable("远端端口暂未响应") from error
-                    raise RemoteError(f"远端工作台接口 {path} 未完整响应") from error
-                with response:
-                    if response.status != 200:
-                        raise RemoteError(f"远端工作台接口 {path} 返回 HTTP {response.status}")
-                    body = response.read(512 * 1024)
-                    return body, response.getheader("Set-Cookie", "")
-            finally:
-                client.close()
+                with workspace_response(connection, address, port, 5, "GET", path,
+                                        {"Cookie": cookie} if cookie else {}, rpc_path=rpc_path) as response:
+                    status = response.status
+                    body = response.read(512 * 1024) if status == 200 else b""
+                    cookie_header = response.getheader("Set-Cookie", "")
+            except (OSError, http.client.HTTPException, RemoteError) as error:
+                if path == "/api/health":
+                    raise WorkspaceEndpointUnavailable("远端端口暂未响应") from error
+                raise RemoteError(f"远端工作台接口 {path} 未完整响应") from error
+            if status != 200:
+                raise RemoteError(f"远端工作台接口 {path} 返回 HTTP {status}")
+            return body, cookie_header
 
         health, _ = read("/api/health")
         try:

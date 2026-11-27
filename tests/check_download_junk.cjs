@@ -5,7 +5,7 @@ const path = require("node:path");
 const readline = require("node:readline");
 const { spawn } = require("node:child_process");
 const { chromium } = require("playwright");
-const { expandSecondaryPanels } = require("./ui_helpers.cjs");
+const { expandSecondaryPanels, openWorkspaceTool, closeWorkspaceTool } = require("./ui_helpers.cjs");
 
 async function main() {
   const root = path.resolve(__dirname, "..");
@@ -40,6 +40,7 @@ async function main() {
     await page.waitForFunction(() => applicationStarted);
     await expandSecondaryPanels(page);
     await page.evaluate(async () => { switchFeature("cleanup"); await ensureFeatureLoaded("cleanup"); });
+    await openWorkspaceTool(page, "cleanup-detection-settings");
     assert.equal(await page.locator("#preview-download-junk").isDisabled(), false);
     assert.equal(await page.locator('[data-download-option][type="checkbox"]:not(:checked)').count(), 0, "首次使用全部识别与防护开关应开启");
     await page.locator("#download-junk-enabled").uncheck();
@@ -47,11 +48,14 @@ async function main() {
     await saved();
     await page.reload();
     await page.waitForFunction(() => applicationStarted && cleanupRuleEditors.file_patterns.loaded);
-    await expandSecondaryPanels(page);
+    await openWorkspaceTool(page, "cleanup-detection-settings");
     assert.equal(await page.locator("#download-junk-enabled").isChecked(), false, "用户明确关闭后不能被默认值重新开启");
     await page.locator("#download-junk-enabled").check();
+    await openWorkspaceTool(page, "cleanup-detection-settings");
     await page.locator('[data-download-option="download_entries"]').uncheck();
+    await closeWorkspaceTool(page);
     await page.locator("#cleanup-target-paths-add-input").fill(data.target);
+    await openWorkspaceTool(page, "cleanup-detection-settings");
     await page.locator("#download-junk-enabled").check();
     await page.locator(".download-thresholds").evaluate((node) => { node.open = true; });
     await page.locator("#download-large-video").fill("100");
@@ -62,6 +66,8 @@ async function main() {
     }
     async function preview(downloadOnly = true) {
       const previous = await page.evaluate(() => cleanupScanId);
+      if (downloadOnly) await openWorkspaceTool(page, "cleanup-detection-settings");
+      else await closeWorkspaceTool(page);
       await page.locator(downloadOnly ? "#preview-download-junk" : "#scan-cleanup-button").click();
       await page.waitForFunction((before) => !cleanupBusy && cleanupScanId && cleanupScanId !== before, previous);
       return page.evaluate(() => cleanupCandidates);
@@ -116,6 +122,7 @@ async function main() {
     assert.equal(await qrRow.locator(".candidate-image-expanded").isVisible(), false);
 
     // 各种识别方式可独立关闭，原始种子必须主动启用才会进入预览。
+    await openWorkspaceTool(page, "cleanup-detection-settings");
     await page.locator('[data-download-option="protect_collections"]').uncheck();
     candidates = await preview();
     assert.equal(candidates.length, 16);
@@ -123,45 +130,58 @@ async function main() {
     await saved();
     await page.reload();
     await page.waitForFunction(() => applicationStarted && cleanupRuleEditors.file_patterns.loaded);
-    await expandSecondaryPanels(page);
+    await openWorkspaceTool(page, "cleanup-detection-settings");
     assert.equal(await page.locator('[data-download-option="protect_collections"]').isChecked(), false);
+    await openWorkspaceTool(page, "cleanup-detection-settings");
     await page.locator('[data-download-option="protect_collections"]').check();
     candidates = await preview();
     assert.equal(candidates.length, 11);
+    await openWorkspaceTool(page, "cleanup-detection-settings");
     await page.locator('[data-download-option="small_videos"]').uncheck();
     candidates = await preview();
     assert.equal(candidates.length, 10);
     assert.ok(!candidates.some((item) => item.relative_path === "小广告.mp4"));
+    await openWorkspaceTool(page, "cleanup-detection-settings");
     await page.locator('[data-download-option="small_videos"]').check();
+    await openWorkspaceTool(page, "cleanup-detection-settings");
     await page.locator('[data-download-option="bundled_programs"]').uncheck();
     candidates = await preview();
     assert.equal(candidates.length, 10);
     assert.ok(!candidates.some((item) => item.relative_path.endsWith(".apk")));
+    await openWorkspaceTool(page, "cleanup-detection-settings");
     await page.locator('[data-download-option="bundled_programs"]').check();
+    await openWorkspaceTool(page, "cleanup-detection-settings");
     await page.locator('[data-download-option="promotional_images"]').uncheck();
     candidates = await preview();
     assert.equal(candidates.length, 10);
     assert.ok(!candidates.some((item) => item.relative_path.endsWith("安卓二维码.png")));
     assert.ok(candidates.some((item) => item.relative_path.endsWith("252.png")));
+    await openWorkspaceTool(page, "cleanup-detection-settings");
     await page.locator('[data-download-option="promotional_images"]').check();
+    await openWorkspaceTool(page, "cleanup-detection-settings");
     await page.locator('[data-download-option="qr_images"]').uncheck();
     candidates = await preview();
     assert.ok(candidates.some((item) => item.relative_path.endsWith("252.png") && item.download.categories.includes("image_outlier")));
     assert.ok(!candidates.some((item) => item.download.categories.includes("qr_image")));
+    await openWorkspaceTool(page, "cleanup-detection-settings");
     await page.locator('[data-download-option="image_outliers"]').uncheck();
     candidates = await preview();
     assert.equal(candidates.length, 9);
     await saved();
     await page.reload();
     await page.waitForFunction(() => applicationStarted && cleanupRuleEditors.file_patterns.loaded);
-    await expandSecondaryPanels(page);
+    await openWorkspaceTool(page, "cleanup-detection-settings");
     assert.equal(await page.locator('[data-download-option="qr_images"]').isChecked(), false);
     assert.equal(await page.locator('[data-download-option="image_outliers"]').isChecked(), false);
+    await openWorkspaceTool(page, "cleanup-detection-settings");
     await page.locator('[data-download-option="qr_images"]').check();
+    await openWorkspaceTool(page, "cleanup-detection-settings");
     await page.locator('[data-download-option="image_outliers"]').check();
+    await openWorkspaceTool(page, "cleanup-detection-settings");
     await page.locator('[data-download-option="download_entries"]').check();
     candidates = await preview();
     assert.ok(candidates.some((item) => item.relative_path === "原始下载.torrent"));
+    await openWorkspaceTool(page, "cleanup-detection-settings");
     await page.locator('[data-download-option="download_entries"]').uncheck();
     await saved();
     const persistedEntries = await page.evaluate(async () => ({
@@ -171,7 +191,7 @@ async function main() {
     assert.deepEqual(persistedEntries, { input: false, stored: false }, "关闭入口识别后应保存关闭状态");
     await page.reload();
     await page.waitForFunction(() => applicationStarted && cleanupRuleEditors.file_patterns.loaded);
-    await expandSecondaryPanels(page);
+    await openWorkspaceTool(page, "cleanup-detection-settings");
     assert.equal(await page.locator("#download-junk-enabled").isChecked(), true);
     assert.equal(await page.locator("#download-large-video").inputValue(), "100");
     assert.equal(await page.locator('[data-download-option="download_entries"]').isChecked(), false);
@@ -184,11 +204,13 @@ async function main() {
 
     // 防护不算识别类别，单独勾选防护时不能提交空识别扫描。
     const switches = ["repeated_files", "small_videos", "website_shortcuts", "promotional_links", "bundled_programs", "promotional_images", "qr_images", "image_outliers"];
+    await openWorkspaceTool(page, "cleanup-detection-settings");
     for (const key of switches) await page.locator(`[data-download-option="${key}"]`).uncheck();
     assert.equal(await page.locator("#preview-download-junk").isDisabled(), true);
     for (const key of switches) await page.locator(`[data-download-option="${key}"]`).check();
     await saved();
 
+    await closeWorkspaceTool(page);
     for (const width of [1440, 900, 640, 360]) {
       await page.setViewportSize({ width, height: 900 });
       await qrRow.scrollIntoViewIfNeeded();
@@ -207,7 +229,9 @@ async function main() {
         return problems;
       });
       assert.deepEqual(issues, [], `${width} 像素下识别选项和预览不得溢出`);
+      await openWorkspaceTool(page, "cleanup-detection-settings");
       await page.locator(".download-junk-card").screenshot({ path: path.join(output, `download-junk-options-${width}.png`) });
+      await closeWorkspaceTool(page);
       await page.locator(".cleanup-results-panel").screenshot({ path: path.join(output, `download-junk-preview-${width}.png`) });
       await qrRow.screenshot({ path: path.join(output, `junk-image-preview-${width}.png`) });
       await qrRow.locator(".candidate-thumbnail-button").click();

@@ -4,6 +4,7 @@ const path = require("node:path");
 const readline = require("node:readline");
 const { spawn } = require("node:child_process");
 const { chromium } = require("playwright");
+const { openWorkspaceTool, closeWorkspaceTool } = require("./ui_helpers.cjs");
 
 async function main() {
   const root = path.resolve(__dirname, "..");
@@ -209,6 +210,7 @@ async function main() {
     assert.match(await page.locator("#remote-selection-count").textContent(), /1 个文件夹/);
 
     await page.waitForFunction(() => !document.querySelector("#start-button").disabled);
+    await closeWorkspaceTool(page);
     await page.locator("#start-button").click();
     await page.waitForFunction(() => document.querySelectorAll("#event-log .archive-result-card").length === 1);
     await page.waitForFunction(() => document.querySelector("#summary-success").textContent === "1");
@@ -233,6 +235,7 @@ async function main() {
     dropSubmission = true;
     interruptPoll = true;
     await page.locator("#remote-target-path-add-input").fill("/home/root/草稿目录");
+    await closeWorkspaceTool(page);
     await page.locator("#start-button").click();
     await page.waitForFunction(() => document.querySelector("#task-state").textContent.includes("连接中断"));
     assert.equal(extractPayload.folders.includes("/home/root/草稿目录"), true, "开始前自动提交路径草稿");
@@ -265,7 +268,7 @@ async function main() {
     assert.equal(submissionCount, 2);
 
     // 主界面与连接编辑区分别检查多种尺寸，不依赖另一套远端任务界面。
-    await page.locator("#remote-return").click();
+    await closeWorkspaceTool(page);
     for (const width of [1440, 1280, 900, 640, 360]) {
       await page.setViewportSize({ width, height: 900 });
       await page.locator("#remote-toggle").click();
@@ -323,8 +326,11 @@ async function main() {
     // 防抖尚未发送时切换服务器，旧目录必须先保存到旧主机，不能串到新主机。
     await page.getByRole("button", { name: "连接 测试服务器", exact: true }).click();
     await page.waitForFunction(() => !document.querySelector("#remote-target-path-add-input").disabled);
+    await closeWorkspaceTool(page);
     await page.locator("#remote-target-path-add-input").fill("/host-a/即将保存的目录");
     await page.locator("#remote-target-path-add-input").press("Enter");
+    await page.waitForFunction(() => document.querySelector("#remote-target-path").textContent.includes("即将保存的目录"));
+    await page.locator("#remote-toggle").click();
     await page.getByRole("button", { name: "连接 192.0.2.20", exact: true }).click();
     await page.waitForFunction(() => !document.querySelector("#remote-target-path-add-input").disabled && document.querySelector("#remote-state-text").textContent.includes("backup@"));
     assert.equal(targetsPayload.host_id, "h1");

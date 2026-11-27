@@ -114,13 +114,18 @@
 
       <main id="file-workspace" class="file-workspace" aria-label="任务工作台">
         <header class="workspace-entry">
-          <label id="workspace-mode-label" for="workspace-mode">任务类型</label>
-          <select id="workspace-mode">
-            <option value="extract">批量解压</option>
-            <option value="cleanup">垃圾清理</option>
-            <option value="netdisk">网盘转存</option>
-            <option value="tools">文件工具</option>
-          </select>
+          <div class="workspace-task-controls">
+            <label id="workspace-mode-label" for="workspace-mode">任务类型</label>
+            <select id="workspace-mode">
+              <option value="extract">批量解压</option>
+              <option value="cleanup">垃圾清理</option>
+              <option value="netdisk">网盘转存</option>
+              <option value="tools">文件工具</option>
+            </select>
+            <button id="workspace-more-button" class="button button-quiet" type="button" aria-haspopup="dialog" aria-controls="workspace-tool-dialog" aria-expanded="false" aria-label="更多操作">
+              <span aria-hidden="true">···</span> 更多
+            </button>
+          </div>
           <div class="workspace-records-header">
             <a id="workspace-records-title" href="#workspace-records">进度与记录</a>
             <label><span class="sr-only">记录来源</span><select id="workspace-records-mode">
@@ -145,14 +150,13 @@
                   <small>选择目录，使用已保存的设置执行</small>
                 </span>
               </div>
-              <button class="extraction-tool-link" type="button" data-extraction-tool aria-controls="extraction-settings-panel" aria-expanded="false">密码与设置</button>
             </div>
 
             <div class="panel-primary-toolbar" role="group" aria-label="解压主操作">
               <div class="primary-action-buttons task-actions">
                 <button id="start-button" class="button button-primary" type="button">开始解压</button>
                 <button id="task-pause-button" class="button button-secondary" type="button" hidden>暂停任务</button>
-                <button id="cancel-button" class="button button-danger" type="button" disabled>停止任务</button>
+                <button id="cancel-button" class="button button-danger" type="button" hidden disabled>停止任务</button>
               </div>
               <p class="primary-action-hint"><strong id="extract-execution-place">运行位置：本机</strong> <span id="extract-mode-hint">仅扫描已启用的目录，实时显示处理进度。</span>
                 <span class="extract-mode-switch" role="radiogroup" aria-label="解压方式">
@@ -189,15 +193,6 @@
               <p id="target-path-state" class="extension-state" role="status">添加、编辑或移除后自动记住；仅修改任务列表，不删除文件夹。</p>
             </div>
 
-            <div class="extraction-directory-actions" role="group" aria-label="目录与任务">
-              <button class="extraction-tool-link" type="button" data-extraction-tool aria-controls="extraction-queue-panel" aria-expanded="false">
-                任务队列 <span id="queue-entry-count" class="extraction-entry-count" hidden></span>
-              </button>
-              <button class="extraction-tool-link" type="button" data-extraction-tool aria-controls="monitor-settings-panel" aria-expanded="false">
-                文件夹监控 <span id="monitor-entry-state" class="extraction-entry-status" hidden></span>
-              </button>
-            </div>
-
             <section id="remote-section" class="panel remote-section" aria-labelledby="remote-title">
               <div class="section-heading">
                 <div class="heading-copy"><span class="step-number">05</span><span class="heading-text"><h2 id="remote-title">远端连接</h2><small>SSH/SFTP 连接和文件选择；解压进度统一显示在任务面板</small></span></div>
@@ -227,7 +222,8 @@
                     <label>默认目录<input id="remote-host-default-path" type="text" value="~" autocomplete="off" spellcheck="false" /></label>
                     <label>远端输出目录（可选）<input id="remote-host-output-directory" type="text" autocomplete="off" spellcheck="false" placeholder="留空时在源包旁解压" /></label>
                     <label>远端工具路径（可选）<input id="remote-host-tool-path" type="text" autocomplete="off" spellcheck="false" placeholder="例如 /usr/bin/7z；留空自动检测" /></label>
-                    <label class="remote-check remote-span"><input id="remote-host-workspace-autostart" type="checkbox"> 连接时自动启动远端 toolUnRar NAS 服务</label>
+                    <label class="remote-span">原生工作台目录<input id="remote-host-native-root" type="text" autocomplete="off" spellcheck="false" placeholder="例如 ~/.toolunrar-workspace，留空连接已有服务" /></label>
+                    <label class="remote-check remote-span"><input id="remote-host-workspace-autostart" type="checkbox"> 连接时自动启动已有飞牛服务</label>
                     <label class="remote-check remote-span"><input id="remote-host-auto-install" type="checkbox" checked /> 远端没有工具时自动上传并安装 7zzs（Linux x64）</label>
                     <label id="remote-host-tool-dir-field">工具安装目录<input id="remote-host-tool-dir" type="text" value="~/.local/bin" autocomplete="off" spellcheck="false" /></label>
                   </div>
@@ -275,7 +271,6 @@
               </div>
               <div class="extraction-progress-actions">
                 <span id="task-state" class="state-pill" data-state="idle">等待开始</span>
-                <button class="extraction-tool-link" type="button" data-extraction-tool aria-controls="extraction-history-panel" aria-expanded="false">解压历史</button>
               </div>
               <a class="workspace-jump" href="#extraction-input-title">回到操作 ↑</a>
             </div>
@@ -348,7 +343,7 @@
 
           </section>
 
-          <div id="extraction-details" class="extraction-secondary-tools">
+          <div id="extraction-tool-panels" hidden>
             <section id="extraction-settings-panel" class="panel configuration-panel" aria-labelledby="configuration-title" data-extraction-tool-panel hidden>
               <div class="section-heading">
                 <div class="heading-copy">
@@ -688,7 +683,6 @@
                 </div>
               </div>
             </section>
-            <button id="extraction-detail-return" class="button button-quiet" type="button" hidden>收起并返回</button>
           </div>
         </div>
       </section>
@@ -1493,6 +1487,20 @@
           <div class="workspace-records-view" data-workspace-records="tools" hidden></div>
         </section>
       </main>
+
+      <dialog id="workspace-tool-dialog" class="workspace-tool-dialog" aria-labelledby="workspace-tool-dialog-title">
+        <header class="workspace-tool-dialog-header">
+          <button id="workspace-tool-back" class="button button-quiet" type="button" hidden>← 返回更多操作</button>
+          <h2 id="workspace-tool-dialog-title" tabindex="-1">更多操作</h2>
+          <button id="workspace-tool-close" class="button button-quiet" type="button">关闭</button>
+        </header>
+        <div class="workspace-tool-dialog-scroll">
+          <div id="workspace-tool-feedback" class="toast-region" role="status" aria-live="polite" aria-atomic="true"></div>
+          <div id="workspace-tool-picker"></div>
+          <div id="workspace-tool-menu" class="workspace-tool-menu"></div>
+          <div id="workspace-tool-content" class="workspace-tool-content" hidden></div>
+        </div>
+      </dialog>
 
       <footer>
         页面只与当前电脑上的 Python 服务通信；只有网盘转存功能会按你的操作访问目标网站、bdpan 与百度网盘服务。

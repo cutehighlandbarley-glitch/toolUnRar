@@ -38,6 +38,8 @@ window.NasIntegration = (() => {
     const start = options.kind === "target" ? state.browse_start : "";
     options = { ...options, kind: ["target", "output", "quarantine", "directory"].includes(options.kind) ? "directory" : "file" };
     if (picker) closeBrowser();
+    const opener = document.activeElement;
+    WorkspaceLayout.mountPicker(browser);
     const loadDirectory = options.loadDirectory || ((path, kind) => api(`/api/nas/browse?path=${encodeURIComponent(path)}&kind=${kind}`));
     return new Promise((resolve) => {
       const section = node("section", "workspace-path-browser");
@@ -88,6 +90,8 @@ window.NasIntegration = (() => {
         picker = null;
         browser.hidden = true;
         browser.replaceChildren();
+        WorkspaceLayout.restorePicker(browser);
+        if (opener?.getClientRects().length) opener.focus({ preventScroll: true });
         resolve(value);
       }
       function update() {

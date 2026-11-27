@@ -370,9 +370,9 @@ def run_desktop(
                                         return heading?.classList.contains('section-heading');
                                     }) &&
                                     document.getElementById('netdisk-scan-button').form?.id === 'netdisk-scan-form',
-                                secondary_panels_collapsed: document.querySelectorAll('[data-extraction-tool]').length === 4 &&
-                                    [...document.querySelectorAll('[data-secondary-panel]')].every(panel => !panel.open) &&
-                                    [...document.querySelectorAll('[data-extraction-tool-panel]')].every(panel => panel.hidden),
+                                secondary_panels_collapsed: Boolean(document.querySelector('#workspace-more-button')) &&
+                                    !document.querySelector('#workspace-tool-dialog').open &&
+                                    [...document.querySelectorAll('[data-workspace-tool]')].every(panel => panel.hidden),
                                 viewport: {width: innerWidth, height: innerHeight}
                             };
                             switchFeature('cleanup');
@@ -398,17 +398,18 @@ def run_desktop(
                                 document.getElementById('cleanup-candidate-list').tabIndex === 0 &&
                                 Boolean(document.querySelector('.cleanup-results-panel .task-heading .cleanup-summary'));
                             checks.remote_shared_workspace_available = Boolean(window.RemoteExtraction) &&
-                                document.getElementById('remote-section').parentElement.classList.contains('extraction-secondary-tools') &&
+                                Boolean(document.querySelector('#workspace-tool-dialog #remote-section')) &&
                                 !document.getElementById('remote-progress') && !document.getElementById('remote-results');
                             checks.shared_workspace_layout_available = document.querySelectorAll('.viewport-fit-panel').length === 5 &&
                                 document.querySelectorAll('#workspace-records [data-workspace-records]').length === 4 &&
                                 Boolean(document.querySelector('#workspace-records #local-history-list')) &&
-                                Boolean(document.querySelector('.folder-tools-workspace .workspace-inline-tool')) &&
+                                Boolean(document.querySelector('#workspace-tool-dialog #batch-tools-panel')) &&
                                 document.getElementById('folder-tool-naming').form?.id === 'folder-tool-form';
                             checks.interaction_tools_available = cleanupResults instanceof CleanupResultsView &&
                                 Boolean(document.getElementById('cleanup-result-search')) &&
                                 typeof FolderListEditor.prototype.focusIssue === 'function' &&
-                                document.querySelectorAll('#workspace-mode').length === 1 && !document.querySelector('dialog');
+                                document.querySelectorAll('#workspace-mode').length === 1 &&
+                                document.querySelectorAll('dialog').length === 1 && !document.querySelector('dialog[open]');
                             switchFeature('tools');
                             checks.tools_loaded = activeFeatureName() === 'tools';
                             checks.tools_save_available = Boolean(document.querySelector('#folder-tool-save-settings'));

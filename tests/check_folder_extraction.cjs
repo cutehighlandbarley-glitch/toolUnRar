@@ -5,7 +5,7 @@ const path = require("node:path");
 const readline = require("node:readline");
 const { spawn } = require("node:child_process");
 const { chromium } = require("playwright");
-const { expandSecondaryPanels } = require("./ui_helpers.cjs");
+const { expandSecondaryPanels, openWorkspaceTool, closeWorkspaceTool } = require("./ui_helpers.cjs");
 
 async function main() {
   const root = path.resolve(__dirname, "..");
@@ -66,10 +66,12 @@ async function main() {
     await page.screenshot({ path: path.join(output, "folder-extraction-360.png") });
     await page.setViewportSize({ width: 1280, height: 850 });
     await page.screenshot({ path: path.join(output, "folder-extraction-1280.png") });
+    await openWorkspaceTool(page, "folder-processing-settings");
     await page.locator("#folder-tool-naming").selectOption("folder_file");
     assert.equal(await page.locator("#folder-tool-apply").isDisabled(), true);
     assert.equal(await page.evaluate(() => folderToolScanId), "");
     await page.locator("#folder-tool-naming").selectOption("file");
+    await closeWorkspaceTool(page);
     await scan();
     await page.locator("#folder-tool-select-all").uncheck();
     await page.locator(".folder-tool-item").filter({ hasText: "子文件夹 · 内容.v1" }).locator("input").check();

@@ -29,7 +29,7 @@ async function main() {
     const errors = [], writes = [];
     let dialogs = 0;
     page.on("pageerror", (error) => errors.push(error.message));
-    page.on("request", (request) => { if (request.method() === "POST") writes.push(new URL(request.url()).pathname); });
+    page.on("request", (request) => { if (request.method() === "POST" && new URL(request.url()).pathname !== "/api/workspace-settings") writes.push(new URL(request.url()).pathname); });
     page.on("dialog", (dialog) => { dialogs += 1; dialog.dismiss(); });
     await page.goto(data.url);
     await page.waitForFunction(() => applicationStarted);
@@ -77,7 +77,7 @@ async function main() {
     assert.equal(await page.locator("#workspace-navigation").evaluate((node) => node.open), false);
     assert.equal(await page.locator("#extraction-settings-panel").isVisible(), true);
     assert.equal(await page.locator("#password-statistics-list").isVisible(), true);
-    await page.locator('[data-extraction-tool][aria-controls="extraction-settings-panel"]').click();
+    await page.locator("#workspace-tool-close").click();
     await icon.click();
     await page.locator("#workspace-mode").selectOption("cleanup");
     assert.equal(await page.locator("#workspace-navigation").evaluate((node) => node.open), false);
