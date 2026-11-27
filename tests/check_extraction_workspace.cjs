@@ -9,7 +9,7 @@ const { openWorkspaceTool } = require("./ui_helpers.cjs");
 
 async function main() {
   const root = path.resolve(__dirname, "..");
-  const fixture = spawn("python", ["-X", "utf8", "-u", "tests/serve_ui_fixture.py", "--workbench", "--folder-switches"], { cwd: root, windowsHide: true });
+  const fixture = spawn("python", ["-X", "utf8", "-u", "tests/serve_ui_fixture.py", "--workbench", "--folder-switches", "--extract-progress"], { cwd: root, windowsHide: true });
   const closed = new Promise((resolve) => fixture.once("close", resolve));
   let browser;
   try {
@@ -131,6 +131,14 @@ async function main() {
 
     // 新布局直接完成临时压缩包解压，关闭目录仍受保护。
     await page.locator("#start-button").click();
+    await page.waitForFunction(() => /已检查 [1-9]/.test(elements.progressValue.textContent));
+    assert.equal(await page.locator("#progress-track").getAttribute("aria-valuenow"), null);
+    assert.match(await page.locator("#archive-scan-path").textContent(), /队列测试/);
+    assert.match(await page.locator("#archive-scan-found").textContent(), /已发现 \d+ 个压缩包/);
+    assert.match(await page.locator("#archive-scan-elapsed").textContent(), /已用时 \d+ 秒/);
+    await page.reload();
+    await page.waitForFunction(() => extractionRunning && /已检查 [1-9]/.test(elements.progressValue.textContent));
+    await page.locator(".progress-card").screenshot({ path: path.join(output, "extraction-scan-progress.png") });
     await page.waitForFunction(() => !extractionRunning && elements.summarySuccess.textContent === "1" && elements.taskState.textContent === "全部完成");
     assert.equal(fs.existsSync(path.join(data.archives, "test", "extracted.txt")), true);
     assert.equal(fs.existsSync(path.join(disabled, "不应解压.7z")), true);

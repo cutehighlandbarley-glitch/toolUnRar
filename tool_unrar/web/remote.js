@@ -345,12 +345,15 @@
     WorkspaceLayout.refreshViewport();
   }
 
-  function updateTaskProgress(label = "", completed = remote.succeeded + remote.failed) {
-    elements.summaryTotal.textContent = String(remote.total);
+  function updateTaskSummary() {
+    if (elements.archiveScanDetail.hidden) elements.summaryTotal.textContent = String(remote.total);
     elements.summarySuccess.textContent = String(remote.succeeded);
     elements.summaryFailed.textContent = String(remote.failed);
-    if (remote.total) setProgress(completed, remote.total, label || elements.progressLabel.textContent);
-    else { setScanning(); elements.progressLabel.textContent = label || "正在扫描远端文件夹"; }
+  }
+
+  function updateTaskProgress(label = "", completed = remote.succeeded + remote.failed) {
+    setProgress(completed, remote.total, label || elements.progressLabel.textContent);
+    updateTaskSummary();
   }
 
   function prepareTask(executionHost, label, total = 0) {
@@ -365,7 +368,8 @@
     resetSummary();
     setTaskState(label, "running");
     setLiveLogActivity(label, "running");
-    updateTaskProgress(label, 0);
+    if (total) updateTaskProgress(label, 0);
+    else setScanning(null, label);
   }
 
   async function watchActiveTask(automatic = false) {
@@ -423,8 +427,11 @@
   }
 
   function applyEvent(event) {
-    if (event.type === "remote_progress") {
-      updateTaskProgress(`${event.stage || "远端解压"}${event.path ? `：${event.path.split("/").pop()}` : ""}`);
+    if (event.type === "remote_scan_progress") {
+      setScanning(event.scan);
+    } else if (event.type === "remote_progress") {
+      if (!remote.total) setScanning(null, event.stage || "正在扫描远端文件夹");
+      else updateTaskProgress(`${event.stage || "远端解压"}${event.path ? `：${event.path.split("/").pop()}` : ""}`);
     } else if (event.type === "remote_scan_done") {
       remote.total = Number(event.total) || 0;
       updateTaskProgress(`找到 ${remote.total} 个压缩包`, 0);
@@ -435,7 +442,7 @@
       remote.total = Math.max(remote.total, remote.succeeded + remote.failed);
       appendArchiveResult({ ...event, archive_path: event.path, execution_host: remote.executionHost,
         deleted_count: event.deleted_count ?? (event.source_deleted ? 1 : 0), completed_at: event.occurred_at || new Date().toISOString() }, remote.succeeded + remote.failed, remote.total);
-      updateTaskProgress();
+      updateTaskProgress(elements.archiveScanDetail.hidden ? "" : event.message || "继续解压");
     } else if (event.type === "remote_discovered") {
       remote.total = Number(event.total) || remote.total;
       appendLog(`发现 ${event.count} 个新生成的远端压缩包，已加入队列`, "info", { label: "继续解压" });
@@ -468,8 +475,9 @@
         remote.total = Number(snapshot.summary.total) || 0;
         remote.succeeded = Number(snapshot.summary.succeeded) || 0;
         remote.failed = Number(snapshot.summary.failed) || 0;
-        updateTaskProgress();
+        updateTaskSummary();
       }
+      refreshScanElapsed();
       if (["running", "pausing", "paused"].includes(snapshot.status)) {
         remote.cancelling ||= Boolean(snapshot.cancelling);
         const state = remote.cancelling ? "正在停止远端任务" : { running: "远端解压中", pausing: "当前文件完成后暂停", paused: "已暂停" }[snapshot.status];
@@ -489,7 +497,7 @@
       setState(cancelled ? "已停止" : failed ? "存在失败" : "完成", failed ? "error" : cancelled ? "idle" : "success");
       report(message, failed ? "error" : cancelled ? "neutral" : "success");
       appendLog(message, failed ? "error" : "info", { label: "远端任务结束" });
-      elements.progressBar.classList.remove("is-scanning");
+      if (!elements.archiveScanDetail.hidden) elements.progressLabel.textContent = cancelled ? "扫描已停止" : "扫描未完成";
       finishTask();
       await Promise.allSettled([loadExtractionHistory(), loadPasswordStatistics()]);
     } catch (error) {

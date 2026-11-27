@@ -16,7 +16,7 @@ from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Seque
 
 from .settings_file import SettingsFile, SettingsSection
 from .models import AppSettings, CancellationToken
-from .scanner import ArchiveScanner
+from .scanner import ArchiveScanner, ArchiveScanProgress
 from .path_selection import PathExclusions
 from .download_readiness import DownloadReadiness, inspect_download
 from .progress import report_progress
@@ -925,9 +925,15 @@ class FolderMonitorService:
             readiness = {}
             directory_cache = {}
             warnings: List[str] = []
-            for index, target in enumerate(settings.scan_targets):
+
+            def show_scan(update):
+                report_progress(update.stage, update.files, path=update.path,
+                                detail="已发现 {0} 个压缩包".format(update.archives), unit="个文件")
+
+            for target in settings.scan_targets:
                 path = Path(target)
-                report_progress("检查监控目录", index, len(settings.scan_targets), path, unit="个目录")
+                progress = ArchiveScanProgress(show_scan, "扫描监控目录")
+                progress.visit(path)
                 if path.is_file():
                     warnings.append("监控只使用文件夹，已忽略单个文件：{0}".format(path))
                     continue
@@ -945,11 +951,13 @@ class FolderMonitorService:
                     include_extensionless_files=settings.include_extensionless_files,
                     cancellation=self._cancellation,
                     excluded_paths=settings.disabled_target_paths,
+                    progress=progress,
                 )
                 if result.cancelled:
                     raise FolderMonitorError("文件夹监控已经停止")
                 warnings.extend(result.warnings)
-                for archive in result.archives:
+                for index, archive in enumerate(result.archives):
+                    report_progress("核对下载状态", index, len(result.archives), archive, unit="个压缩包")
                     if _path_key(archive) in self._managed_path_keys:
                         continue
                     if len(files_by_key) >= MAX_MONITOR_CANDIDATES:
@@ -975,6 +983,7 @@ class FolderMonitorService:
                     )
             if not roots:
                 warnings.append("当前配置中没有可监控的有效文件夹")
+            report_progress("汇总监控结果", len(files_by_key), unit="个压缩包")
             result = self._repository.apply_scan(
                 roots,
                 tuple(files_by_key.values()),

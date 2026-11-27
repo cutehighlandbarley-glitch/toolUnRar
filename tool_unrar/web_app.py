@@ -17,7 +17,7 @@ import time
 import uuid
 import webbrowser
 from collections import deque
-from dataclasses import replace
+from dataclasses import asdict, replace
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -215,6 +215,8 @@ def extraction_event_to_mapping(event: ExtractionEvent) -> Dict[str, Any]:
         "total": event.total,
         "attempt": event.attempt,
     }
+    if event.scan is not None:
+        payload["scan"] = asdict(event.scan)
     if event.result is not None:
         payload["result"] = {
             "archive": str(event.result.archive),
@@ -269,7 +271,10 @@ class TaskState:
                 "occurred_at",
                 time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             )
-            self._events.append(item)
+            if item.get("kind") == EventKind.SCAN_PROGRESS.value and self._events and self._events[-1].get("kind") == item["kind"]:
+                self._events[-1] = item
+            else:
+                self._events.append(item)
 
     def set_status(self, status: str) -> None:
         with self._lock:
@@ -1799,7 +1804,10 @@ class RemoteTask:
         with self._lock:
             self.sequence += 1
             item = {"sequence": self.sequence, **event}
-            self.events.append(item)
+            if item.get("type") == "remote_scan_progress" and self.events and self.events[-1].get("type") == item["type"]:
+                self.events[-1] = item
+            else:
+                self.events.append(item)
             if len(self.events) > 4000:
                 self.events = self.events[-2000:]
             kind = item.get("type")

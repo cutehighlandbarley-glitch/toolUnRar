@@ -6,7 +6,7 @@ import os
 import re
 from collections import deque
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Callable, Deque, Dict, List, Optional, Sequence, Tuple
 
 from .backend import ArchiveBackend
@@ -23,7 +23,7 @@ from .models import (
 )
 from .passwords import PasswordBook
 from .password_stats import PasswordRanking, PasswordStatistics, PasswordStatisticsError
-from .scanner import ArchiveScanner, ScanResult, archive_base_name
+from .scanner import ArchiveScanner, ArchiveScanProgress, ScanResult, archive_base_name
 from .local_tools import file_snapshot
 from .path_selection import PathExclusions
 
@@ -35,7 +35,7 @@ MAX_GENERATED_ARCHIVE_DEPTH = 8
 MAX_GENERATED_ARCHIVES = 1000
 
 
-def _normalized_path_key(path: Path) -> str:
+def _normalized_path_key(path: PurePath) -> str:
     """生成用于跨平台去重的绝对路径键。"""
 
     try:
@@ -49,6 +49,7 @@ def scan_configured_targets(
     settings: AppSettings,
     scanner: Optional[ArchiveScanner] = None,
     cancellation: Optional[CancellationToken] = None,
+    progress: Optional[ArchiveScanProgress] = None,
 ) -> ScanResult:
     """按配置顺序扫描多个路径，并对重复压缩包和警告去重。"""
 
@@ -79,6 +80,7 @@ def scan_configured_targets(
             excluded_extensions=settings.excluded_extensions,
             include_extensionless_files=settings.include_extensionless_files,
             excluded_paths=settings.disabled_target_paths,
+            progress=progress,
         )
         for warning in result.warnings:
             if warning not in warning_keys:
@@ -114,11 +116,24 @@ class BatchExtractionService:
         self,
         settings: AppSettings,
         cancellation: Optional[CancellationToken] = None,
+        progress: Optional[ArchiveScanProgress] = None,
     ) -> ScanResult:
         return scan_configured_targets(
             settings=settings,
             scanner=self._scanner,
             cancellation=cancellation,
+            progress=progress,
+        )
+
+    @staticmethod
+    def _scan_progress(
+        callback: Optional[EventCallback], stage: str, *, initial: bool = False,
+    ) -> Optional[ArchiveScanProgress]:
+        if callback is None:
+            return None
+        return ArchiveScanProgress(
+            lambda update: callback(ExtractionEvent(EventKind.SCAN_PROGRESS, scan=update)),
+            stage, initial=initial, archive_key=_normalized_path_key,
         )
 
     def run(
@@ -137,22 +152,18 @@ class BatchExtractionService:
         if initial_queue is not None:
             initial_queue = tuple((path, depth) for path, depth in initial_queue if not excluded.contains(path))
         self._emit(callback, ExtractionEvent(EventKind.SCAN_STARTED))
-        scan_result = self.scan(settings, token) if initial_queue is None else ScanResult(tuple(path for path, _ in initial_queue), ())
+        if initial_queue is None:
+            progress = self._scan_progress(callback, "正在扫描压缩包", initial=True)
+            scan_result = self.scan(settings, token, progress)
+            if progress is not None:
+                progress.finish()
+        else:
+            scan_result = ScanResult(tuple(path for path, _ in initial_queue))
         for warning in scan_result.warnings:
             self._emit(
                 callback,
                 ExtractionEvent(EventKind.SCAN_WARNING, message=warning),
             )
-
-        total = len(scan_result.archives)
-        self._emit(
-            callback,
-            ExtractionEvent(
-                EventKind.SCAN_COMPLETED,
-                message="找到 {0} 个压缩包".format(total),
-                total=total,
-            ),
-        )
 
         if scan_result.cancelled or token.is_cancelled:
             summary = BatchSummary(
@@ -165,6 +176,16 @@ class BatchExtractionService:
                 ExtractionEvent(EventKind.BATCH_COMPLETED, summary=summary),
             )
             return summary
+
+        total = len(scan_result.archives)
+        self._emit(
+            callback,
+            ExtractionEvent(
+                EventKind.SCAN_COMPLETED,
+                message="找到 {0} 个压缩包".format(total),
+                total=total,
+            ),
+        )
 
         results: List[ExtractionResult] = []
         scan_warnings = list(scan_result.warnings)
@@ -246,6 +267,7 @@ class BatchExtractionService:
                     generated_destination,
                     settings,
                     token,
+                    self._scan_progress(callback, "正在检查已有输出"),
                 )
                 for warning in warnings:
                     record_warning(warning)
@@ -297,6 +319,7 @@ class BatchExtractionService:
                         result.output_directory,
                         settings,
                         token,
+                        self._scan_progress(callback, "正在扫描新生成的压缩包"),
                     )
                     for warning in warnings:
                         record_warning(warning)
@@ -400,6 +423,7 @@ class BatchExtractionService:
         directory: Path,
         settings: AppSettings,
         cancellation: CancellationToken,
+        progress: Optional[ArchiveScanProgress] = None,
     ) -> Tuple[ArchiveSnapshot, Tuple[str, ...]]:
         """扫描一个输出目录中的普通压缩文件并记录稳定版本。"""
 
@@ -415,6 +439,7 @@ class BatchExtractionService:
             excluded_extensions=settings.excluded_extensions,
             include_extensionless_files=settings.include_extensionless_files,
             excluded_paths=settings.disabled_target_paths,
+            progress=progress,
         )
         snapshot: ArchiveSnapshot = {}
         warnings = list(scan.warnings)

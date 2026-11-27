@@ -19,11 +19,11 @@ import sys
 import threading
 import time
 import uuid
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, Iterable, List, Optional, Protocol, Sequence, Tuple
 
-from .scanner import ArchiveScanner
+from .scanner import ArchiveScanner, ArchiveScanProgress
 from .settings_file import SettingsSection, settings_store
 
 try:  # 远端解压是可选功能，未安装依赖时给出中文提示而不是导入失败。
@@ -624,7 +624,7 @@ class ParamikoConnection:
 
     def run(
         self, command: str, timeout: float = EXTRACT_TIMEOUT, cancel: Optional[threading.Event] = None,
-        *, stdin: Optional[bytes] = None
+        *, stdin: Optional[bytes] = None, on_stdout: Optional[Callable[[bytes], None]] = None,
     ) -> CommandResult:
         if self._client is None:
             raise RemoteError("SSH 连接已关闭")
@@ -679,7 +679,10 @@ class ParamikoConnection:
                     if not chunk:
                         break
                     available = max(0, limit - len(buffer))
-                    buffer.extend(chunk[:available])
+                    accepted = chunk[:available]
+                    buffer.extend(accepted)
+                    if on_stdout is not None and buffer is stdout and accepted:
+                        on_stdout(accepted)
                     truncated = truncated or len(chunk) > available
 
         try:
@@ -1135,6 +1138,7 @@ class RemoteExtractionService:
         excluded_extensions: Sequence[str] = (), include_extensionless_files: bool = False,
         follow_symlinks: bool = False, cancel: Optional[threading.Event] = None,
         emit: Optional[Callable[[Dict[str, Any]], None]] = None, allow_missing: bool = False,
+        stage: str = "正在识别远端压缩包", initial: bool = True,
     ) -> Dict[str, Any]:
         selected = list(dict.fromkeys(self.canonical_path(
             connection, normalize_remote_path(item, "远端文件夹")) for item in folders))
@@ -1142,6 +1146,11 @@ class RemoteExtractionService:
             raise RemoteError("请至少添加一个远端文件夹")
         disabled = tuple(self.canonical_path(connection, normalize_remote_path(item)) for item in disabled_folders)
         archives, seen = [], set()
+
+        def publish(update) -> None:
+            emit({"type": "remote_scan_progress", "scan": asdict(update)})
+
+        matching_progress = ArchiveScanProgress(publish, stage, initial=initial) if emit else None
 
         def excluded(path: str) -> bool:
             return any(path == root or path.startswith(root.rstrip("/") + "/") for root in disabled)
@@ -1160,9 +1169,6 @@ class RemoteExtractionService:
                 if allow_missing:
                     continue
                 raise RemoteError("远端文件夹不存在：{0}".format(folder))
-            if emit:
-                emit({"type": "remote_progress", "stage": "正在扫描远端文件夹", "path": folder,
-                      "index": 0, "total": 0})
             depth = " -maxdepth 1" if not recursive else ""
             pruned = [root for root in disabled if root.startswith(folder.rstrip("/") + "/")]
             expression = " -type f"
@@ -1173,7 +1179,26 @@ class RemoteExtractionService:
             # 用空字符划分路径、大小与纳秒时间，避免空格和换行造成错误切分。
             command = "find {0}{1}{2}{3} -printf '%p\\0%s\\0%T@\\0' 2>/dev/null".format(
                 "-L " if follow_symlinks else "", quote(folder), depth, expression)
-            result = connection.run(command, timeout=SCAN_TIMEOUT, cancel=cancel)
+            if emit and isinstance(connection, ParamikoConnection):
+                # SSH 回传目录项时逐块更新；依旧用完整结果进行后缀与分卷校验。
+                listing = ArchiveScanProgress(publish, "正在读取远端目录")
+                listing.visit(folder)
+                pending = b""
+
+                def report_listing(chunk: bytes) -> None:
+                    nonlocal pending
+                    fields = (pending + chunk).split(b"\0")
+                    records = (len(fields) - 1) // 3
+                    boundary = records * 3
+                    pending = b"\0".join(fields[boundary:])
+                    if records:
+                        listing.checked(fields[boundary - 3].decode("utf-8", "replace"), count=records)
+
+                result = connection.run(command, timeout=SCAN_TIMEOUT, cancel=cancel, on_stdout=report_listing)
+            else:
+                if matching_progress is not None:
+                    matching_progress.visit(folder, force=True)
+                result = connection.run(command, timeout=SCAN_TIMEOUT, cancel=cancel)
             if result.truncated:
                 raise RemoteError("远端扫描结果超过读取上限，结果不完整；请缩小目录范围")
             if result.exit_code != 0:
@@ -1187,6 +1212,8 @@ class RemoteExtractionService:
             else:
                 # 兼容旧连接适配器；正式 SSH 连接使用上面的完整元数据格式。
                 records = [(path, "", "") for path in result.stdout.splitlines()]
+            if matching_progress is not None:
+                matching_progress.visit(folder, force=True)
             for path, size, modified in records:
                 check_cancel()
                 if not path:
@@ -1194,6 +1221,8 @@ class RemoteExtractionService:
                 normalized = posixpath.normpath(path)
                 if excluded(normalized) or not normalized.startswith(folder.rstrip("/") + "/"):
                     continue
+                if matching_progress is not None:
+                    matching_progress.checked(normalized)
                 if any(ord(char) < 32 or ord(char) == 127 for char in normalized):
                     raise RemoteError("远端存在含控制字符的文件名，无法安全处理；请先重命名")
                 pure_path = PurePosixPath(normalized)
@@ -1218,9 +1247,13 @@ class RemoteExtractionService:
                 seen.add(normalized)
                 archives.append({"path": normalized, "name": pure_path.name, "folder": folder,
                                  "fingerprint": (size, modified)})
+                if matching_progress is not None:
+                    matching_progress.checked(normalized, pure_path, count=0)
                 if len(archives) > MAX_SCAN_ARCHIVES:
                     raise RemoteError("远端压缩包超过 {0} 个，请缩小文件夹范围或关闭子文件夹".format(MAX_SCAN_ARCHIVES))
         archives.sort(key=lambda item: item["path"].casefold())
+        if matching_progress is not None:
+            matching_progress.finish()
         return {"total": len(archives), "archives": archives, "folders": selected, "recursive": bool(recursive)}
 
     def extract(

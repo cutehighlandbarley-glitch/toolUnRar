@@ -35,6 +35,7 @@ class ResultStatus(str, Enum):
 
 class EventKind(str, Enum):
     SCAN_STARTED = "scan_started"
+    SCAN_PROGRESS = "scan_progress"
     SCAN_WARNING = "scan_warning"
     SCAN_COMPLETED = "scan_completed"
     ARCHIVE_STARTED = "archive_started"
@@ -173,6 +174,18 @@ class BatchSummary:
 
 
 @dataclass(frozen=True)
+class ArchiveScanUpdate:
+    """递归扫描期间已获得的实际数量，总文件数尚未知。"""
+
+    stage: str
+    path: str
+    files: int
+    archives: int
+    elapsed: float
+    initial: bool = False
+
+
+@dataclass(frozen=True)
 class ExtractionEvent:
     kind: EventKind
     message: str = ""
@@ -181,6 +194,7 @@ class ExtractionEvent:
     attempt: int = 0
     result: Optional[ExtractionResult] = None
     summary: Optional[BatchSummary] = None
+    scan: Optional[ArchiveScanUpdate] = None
 
 
 class CancellationToken:

@@ -223,10 +223,13 @@ class RemoteIntegrationTests(unittest.TestCase):
             (self.root / name).write_bytes(b"test")
         for index in range(600):
             (self.root / (str(index).zfill(4) + "-" + "x" * 130 + ".7z")).write_bytes(b"test")
+        updates = []
         result = self.service.scan_folders(self.host, [posix_path(self.root)], disabled_folders=[posix_path(closed)],
-                                           excluded_extensions=(".zip",))
+                                           excluded_extensions=(".zip",), emit=updates.append)
         self.assertEqual(result["total"], 602)
         self.assertFalse(any(item["name"] in ("excluded.7z", "a.part02.rar", "b.7z.002", "skip.zip") for item in result["archives"]))
+        self.assertTrue(any(event["scan"]["stage"] == "正在读取远端目录" for event in updates))
+        self.assertEqual((updates[-1]["scan"]["files"], updates[-1]["scan"]["archives"]), (605, 602))
 
     def test_real_multivolume_extraction_removes_only_its_volumes(self):
         (self.root / "data.bin").write_bytes(os.urandom(12000))

@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from dataclasses import dataclass
-from pathlib import Path
-from typing import List, Optional, Sequence, Tuple
+from pathlib import Path, PurePath
+from typing import Callable, List, Optional, Sequence, Tuple
 
-from .models import CancellationToken
+from .models import ArchiveScanUpdate, CancellationToken
 from .path_selection import PathExclusions
 
 
@@ -17,6 +18,43 @@ class ScanResult:
     archives: Tuple[Path, ...]
     warnings: Tuple[str, ...] = ()
     cancelled: bool = False
+
+
+class ArchiveScanProgress:
+    """在原来的遍历中累计计数，按时间合并更新。"""
+
+    def __init__(
+        self, publish: Callable[[ArchiveScanUpdate], None], stage: str,
+        *, initial: bool = False, archive_key: Callable[[PurePath], str] = str,
+    ) -> None:
+        self.publish = publish
+        self.stage = stage
+        self.initial = initial
+        self.archive_key = archive_key
+        self.files = 0
+        self._archives: set[str] = set()
+        self._path = ""
+        self._started = time.monotonic()
+        self._last_update = self._started - 1
+
+    def visit(self, path: Path | str, *, force: bool = False) -> None:
+        self._path = path
+        now = time.monotonic()
+        if force or now - self._last_update >= 0.35:
+            self._last_update = now
+            self.publish(ArchiveScanUpdate(
+                self.stage, str(path), self.files, len(self._archives),
+                round(now - self._started, 1), self.initial,
+            ))
+
+    def checked(self, path: Path | str, archive: PurePath | None = None, *, count: int = 1) -> None:
+        self.files += count
+        if archive is not None:
+            self._archives.add(self.archive_key(archive))
+        self.visit(path)
+
+    def finish(self) -> None:
+        self.visit(self._path, force=True)
 
 
 class ArchiveScanner:
@@ -55,6 +93,7 @@ class ArchiveScanner:
         excluded_extensions: Sequence[str] = (),
         include_extensionless_files: bool = False,
         excluded_paths: Sequence[Path] = (),
+        progress: Optional[ArchiveScanProgress] = None,
     ) -> ScanResult:
         target = Path(target)
         warnings: List[str] = []
@@ -62,6 +101,8 @@ class ArchiveScanner:
         excluded = PathExclusions(excluded_paths)
         if excluded.contains(target):
             return ScanResult(())
+        if progress is not None:
+            progress.visit(target, force=True)
 
         if target.is_file():
             if (
@@ -75,7 +116,9 @@ class ArchiveScanner:
                 and self.is_primary_volume(target)
             ):
                 archives.append(target.resolve())
-            return ScanResult(tuple(archives))
+            if progress is not None:
+                progress.checked(target, archives[0] if archives else None)
+            return ScanResult(tuple(archives), tuple(warnings))
 
         def on_error(error: OSError) -> None:
             warnings.append("无法扫描 {0}：{1}".format(error.filename, error.strerror))
@@ -99,6 +142,9 @@ class ArchiveScanner:
                 directory_names[:] = []
                 continue
             visited_directories.add(directory_key)
+            directory_path = Path(directory)
+            if progress is not None:
+                progress.visit(directory_path)
             directory_names.sort(key=str.casefold)
             file_names.sort(key=str.casefold)
             for file_name in file_names:
@@ -106,9 +152,10 @@ class ArchiveScanner:
                     return ScanResult(
                         tuple(archives), tuple(warnings), cancelled=True
                     )
-                path = Path(directory) / file_name
+                path = directory_path / file_name
                 if excluded.contains(path):
                     continue
+                archive = None
                 if (
                     self._matches_candidate(
                         path,
@@ -120,7 +167,10 @@ class ArchiveScanner:
                     and self.is_primary_volume(path)
                 ):
                     # 保留文件符号链接本身，避免删除源文件选项误删链接目标。
-                    archives.append(Path(os.path.abspath(str(path))))
+                    archive = Path(os.path.abspath(str(path)))
+                    archives.append(archive)
+                if progress is not None:
+                    progress.checked(path, archive)
             if not recursive:
                 directory_names[:] = []
 

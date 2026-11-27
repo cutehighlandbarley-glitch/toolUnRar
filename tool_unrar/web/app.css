@@ -1748,7 +1748,22 @@ textarea:focus {
 
 .progress-copy strong {
   color: var(--ink);
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
 }
+
+.archive-scan-detail { display: grid; min-width: 0; gap: 5px; margin-top: 9px; color: var(--muted); font-size: .75rem; }
+.archive-scan-detail[hidden] { display: none; }
+.archive-scan-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 10px; }
+#archive-scan-path {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.archive-scan-detail [hidden] { display: none; }
 
 .progress-track {
   height: 9px;

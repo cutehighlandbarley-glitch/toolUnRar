@@ -51,12 +51,13 @@ class RemoteBatch:
     def excluded(self, path: str) -> bool:
         return any(path == root or path.startswith(root.rstrip("/") + "/") for root in self.disabled)
 
-    def scan_output(self, directory: str) -> Dict[str, tuple]:
+    def scan_output(self, directory: str, stage: str) -> Dict[str, tuple]:
         result = self.service._scan_connection(
             self.connection, [directory], True, disabled_folders=self.disabled,
             extensions=self.options.extensions, excluded_extensions=self.options.excluded_extensions,
             include_extensionless_files=self.options.include_extensionless_files,
             follow_symlinks=self.options.follow_symlinks, cancel=self.cancel, allow_missing=True,
+            emit=self.emit, stage=stage, initial=False,
         )
         return {item["path"]: tuple(item["fingerprint"]) for item in result["archives"]}
 
@@ -187,7 +188,7 @@ class RemoteBatch:
             candidates = self.password_order(archive)
             if not candidates:
                 raise RemoteError("密码本为空，且没有启用无密码尝试")
-            baseline = self.scan_output(output) if self.options.extract_generated_archives else {}
+            baseline = self.scan_output(output, "正在检查已有输出") if self.options.extract_generated_archives else {}
             sources = self.volume_sources(archive, version) if self.options.delete_after_success else {}
             for attempt, candidate in enumerate(candidates, 1):
                 self.check_cancel()
@@ -220,7 +221,7 @@ class RemoteBatch:
                 break
             if item["status"] == "success" and self.options.extract_generated_archives:
                 try:
-                    after = self.scan_output(output)
+                    after = self.scan_output(output, "正在扫描新生成的压缩包")
                     return item, {path: version for path, version in after.items() if baseline.get(path) != version}
                 except RemoteCancelled:
                     raise

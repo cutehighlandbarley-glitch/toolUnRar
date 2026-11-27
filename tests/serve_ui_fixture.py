@@ -94,6 +94,20 @@ def main() -> None:
                 archives = root / "队列测试"
                 archives.mkdir()
                 (archives / "test.7z").touch()
+                if "--extract-progress" in sys.argv:
+                    import time
+                    from tool_unrar.scanner import ArchiveScanner
+
+                    for index in range(16):
+                        (archives / f"普通文件-{index:02d}.txt").touch()
+                    match = ArchiveScanner._matches_candidate
+
+                    def delayed_match(cls, path, *options):
+                        if path.parent == archives:
+                            time.sleep(.25)
+                        return match(path, *options)
+
+                    ArchiveScanner._matches_candidate = classmethod(delayed_match)
                 if "--folder-switches" in sys.argv:
                     closed_archives = archives / "关闭子目录"
                     closed_archives.mkdir()
