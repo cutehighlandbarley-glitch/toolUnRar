@@ -4,6 +4,7 @@ window.WorkspaceActivity = (() => {
   const recordMode = document.getElementById("workspace-records-mode");
   const recordViews = [...document.querySelectorAll("[data-workspace-records]")];
   const entries = new Map();
+  let latestResult = "";
   const modes = {
     "/api/cleanup/scan": ["cleanup", "cleanup-progress", "扫描垃圾文件", (id) => scanCleanup(false, id)],
     "/api/cleanup/clean": ["cleanup", "cleanup-progress", "清理选中项", (id) => cleanSelected(id)],
@@ -36,7 +37,7 @@ window.WorkspaceActivity = (() => {
 
   recordMode.addEventListener("change", () => readRecords(recordMode.value));
 
-  function setEntry(panelId, feature, label, detail) {
+  function setEntry(panelId, feature, label, detail, state = "running") {
     let button = entries.get(panelId);
     if (!detail) {
       button?.remove();
@@ -49,11 +50,12 @@ window.WorkspaceActivity = (() => {
         button.append(document.createElement("strong"), document.createElement("small"));
         button.addEventListener("click", () => {
           readRecords(feature === activeFeatureName() ? "" : feature);
-          WorkspaceLayout.reveal(document.getElementById(panelId));
+          WorkspaceLayout.reveal(document.getElementById(panelId), { block: "nearest" });
         });
         entries.set(panelId, button);
         strip.append(button);
       }
+      button.dataset.state = state;
       const [title, status] = button.children;
       if (title.textContent !== label) title.textContent = label;
       if (status.textContent !== detail) status.textContent = detail;
@@ -61,17 +63,29 @@ window.WorkspaceActivity = (() => {
     strip.hidden = entries.size === 0;
   }
 
+  function finish(panelId, feature, label, message) {
+    if (latestResult && latestResult !== panelId && entries.get(latestResult)?.dataset.state === "completed") {
+      setEntry(latestResult);
+    }
+    latestResult = panelId;
+    setEntry(panelId, feature, label, `${message} · 查看结果`, "completed");
+  }
+
   function updateOperation(panel, snapshot) {
     const mode = modes[panel.dataset.operationKind];
     if (!mode) return;
     const [feature, panelId, label] = mode;
-    setEntry(panelId, feature, label, snapshot.state === "running" ? panel._progressNodes.count.textContent : "");
+    if (snapshot.state === "running" && !panel.hasAttribute("data-silent-restore")) {
+      setEntry(panelId, feature, label, panel._progressNodes.count.textContent);
+    } else if (snapshot.state !== "running" && entries.get(panelId)?.dataset.state === "running") {
+      finish(panelId, feature, label, panel._progressNodes.stage.textContent);
+    }
   }
 
   function updateExtraction() {
     const count = elements.progressValue.textContent;
-    setEntry("task-title", "extract", "批量解压", extractionRunning
-      ? `${elements.taskState.textContent} · ${count}` : "");
+    if (extractionRunning) setEntry("task-title", "extract", "批量解压", `${elements.taskState.textContent} · ${count}`);
+    else if (entries.get("task-title")?.dataset.state === "running") setEntry("task-title");
   }
 
   function updateTransfer(detail = "") {
@@ -97,6 +111,8 @@ window.WorkspaceActivity = (() => {
       if (seen.has(panelId)) continue;
       seen.add(panelId);
       if (document.getElementById(panelId).dataset.operationId) continue;
+      const panel = document.getElementById(panelId);
+      panel.toggleAttribute("data-silent-restore", item.state !== "running");
       follow(item.id);
       if (item.state === "running") active = [feature, panelId];
     }
@@ -106,5 +122,5 @@ window.WorkspaceActivity = (() => {
     }
   }
 
-  return { showRecords, updateOperation, updateExtraction, updateTransfer, restore, get supported() { return supported; } };
+  return { showRecords, updateOperation, updateExtraction, updateTransfer, finish, restore, get supported() { return supported; } };
 })();

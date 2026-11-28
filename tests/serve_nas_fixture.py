@@ -137,6 +137,8 @@ def serve_workspace_fixture(remote, root, payload, release_archive, release_oper
                 instruction = instruction.strip()
                 if instruction == "rotate-session":
                     remote.session_token = secrets.token_urlsafe(32)
+                elif instruction == "rotate-local-session":
+                    local.session_token = secrets.token_urlsafe(32)
                 elif instruction == "drop-connection":
                     drop_connections()
                 elif instruction == "stop-workspace":

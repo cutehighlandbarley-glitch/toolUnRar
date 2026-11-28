@@ -383,6 +383,7 @@
       if (remote.host && remote.host.id !== task.host_id) resetBrowser();
       setMode("remote", false);
       remote.taskId = task.task_id;
+      WorkspaceLayout.showStartedProgress(document.querySelector(".task-status-strip"));
       prepareTask(task.execution_host, "正在接回远端任务");
       pollTask();
     }
@@ -499,6 +500,7 @@
       appendLog(message, failed ? "error" : "info", { label: "远端任务结束" });
       if (!elements.archiveScanDetail.hidden) elements.progressLabel.textContent = cancelled ? "扫描已停止" : "扫描未完成";
       finishTask();
+      WorkspaceActivity.finish("task-title", "extract", "批量解压", elements.taskState.textContent);
       await Promise.allSettled([loadExtractionHistory(), loadPasswordStatistics()]);
     } catch (error) {
       if (remote.taskId !== taskId) return;

@@ -31,7 +31,10 @@
           <strong id="connection-banner-title">本机服务连接中断</strong>
           <small id="connection-banner-detail">正在尝试重新连接，不会清空当前页面内容。</small>
         </span>
-        <button id="connection-retry-button" class="button button-secondary" type="button">立即重连</button>
+        <div class="connection-banner-actions">
+          <button id="connection-retry-button" class="button button-secondary" type="button">立即重连</button>
+          <button id="connection-local-button" class="button button-quiet" type="button" hidden>返回本机</button>
+        </div>
       </aside>
       <header class="hero">
         <div class="hero-copy">
@@ -112,10 +115,10 @@
         <kbd title="保存、执行和切换功能快捷键">Ctrl+S 保存 · Ctrl+Enter 执行 · Alt+1–4 切换</kbd>
       </nav>
 
-      <main id="file-workspace" class="file-workspace" aria-label="任务工作台">
+      <main id="file-workspace" class="file-workspace" aria-label="任务工作台" data-workspace-pane="input">
         <header class="workspace-entry">
           <div class="workspace-task-controls">
-            <label id="workspace-mode-label" for="workspace-mode">任务类型</label>
+            <label id="workspace-mode-label" class="sr-only" for="workspace-mode">任务类型</label>
             <select id="workspace-mode">
               <option value="extract">批量解压</option>
               <option value="cleanup">垃圾清理</option>
@@ -137,6 +140,10 @@
             </select></label>
           </div>
           <div id="workspace-activity" class="workspace-activity" aria-label="任务进度" hidden></div>
+          <div class="workspace-pane-controls" role="group" aria-label="工作区">
+            <button class="button button-quiet" data-workspace-pane-target="input" type="button" aria-pressed="true">操作</button>
+            <button class="button button-quiet" data-workspace-pane-target="results" aria-controls="workspace-records" type="button" aria-pressed="false">进度与结果</button>
+          </div>
         </header>
         <div id="workspace-browser" hidden></div>
       <section id="extract-view" class="feature-view is-active">
@@ -155,8 +162,8 @@
             <div class="panel-primary-toolbar" role="group" aria-label="解压主操作">
               <div class="primary-action-buttons task-actions">
                 <button id="start-button" class="button button-primary" type="button">开始解压</button>
-                <button id="task-pause-button" class="button button-secondary" type="button" hidden>暂停任务</button>
-                <button id="cancel-button" class="button button-danger" type="button" hidden disabled>停止任务</button>
+                <span data-workspace-action-home="task-pause-button"><button id="task-pause-button" class="button button-secondary" type="button" hidden>暂停任务</button></span>
+                <span data-workspace-action-home="cancel-button"><button id="cancel-button" class="button button-danger" type="button" hidden disabled>停止任务</button></span>
               </div>
               <p class="primary-action-hint"><strong id="extract-execution-place">运行位置：本机</strong> <span id="extract-mode-hint">仅扫描已启用的目录，实时显示处理进度。</span>
                 <span class="extract-mode-switch" role="radiogroup" aria-label="解压方式">
@@ -271,6 +278,8 @@
               </div>
               <div class="extraction-progress-actions">
                 <span id="task-state" class="state-pill" data-state="idle">等待开始</span>
+                <span data-workspace-action-compact="task-pause-button"></span>
+                <span data-workspace-action-compact="cancel-button"></span>
               </div>
               <a class="workspace-jump" href="#extraction-input-title">回到操作 ↑</a>
             </div>
@@ -1362,19 +1371,47 @@
               <div class="heading-copy">
                 <span class="step-number">01</span>
                 <span class="heading-text">
-                  <h2 id="folder-tool-title" tabindex="-1">提取单文件夹内容</h2>
-                  <small>由最深层开始，连续多层外壳一次提取</small>
+                  <h2 id="folder-tool-title" tabindex="-1">文件工具</h2>
                 </span>
               </div>
-              <span id="folder-tool-state" class="state-pill" data-state="idle">等待扫描</span>
             </div>
 
-            <div class="panel-primary-toolbar" role="group" aria-label="单文件夹扫描主操作">
+            <div class="field file-tool-selector">
+              <label for="local-tools-mode">选择工具</label>
+              <select id="local-tools-mode">
+                <option value="flatten">提取单文件夹内容</option>
+                <option value="duplicates">查找重复文件</option>
+                <option value="rename">批量重命名</option>
+                <option value="classify">按后缀分类</option>
+                <option value="empty">清理空子目录</option>
+                <option value="analysis">目录空间分析与校验</option>
+              </select>
+            </div>
+            <div class="panel-primary-toolbar" data-file-tool-input="flatten" role="group" aria-label="单文件夹提取主操作">
               <div class="primary-action-buttons">
                 <button id="folder-tool-scan" class="button button-primary" type="button">扫描可提取文件夹</button>
+                <span data-workspace-action-home="folder-tool-apply"><button id="folder-tool-apply" class="button button-secondary" type="button" disabled>提取选中项目</button></span>
               </div>
-              <p class="primary-action-hint">使用下方目录与命名方式生成移动预览，不立即移动文件。</p>
+              <p class="primary-action-hint">由最深层开始预览上移后的路径。勾选项目后可提取。</p>
               <a class="workspace-jump" href="#folder-tool-results-title">查看移动预览 ↓</a>
+            </div>
+            <div class="panel-primary-toolbar" data-file-tool-input="batch" role="group" aria-label="批量文件工具主操作" hidden>
+              <div class="primary-action-buttons">
+                <button id="local-tools-scan" class="button button-primary" type="button">扫描并预览</button>
+                <span data-workspace-action-home="local-tools-apply"><button id="local-tools-apply" class="button button-secondary" type="button" disabled>执行选中项目</button></span>
+              </div>
+              <p class="primary-action-hint" id="local-tools-hint">先扫描，核对并勾选项目后执行。</p>
+            </div>
+            <div class="panel-primary-toolbar" data-file-tool-input="analysis" aria-label="空间分析主操作" hidden>
+              <div class="primary-action-buttons"><button id="file-analysis-scan" class="button button-primary" type="button">分析目录空间</button></div>
+              <p class="primary-action-hint">查看目录容量和大文件，可选择文件计算 SHA-256。</p>
+            </div>
+            <div id="local-rename-fields" class="field" hidden>
+              <label for="local-rename-find">替换或去除文件名中的文字</label>
+              <input id="local-rename-find" type="text" placeholder="查找文字，留空不替换">
+              <input id="local-rename-replacement" type="text" aria-label="替换后的文字" placeholder="替换文字，留空则去除">
+              <input id="local-rename-prefix" type="text" aria-label="文件名前缀" placeholder="可选前缀">
+              <label class="log-follow-option"><input id="local-rename-numbering" type="checkbox">添加四位顺序编号</label>
             </div>
 
             <form id="folder-tool-form" novalidate>
@@ -1416,7 +1453,7 @@
             </form>
           </section>
 
-          <section class="panel task-panel folder-tool-results" aria-labelledby="folder-tool-results-title">
+          <section class="panel task-panel folder-tool-results" data-file-tool-result="flatten" aria-labelledby="folder-tool-results-title">
             <div class="section-heading task-heading">
               <div class="heading-copy">
                 <span class="step-number">02</span>
@@ -1425,14 +1462,9 @@
                   <small>区分文件与子文件夹，查看上移后的完整位置</small>
                 </span>
               </div>
+              <span id="folder-tool-state" class="state-pill" data-state="idle">等待扫描</span>
               <span id="folder-tool-count" class="state-pill" data-state="idle">0 项</span>
               <a class="workspace-jump" href="#folder-tool-title">回到操作 ↑</a>
-            </div>
-            <div class="panel-primary-toolbar" role="group" aria-label="单文件夹提取主操作">
-              <div class="primary-action-buttons">
-                <button id="folder-tool-apply" class="button button-primary" type="button" disabled>提取选中项目</button>
-              </div>
-              <p class="primary-action-hint">核对下方目标位置后，勾选需要上移的文件或子文件夹。</p>
             </div>
             <div class="selection-toolbar">
               <label class="select-all-option" for="folder-tool-select-all">
@@ -1440,6 +1472,7 @@
                 <span>全选当前结果</span>
               </label>
               <span id="folder-tool-selection">已选择 0 项</span>
+              <span data-workspace-action-compact="folder-tool-apply"></span>
             </div>
             <section id="folder-tool-progress" class="operation-progress" aria-label="文件夹扫描与提取进度" hidden></section>
             <div id="folder-tool-list" class="candidate-list folder-tool-list" aria-live="polite">
@@ -1447,30 +1480,16 @@
             </div>
             <div id="folder-tool-summary" class="folder-tool-summary" hidden></div>
           </section>
-          <section class="panel local-tools-panel" aria-labelledby="local-tools-title">
-            <div class="section-heading"><div class="heading-copy"><span class="step-number">03</span><span class="heading-text"><h2 id="local-tools-title">批量文件工具</h2><small>内容去重、命名、分类和空目录清理</small></span></div><span id="local-tools-state" class="state-pill">等待预览</span></div>
-            <div class="panel-primary-toolbar" role="group" aria-label="批量文件工具主操作">
-              <div class="primary-action-buttons">
-                <button id="local-tools-scan" class="button button-primary" type="button">扫描并预览</button>
-                <button id="local-tools-apply" class="button button-secondary" type="button" disabled>执行选中项目</button>
-              </div>
-              <p class="primary-action-hint">先选择下方工具并生成预览，再执行已选项目。</p>
-            </div>
-            <p class="safety-note">使用上方“待整理文件夹”列表。只处理普通文件，不跟随链接；所有同名冲突自动改名，重复项移入垃圾文件夹，不学习为垃圾特征。</p>
-            <div class="field-grid">
-              <div class="field"><label for="local-tools-mode">工具</label><select id="local-tools-mode"><option value="duplicates">按内容查找重复文件</option><option value="rename">批量重命名</option><option value="classify">按后缀分类</option><option value="empty">清理空子目录</option></select></div>
-              <div id="local-rename-fields" class="field" hidden><label for="local-rename-find">替换或去除文件名中的文字</label><input id="local-rename-find" type="text" placeholder="查找文字，留空不替换"><input id="local-rename-replacement" type="text" aria-label="替换后的文字" placeholder="替换文字，留空则去除"><input id="local-rename-prefix" type="text" aria-label="文件名前缀" placeholder="可选前缀"><label class="log-follow-option"><input id="local-rename-numbering" type="checkbox">添加四位顺序编号</label></div>
-            </div>
-            <div class="workbench-actions"><button id="local-tools-select-all" class="button button-secondary" type="button">选择当前预览</button></div>
+          <section id="batch-tools-panel" class="panel task-panel local-tools-panel" data-file-tool-result="batch" aria-labelledby="local-tools-title" hidden>
+            <div class="section-heading task-heading"><h2 id="local-tools-title" tabindex="-1">批量预览</h2><span id="local-tools-state" class="state-pill">等待预览</span></div>
+            <div class="workbench-actions"><button id="local-tools-select-all" class="button button-secondary" type="button">选择当前预览</button><span data-workspace-action-compact="local-tools-apply"></span></div>
             <p id="local-tools-summary" role="status">扫描只生成预览，不修改文件。</p>
             <section id="local-tools-progress" class="operation-progress" aria-label="批量文件工具进度" hidden></section>
             <div id="local-tools-preview" class="workbench-list" aria-live="polite"></div><button id="local-tools-more" class="button button-quiet" type="button" hidden>显示更多</button>
             <details class="workbench-details"><summary>整理记录与撤销 <span>只撤销未被后续修改的移动和重命名</span></summary><div class="workbench-content"><button id="local-history-refresh" class="button button-quiet" type="button">刷新记录</button><div id="local-history-list" class="workbench-list"></div></div></details>
-            <details id="file-analysis-panel" class="workbench-details">
-              <summary>目录空间分析与文件校验 <span>只读分析，不移动或清理文件</span></summary>
-              <div class="workbench-content">
-                <p class="safety-note">使用上方“待整理文件夹”及其开关，自动合并重叠目录。统计逻辑文件大小，不代表磁盘实占；硬链接按路径计数。每轮最多盘点 50000 个文件或 100000 个目录项，显示最大的 100 个文件；达到预算会明确提示。</p>
-                <div class="workbench-actions"><button id="file-analysis-scan" class="button button-primary" type="button">分析目录空间</button><span id="file-analysis-state" class="state-pill" role="status">尚未分析</span></div>
+          </section>
+            <section id="file-analysis-panel" class="panel task-panel" data-file-tool-result="analysis" aria-labelledby="file-analysis-title" hidden>
+              <div class="section-heading task-heading"><h2 id="file-analysis-title" tabindex="-1">目录空间与文件校验</h2><span id="file-analysis-state" class="state-pill" role="status">尚未分析</span></div>
                 <section id="file-analysis-progress" class="operation-progress" aria-label="空间分析与文件校验进度" hidden></section>
                 <p id="file-analysis-summary" class="analysis-summary" role="status">仅点击分析后读取目录信息，不会自动读取大文件内容。</p>
                 <div id="file-analysis-distribution" class="analysis-distribution" hidden></div>
@@ -1481,9 +1500,7 @@
                 </div>
                 <div id="file-analysis-list" class="workbench-list analysis-file-list" aria-label="大文件列表"></div>
                 <div class="workbench-actions"><button id="file-analysis-export-csv" class="button button-quiet" type="button" disabled>导出大文件 CSV</button><button id="file-analysis-export-json" class="button button-quiet" type="button" disabled>导出分析 JSON</button></div>
-              </div>
-            </details>
-          </section>
+            </section>
         </div>
       </section>
 

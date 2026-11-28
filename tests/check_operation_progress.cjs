@@ -56,6 +56,7 @@ async function main() {
 
     for (const width of [1440, 900, 640, 360]) {
       await page.setViewportSize({ width, height: 900 });
+      if (width < 960) await page.locator('[data-workspace-pane-target="results"]').click();
       await panel.evaluate((node) => renderOperationProgress(node, { state: "running", stage: "完整校验重复内容", current: 125, total: 321,
         elapsed: 65, unit: "个文件", path: "F:\\下载文件夹\\" + "超长中文目录\\".repeat(25), bytes_current: 1024, bytes_total: 4096 }));
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true, "长路径与进度不能横向溢出");

@@ -42,7 +42,7 @@ async function main() {
       assert.equal(await page.locator("[data-secondary-panel][open]").count(), 0);
       assert.equal(await page.locator("#start-button").isVisible(), true);
       assert.equal(await page.locator("#target-path-add-input").isVisible(), true);
-      assert.equal(await page.locator("#event-log").isVisible(), true);
+      assert.equal(await page.locator("#event-log").isVisible(), page.viewportSize().width >= 960);
       assert.equal(await page.locator("#password-statistics-list").isVisible(), false);
       assert.equal(await page.locator("#monitor-enabled").isVisible(), false);
       assert.equal(await page.locator("#history-search").isVisible(), false);

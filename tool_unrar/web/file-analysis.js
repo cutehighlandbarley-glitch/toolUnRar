@@ -24,7 +24,6 @@ function setFileAnalysisBusy(busy) {
   analysisBusy = busy;
   updateFolderEditorControls();
   updateWorkbenchTools();
-  elements.folderToolScan.disabled = folderToolBusy || busy;
   updateFolderToolSelection();
   elements.scanCleanupButton.disabled = extractionRunning || cleanupBusy || busy;
   updateDownloadControls();

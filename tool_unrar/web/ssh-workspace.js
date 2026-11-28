@@ -20,7 +20,13 @@ window.SshWorkspace = (() => {
   let hosts = [];
   let busy = false;
   let online = true;
+  let attemptId = "";
   const preferenceKey = "toolUnRar.lastSshWorkspace";
+
+  function tabConnection() {
+    try { return JSON.parse(sessionStorage.getItem(`${preferenceKey}.${id}`)) || {}; }
+    catch { return {}; }
+  }
 
   function rememberedConnection() {
     try { return JSON.parse(window.localStorage.getItem(preferenceKey)) || {}; }
@@ -39,8 +45,10 @@ window.SshWorkspace = (() => {
   }
 
   function selectPort() {
-    const last = lastConnection.host_id ? lastConnection : rememberedConnection();
+    const tab = tabConnection();
+    const last = tab.host_id ? tab : lastConnection.host_id ? lastConnection : rememberedConnection();
     if (current?.host_id === host.value) port.value = current.port;
+    else if (tab.host_id === host.value && Number.isInteger(tab.port)) port.value = tab.port;
     else if (startup.host_id === host.value) port.value = startup.port;
     else {
       const selected = hosts.find((item) => item.id === host.value);
@@ -64,7 +72,7 @@ window.SshWorkspace = (() => {
       next.searchParams.set("ssh", nextId);
     } else {
       next.searchParams.delete("ssh");
-      if (startup.host_id) next.searchParams.set("local", "1");
+      next.searchParams.set("local", "1");
     }
     next.hash = "";
     if (replace) window.location.replace(next);
@@ -74,6 +82,9 @@ window.SshWorkspace = (() => {
   function setStatus(message = "", tone = "neutral") {
     status.textContent = message;
     status.dataset.state = tone;
+    if (active && !online && message) {
+      document.getElementById("connection-banner-detail").textContent = message;
+    }
   }
 
   function setBusy(value) {
@@ -84,10 +95,22 @@ window.SshWorkspace = (() => {
     remember.disabled = busy || !host.value;
     disconnect.disabled = busy;
     manage.disabled = busy;
+    document.getElementById("connection-local-button").disabled = busy;
   }
 
-  async function readState() {
-    const data = await api(`/api/ssh-workspace?id=${encodeURIComponent(id)}`, { localWorkspace: true });
+  async function readState(renewLocalSession = false) {
+    const read = () => api(`/api/ssh-workspace?id=${encodeURIComponent(id)}`, { localWorkspace: true });
+    let data;
+    try {
+      data = await read();
+    } catch (error) {
+      if (!renewLocalSession || error.status !== 403) throw error;
+      // 本机服务重启后从首页取得新会话，保留现有页面和已选择的主机。
+      const page = await fetch("/", { cache: "no-store", credentials: "same-origin" });
+      if (!page.ok) throw error;
+      await page.body?.cancel();
+      data = await read();
+    }
     current = data.connection;
     startup = data.startup || {};
     lastConnection = data.last || {};
@@ -99,7 +122,7 @@ window.SshWorkspace = (() => {
       execution.textContent = `运行位置：${current?.name || "SSH 工作台"}`;
     }
     if (current && settings.hidden) return;
-    const previous = current?.host_id || host.value || startup.host_id || lastConnection.host_id || rememberedConnection().host_id;
+    const previous = current?.host_id || host.value || tabConnection().host_id || lastConnection.host_id || startup.host_id || rememberedConnection().host_id;
     const prompt = new Option(hosts.length ? "选择 SSH 主机" : "尚未添加 SSH 主机", "");
     host.replaceChildren(prompt, ...hosts.map((item) => new Option(
       `${item.name} · ${item.username}@${item.address}:${item.port}`, item.id)));
@@ -121,26 +144,66 @@ window.SshWorkspace = (() => {
     finally { setBusy(false); }
   }
 
+  async function observeConnectionAttempt(progressId) {
+    let progress;
+    try { progress = await api(`/api/ssh-workspace/attempts/${progressId}`, { localWorkspace: true }); }
+    catch { /* 主请求负责显示连接失败，进度查询可以稍后重试。 */ }
+    if (attemptId !== progressId) return;
+    if (progress?.state === "running") setStatus(progress.stage + "…");
+    if (!progress || progress.state === "running") window.setTimeout(() => {
+      if (attemptId === progressId) observeConnectionAttempt(progressId);
+    }, 450);
+  }
+
   async function connectWorkspace(automatic = false) {
     if (busy) return false;
     setBusy(true);
-    const selection = hosts.find((item) => item.id === host.value);
-    setStatus(selection?.workspace_native ? "正在连接 SSH，并检查原生工作台版本…"
-      : selection?.workspace_autostart ? "正在连接 SSH，必要时启动已有工作台…"
-      : "正在建立 SSH 连接并检查远端工作台…");
+    const progressId = createOperationId();
+    attemptId = progressId;
+    setStatus("正在登录 SSH…");
+    observeConnectionAttempt(progressId);
     try {
       const connection = await api("/api/ssh-workspace/connect", {
         localWorkspace: true, method: "POST",
         body: JSON.stringify({ host_id: host.value, port: port.valueAsNumber, previous_id: id,
-          remember: automatic ? undefined : remember.checked }),
+          remember: automatic ? undefined : remember.checked, attempt_id: progressId }),
       });
+      try { sessionStorage.setItem(`${preferenceKey}.${connection.id}`, JSON.stringify({ host_id: host.value, port: port.valueAsNumber })); }
+      catch { /* 保存过的主机仍可从本机设置读取。 */ }
       view(connection.id, automatic);
       return true;
     } catch (error) {
-      setStatus(error.message, "error");
+      attemptId = "";
+      let phase = status.textContent.replace(/…$/, "");
+      try {
+        const progress = await api(`/api/ssh-workspace/attempts/${progressId}`, { localWorkspace: true });
+        if (progress.stage !== "正在准备") phase = progress.stage;
+      } catch { /* 使用已显示的最近阶段。 */ }
+      setStatus(phase ? `${phase}时失败。 ${error.message}` : error.message, "error");
       setBusy(false);
       return false;
+    } finally {
+      attemptId = "";
     }
+  }
+
+  async function reconnect() {
+    if (busy) return false;
+    setBusy(true);
+    try {
+      await readState(true);
+    } catch (error) {
+      setStatus(error.message, "error");
+      return false;
+    } finally {
+      setBusy(false);
+    }
+    if (!host.value) {
+      showSettings(true);
+      setStatus("请先选择要重连的主机。");
+      return false;
+    }
+    return connectWorkspace(true);
   }
 
   async function connectOnStartup() {
@@ -153,14 +216,19 @@ window.SshWorkspace = (() => {
     return connectWorkspace(true);
   }
 
-  async function disconnectWorkspace() {
+  async function disconnectWorkspace(returnDirectly = false) {
     setBusy(true);
+    const controller = returnDirectly ? new AbortController() : null;
+    const timeout = controller ? window.setTimeout(() => controller.abort(), 2500) : null;
     try {
-      await api("/api/ssh-workspace/disconnect", { localWorkspace: true, method: "POST", body: JSON.stringify({ id }) });
-      view();
+      await api("/api/ssh-workspace/disconnect", { localWorkspace: true, method: "POST", body: JSON.stringify({ id }),
+        signal: controller?.signal });
+      view("", returnDirectly);
     } catch (error) {
-      setStatus(error.message, "error");
-      setBusy(false);
+      if (returnDirectly) view("", true);
+      else { setStatus(error.message, "error"); setBusy(false); }
+    } finally {
+      if (timeout !== null) window.clearTimeout(timeout);
     }
   }
 
@@ -184,13 +252,14 @@ window.SshWorkspace = (() => {
     connectWorkspace();
   });
   host.addEventListener("change", () => { selectPort(); setBusy(false); });
-  disconnect.addEventListener("click", disconnectWorkspace);
+  disconnect.addEventListener("click", () => disconnectWorkspace());
+  document.getElementById("connection-local-button").addEventListener("click", () => disconnectWorkspace(true));
   manage.addEventListener("click", () => {
     showSettings(false);
     window.RemoteExtraction?.manageHosts();
   });
 
-  return { active, apiPath, storageKey, open, connectOnStartup,
+  return { active, apiPath, storageKey, open, reconnect, connectOnStartup,
     setOnline(value) { online = value; if (active) updateConnectionDisplay(); },
     get origin() { return current?.origin || ""; },
     initialize: () => active ? readState() : Promise.resolve() };

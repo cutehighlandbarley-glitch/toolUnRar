@@ -118,10 +118,13 @@ async function main() {
       ["tools", "folder-tool-title", "folder-tool-results-title"],
     ]) {
       await page.evaluate((view) => { switchFeature(view); scrollTo(0, 0); }, name);
-      await page.locator(`.feature-view.is-active a[href="#${result}"]`).press("Enter");
-      await page.waitForFunction((id) => document.activeElement?.id === id, result);
-      await page.locator(`#workspace-records .workspace-records-view:visible .workspace-jump[href="#${input}"]`).press("Enter");
-      await page.waitForFunction((id) => document.activeElement?.id === id, input);
+      await page.locator('[data-workspace-pane-target="results"]').press("Enter");
+      assert.equal(await page.locator(`#${input}`).isVisible(), false);
+      assert.equal(await page.locator(`#${result}`).isVisible(), true);
+      await page.locator('[data-workspace-pane-target="input"]').press("Enter");
+      assert.equal(await page.locator(`#${input}`).isVisible(), true);
+      assert.equal(await page.locator(`#${result}`).isVisible(), false);
+      assert.equal(await page.evaluate(() => scrollY), 0);
     }
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.evaluate(() => { switchFeature("netdisk"); scrollTo(0, 0); });

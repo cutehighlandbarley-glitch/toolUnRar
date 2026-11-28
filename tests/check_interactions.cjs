@@ -66,9 +66,13 @@ async function main() {
     await activeCleanup.click();
     assert.equal(await mode.inputValue(), "extract");
     assert.equal(await page.locator("#workspace-records-mode").inputValue(), "cleanup");
-    await mode.selectOption("cleanup");
+    await page.locator("#workspace-records-mode").selectOption("extract");
     await page.waitForFunction(() => !cleanupBusy && cleanupScanId);
-    await activeCleanup.waitFor({ state: "detached" });
+    assert.equal(await page.locator("#workspace-records-mode").inputValue(), "extract");
+    await activeCleanup.getByText(/查看结果/).waitFor();
+    await activeCleanup.click();
+    assert.equal(await page.locator("#workspace-records-mode").inputValue(), "cleanup");
+    await mode.selectOption("cleanup");
 
     const search = page.locator("#cleanup-result-search");
     const visible = page.locator("#cleanup-candidate-list .candidate-item:visible");
@@ -139,7 +143,9 @@ async function main() {
     for (const width of [1440, 900, 640, 360]) {
       await page.setViewportSize({ width, height: 1000 });
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true, "新增操作在窄屏不能横向溢出");
+      if (width < 960) await page.locator('[data-workspace-pane-target="results"]').click();
       await page.locator(".result-explorer").screenshot({ path: path.join(output, `interaction-results-${width}.png`) });
+      if (width < 960) await page.locator('[data-workspace-pane-target="input"]').click();
       await page.locator("#cleanup-target-paths-editor").screenshot({ path: path.join(output, `interaction-folders-${width}.png`) });
     }
     await page.getByRole("switch", { name: `启用路径 ${data.target}`, exact: true }).setChecked(false);

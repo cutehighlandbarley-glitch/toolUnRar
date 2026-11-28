@@ -58,6 +58,7 @@ async function main() {
     assert.equal(posts.includes("/api/folder-tools/apply"), false);
     for (const width of [1280, 900, 640, 360]) {
       await page.setViewportSize({ width, height: 850 });
+      if (width < 960) await page.locator('[data-workspace-pane-target="results"]').click();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1 ||
         [...document.querySelectorAll(".folder-tool-item, .folder-tool-copy code")].some((element) => element.scrollWidth > element.clientWidth + 1)), false, `${width} 像素下预览不能溢出`);
     }

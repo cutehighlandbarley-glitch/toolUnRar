@@ -365,9 +365,9 @@ def run_desktop(
                                     'preview-download-junk', 'clean-selected-button', 'netdisk-scan-button',
                                     'netdisk-transfer-button', 'folder-tool-scan', 'folder-tool-apply',
                                     'local-tools-scan', 'local-tools-apply'].every(id => {
-                                        const toolbar = document.getElementById(id)?.closest('.panel-primary-toolbar');
-                                        const heading = toolbar?.previousElementSibling || toolbar?.parentElement?.previousElementSibling;
-                                        return heading?.classList.contains('section-heading');
+                                        const action = document.getElementById(id);
+                                        return Boolean(action?.closest('.panel-primary-toolbar, [data-workspace-action-compact]')
+                                            ?.closest('.panel')?.querySelector(':scope > .section-heading'));
                                     }) &&
                                     document.getElementById('netdisk-scan-button').form?.id === 'netdisk-scan-form',
                                 secondary_panels_collapsed: Boolean(document.querySelector('#workspace-more-button')) &&
@@ -400,10 +400,10 @@ def run_desktop(
                             checks.remote_shared_workspace_available = Boolean(window.RemoteExtraction) &&
                                 Boolean(document.querySelector('#workspace-tool-dialog #remote-section')) &&
                                 !document.getElementById('remote-progress') && !document.getElementById('remote-results');
-                            checks.shared_workspace_layout_available = document.querySelectorAll('.viewport-fit-panel').length === 5 &&
+                            checks.shared_workspace_layout_available = document.querySelectorAll('.viewport-fit-panel').length === 6 &&
                                 document.querySelectorAll('#workspace-records [data-workspace-records]').length === 4 &&
                                 Boolean(document.querySelector('#workspace-records #local-history-list')) &&
-                                Boolean(document.querySelector('#workspace-tool-dialog #batch-tools-panel')) &&
+                                Boolean(document.querySelector('#workspace-records #batch-tools-panel')) &&
                                 document.getElementById('folder-tool-naming').form?.id === 'folder-tool-form';
                             checks.interaction_tools_available = cleanupResults instanceof CleanupResultsView &&
                                 Boolean(document.getElementById('cleanup-result-search')) &&
@@ -414,7 +414,7 @@ def run_desktop(
                             checks.tools_loaded = activeFeatureName() === 'tools';
                             checks.tools_save_available = Boolean(document.querySelector('#folder-tool-save-settings'));
                             checks.single_directory_extraction_available =
-                                document.querySelector('#folder-tool-title').nextElementSibling.textContent.includes('最深层') &&
+                                document.querySelector('[data-file-tool-input="flatten"] .primary-action-hint').textContent.includes('最深层') &&
                                 document.querySelector('#folder-tool-apply').textContent.includes('项目');
                             checks.local_tools_available = Boolean(document.querySelector('#local-tools-mode')) &&
                                 Array.isArray((await api('/api/local-tools/history')).operations);
@@ -425,7 +425,7 @@ def run_desktop(
                             checks.file_analysis_tools_available = typeof updateFileAnalysisControls === 'function' &&
                                 typeof ReportExport.download === 'function' &&
                                 Boolean(document.getElementById('file-analysis-panel')) &&
-                                !document.getElementById('file-analysis-panel').open;
+                                document.getElementById('file-analysis-panel').hidden;
                             switchFeature('extract');
                             checks.passed = checks.desktop_mode && checks.feature_count === 4 &&
                                 checks.plaintext_passwords && checks.password_book_append_only && checks.password_statistics_loaded &&

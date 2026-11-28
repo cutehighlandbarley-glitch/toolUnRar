@@ -15,6 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from . import __version__
+from .progress import report_progress
 from .remote import ParamikoConnection, RemoteError, RemoteHost, local_tool_binary
 
 
@@ -67,6 +68,7 @@ def ensure_native_workspace(connection: ParamikoConnection, host: RemoteHost, po
             raise RemoteError(str(message))
         return reply
 
+    report_progress("正在检查远端原生服务和更新目录")
     status = run("probe")
     if status.get("ready"):
         return status
@@ -80,7 +82,9 @@ def ensure_native_workspace(connection: ParamikoConnection, host: RemoteHost, po
         archive = Path(directory) / "workspace.zip"
         archive.write_bytes(contents)
         try:
+            report_progress("正在上传新版工作台")
             connection.upload(archive, remote_archive)
+            report_progress("正在启动或升级远端原生工作台")
             return run("apply", remote_archive, digest)
         finally:
             try:

@@ -6165,6 +6165,8 @@ footer {
   min-height: 36px;
 }
 
+.connection-banner-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.connection-banner-actions [hidden] { display: none; }
 .compact-mode-button {
   min-height: 30px;
   margin-left: 4px;
@@ -6407,10 +6409,10 @@ body.is-compact .system-card {
     grid-template-columns: auto minmax(0, 1fr);
   }
 
-  .connection-banner .button {
+  .connection-banner-actions {
     grid-column: 1 / -1;
-    width: 100%;
   }
+  .connection-banner-actions .button { flex: 1 1 auto; justify-content: center; }
 
   body.is-compact .hero {
     grid-template-columns: 1fr;

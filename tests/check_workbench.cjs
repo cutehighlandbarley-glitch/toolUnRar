@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const readline = require("node:readline");
 const { spawn } = require("node:child_process");
 const { chromium } = require("playwright");
-const { expandSecondaryPanels, openWorkspaceTool, closeWorkspaceTool } = require("./ui_helpers.cjs");
+const { expandSecondaryPanels, openWorkspaceTool } = require("./ui_helpers.cjs");
 
 async function layout(page) {
   const problems = await page.evaluate(() => {
@@ -47,7 +47,7 @@ async function main() {
     await page.evaluate(() => switchFeature("tools"));
     await page.locator("#folder-tool-targets-add-input").fill(data.tools);
     await page.locator("#folder-tool-targets-add-input").press("Enter");
-    await openWorkspaceTool(page, "batch-tools-panel");
+    await page.locator("#local-tools-mode").selectOption("duplicates");
     await page.locator("#local-tools-scan").click();
     await page.waitForFunction(() => !workbench.busy && workbench.scan !== null);
     assert.equal(await page.locator(".duplicate-file-choice").count(), 2);
@@ -79,17 +79,17 @@ async function main() {
     await page.locator(".duplicate-file-choice input").nth(1).check();
     for (const width of [1280, 640, 360]) {
       await page.setViewportSize({ width, height: 850 });
+      if (width < 960) await page.locator('[data-workspace-pane-target="results"]').click();
       await layout(page);
       await page.locator(".local-tools-panel").screenshot({ path: path.join(output, `workbench-tools-${width}.png`) });
     }
     await page.locator("#local-tools-apply").click();
     await page.waitForFunction(() => !workbench.busy && workbench.scan === null);
     assert.match(await page.locator("#local-tools-summary").textContent(), /完成 1 项，失败 0 项/);
-    await closeWorkspaceTool(page);
     await page.locator("#workspace-records .workbench-details:has(#local-history-list) > summary").click();
     await page.locator("#local-history-list button").first().click();
     await page.waitForFunction(() => document.querySelector("#local-history-list").textContent.includes("已撤销"));
-    await openWorkspaceTool(page, "batch-tools-panel");
+    await page.locator('[data-workspace-pane-target="input"]').click();
     await page.locator("#local-tools-mode").selectOption("rename");
     assert.equal(await page.locator("#local-rename-fields").isVisible(), true);
     await page.locator("#local-rename-find").fill("广告_");
@@ -99,6 +99,7 @@ async function main() {
     await page.locator("#local-tools-apply").click();
     await page.waitForFunction(() => !workbench.busy && workbench.scan === null);
     assert.match(await page.locator("#local-tools-summary").textContent(), /完成 1 项/);
+    await page.locator('[data-workspace-pane-target="input"]').click();
     await page.locator("#local-tools-mode").selectOption("empty");
     await page.locator("#local-tools-scan").click();
     await page.waitForFunction(() => workbench.scan?.mode === "empty" && !workbench.busy);

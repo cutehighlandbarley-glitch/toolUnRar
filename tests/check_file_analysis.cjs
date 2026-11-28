@@ -6,7 +6,6 @@ const path = require("node:path");
 const readline = require("node:readline");
 const { spawn } = require("node:child_process");
 const { chromium } = require("playwright");
-const { openWorkspaceTool, closeWorkspaceTool } = require("./ui_helpers.cjs");
 
 async function downloadedText(download) {
   const stream = await download.createReadStream();
@@ -33,13 +32,13 @@ async function main() {
     page.on("request", (request) => { if (request.method() === "POST") posts.push(new URL(request.url()).pathname); });
     await page.goto(data.url);
     await page.waitForFunction(() => applicationStarted);
-    assert.equal(await page.locator("#file-analysis-panel").getAttribute("open"), null, "新功能默认收起，不改变主操作首屏");
-    await page.evaluate(() => { switchFeature("tools"); document.getElementById("file-analysis-panel").open = true; });
+    assert.equal(await page.locator("#file-analysis-panel").isVisible(), false, "默认显示当前工具的结果");
+    await page.locator("#workspace-mode").selectOption("tools");
+    await page.locator("#local-tools-mode").selectOption("analysis");
     const closedPath = path.join(data.tools, "关闭分析");
     await page.locator("#folder-tool-targets-add-input").fill(data.tools + "\n" + closedPath);
     await page.locator("#folder-tool-targets-add-input").press("Enter");
     await page.getByRole("switch", { name: `启用路径 ${closedPath}`, exact: true }).setChecked(false);
-    await openWorkspaceTool(page, "batch-tools-panel");
     await page.locator("#file-analysis-scan").click();
     await page.waitForFunction(() => !analysisBusy && fileAnalysis.scan);
     assert.equal(await page.evaluate(() => fileAnalysis.scan.file_count), 3);
@@ -98,15 +97,15 @@ async function main() {
     assert.equal(cleanupReport.metadata["范围"], "仅当前显示结果，包含当前筛选条件");
     assert.equal(cleanupReport.rows[0]["识别依据"], "*.tmp");
     await page.evaluate(() => switchFeature("tools"));
-    await openWorkspaceTool(page, "batch-tools-panel");
     const output = path.join(root, "build/ui-check");
     fs.mkdirSync(output, { recursive: true });
     for (const width of [1440, 900, 640, 360]) {
       await page.setViewportSize({ width, height: 1000 });
+      if (width < 960) await page.locator('[data-workspace-pane-target="results"]').click();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
       await page.locator("#file-analysis-panel").screenshot({ path: path.join(output, `file-analysis-${width}.png`) });
     }
-    await closeWorkspaceTool(page);
+    await page.locator('[data-workspace-pane-target="input"]').click();
     await page.getByRole("switch", { name: `启用路径 ${data.tools}`, exact: true }).setChecked(false);
     assert.equal(await page.evaluate(() => fileAnalysis.scan), null);
     assert.equal(await page.locator("#file-analysis-hash").isDisabled(), true);

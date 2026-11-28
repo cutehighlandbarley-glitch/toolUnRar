@@ -68,12 +68,13 @@ class ProgressConflict(ValueError):
 class OperationProgress:
     """只在内存保留少量最近结果；文件操作由原有请求执行一次。"""
 
-    def __init__(self, max_records: int = 6, ttl: float = 600) -> None:
-        if max_records <= 0 or ttl <= 0:
+    def __init__(self, max_records: int = 6, ttl: float = 600, *, max_running: int = 1) -> None:
+        if not 1 <= max_running <= max_records or ttl <= 0:
             raise ValueError("进度缓存数量与有效期必须大于零")
         self._records: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
         self.max_records = max_records
+        self.max_running = max_running
         self.ttl = ttl
 
     def _prune(self) -> None:
@@ -94,8 +95,9 @@ class OperationProgress:
             # 先检查重复标识，不能先清除旧记录再把相同请求当成新操作。
             if operation_id in self._records:
                 raise ProgressConflict("该操作已提交，请读取原操作结果，不要重复执行")
-            if any(item["state"] == "running" for item in self._records.values()):
-                raise ProgressConflict("已有扫描或整理正在进行，请等待完成")
+            if sum(item["state"] == "running" for item in self._records.values()) >= self.max_running:
+                message = "已有扫描或整理正在进行，请等待完成" if self.max_running == 1 else "正在连接的主机过多，请稍后重试"
+                raise ProgressConflict(message)
             self._prune()
             self._records[operation_id] = {"id": operation_id, "kind": kind, "state": "running", "stage": "正在准备",
                 "current": 0, "total": None, "path": "", "detail": "", "unit": "项", "started": time.monotonic(),

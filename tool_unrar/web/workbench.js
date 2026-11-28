@@ -57,6 +57,7 @@ function adoptQueueTask(taskId, showActive = false) {
   setLiveLogActivity("正在读取任务进度", "running");
   setProgress(0, 0, "正在读取任务进度");
   if (showActive && activeFeatureName() !== "extract") switchFeature("extract");
+  if (showActive) WorkspaceLayout.showPane("results");
   return pollTask();
 }
 
@@ -152,21 +153,50 @@ workbenchNode("queue-resume").addEventListener("click", async () => {
 });
 workbenchNode("queue-refresh").addEventListener("click", () => loadQueueOverview().catch((error) => toast(error.message, "error")));
 
+const fileToolSelector = workbenchNode("local-tools-mode");
+let batchToolMode = "duplicates";
+
+function fileToolGroup(mode = fileToolSelector.value) {
+  return ["flatten", "analysis"].includes(mode) ? mode : "batch";
+}
+
+function renderFileToolMode() {
+  const group = fileToolGroup();
+  document.querySelectorAll("[data-file-tool-input], [data-file-tool-result]").forEach((panel) => {
+    panel.hidden = (panel.dataset.fileToolInput || panel.dataset.fileToolResult) !== group;
+  });
+  document.getElementById("workspace-more-button").hidden = activeFeatureName() === "tools" && group !== "flatten";
+  WorkspaceLayout.refreshViewport();
+}
+
+function selectFileToolForResult(panel) {
+  const section = panel?.closest("[data-file-tool-result]");
+  if (!section) return;
+  fileToolSelector.value = section.dataset.fileToolResult === "batch" ? batchToolMode : section.dataset.fileToolResult;
+  fileToolSelector.dispatchEvent(new Event("change"));
+}
+
+function fileToolPrimaryAction() {
+  return workbenchNode({ flatten: "folder-tool-scan", batch: "local-tools-scan", analysis: "file-analysis-scan" }[fileToolGroup()]);
+}
+
 function readLocalToolSettings() {
   return {
-    target_paths: folderEditors.tools.values, mode: workbenchNode("local-tools-mode").value,
+    target_paths: folderEditors.tools.values, mode: batchToolMode,
     disabled_target_paths: folderEditors.tools.disabledValues,
     find: workbenchNode("local-rename-find").value, replacement: workbenchNode("local-rename-replacement").value,
     prefix: workbenchNode("local-rename-prefix").value, numbering: workbenchNode("local-rename-numbering").checked,
   };
 }
 
-function invalidateLocalToolPreview() {
+function invalidateLocalToolPreview(message = "目录或开关已更改，请重新扫描。") {
   workbench.scan = null;
   workbench.selected.clear();
   workbench.keepers.clear();
+  workbenchNode("local-tools-more").hidden = true;
+  workbenchNode("local-tools-progress").hidden = true;
   workbenchNode("local-tools-preview").replaceChildren();
-  workbenchNode("local-tools-summary").textContent = "目录或开关已更改，请重新扫描。";
+  workbenchNode("local-tools-summary").textContent = message;
   setLocalToolState("等待扫描");
   updateWorkbenchTools();
 }
@@ -187,15 +217,16 @@ function selectedLocalTools() {
 function updateWorkbenchTools() {
   localToolsBusy = workbench.busy;
   updateFolderEditorControls();
-  workbenchNode("local-rename-fields").hidden = workbenchNode("local-tools-mode").value !== "rename";
-  workbenchNode("local-tools-scan").disabled = workbench.busy || analysisBusy;
+  workbenchNode("local-rename-fields").hidden = fileToolSelector.value !== "rename";
+  workbenchNode("local-tools-scan").disabled = workbench.busy || analysisBusy || folderToolBusy || extractionRunning || cleanupBusy;
   const count = selectedLocalTools().selected_ids.length;
-  workbenchNode("local-tools-apply").disabled = workbench.busy || extractionRunning || analysisBusy || !workbench.scan || !count;
+  workbenchNode("local-tools-apply").disabled = workbench.busy || extractionRunning || cleanupBusy || analysisBusy || !workbench.scan || !count;
+  elements.folderToolScan.disabled = folderToolBusy || workbench.busy || analysisBusy || extractionRunning || cleanupBusy;
   workbenchNode("local-tools-apply").textContent = workbench.scan?.mode === "duplicates" ? `隔离选中副本 (${count})` : `执行选中项目 (${count})`;
   workbenchNode("local-tools-select-all").disabled = workbench.busy || !workbench.scan;
   workbenchNode("local-tools-preview").querySelectorAll("input").forEach((input) => { input.disabled = workbench.busy; });
   workbenchNode("local-tools-more").disabled = workbench.busy;
-  workbenchNode("local-tools-mode").disabled = workbench.busy;
+  fileToolSelector.disabled = workbench.busy || folderToolBusy || analysisBusy;
   workbenchNode("local-history-list").querySelectorAll(".local-undo-button").forEach((button) => { button.disabled = workbench.busy || extractionRunning; });
   if (typeof updateFileAnalysisControls === "function") updateFileAnalysisControls();
 }
@@ -249,15 +280,22 @@ function renderLocalToolPreview() {
   updateWorkbenchTools();
 }
 
-workbenchNode("local-tools-mode").addEventListener("change", () => {
-  workbench.scan = null;
-  workbench.selected.clear();
-  workbench.keepers.clear();
-  workbenchNode("local-tools-more").hidden = true;
-  workbenchNode("local-tools-preview").replaceChildren();
-  workbenchNode("local-tools-summary").textContent = "工具已切换，请重新扫描。";
-  setLocalToolState("等待扫描");
+fileToolSelector.addEventListener("change", () => {
+  if (fileToolGroup() === "batch") {
+    if (batchToolMode !== fileToolSelector.value) {
+      batchToolMode = fileToolSelector.value;
+      invalidateLocalToolPreview("工具已切换，请重新扫描。");
+    }
+    workbenchNode("local-tools-title").textContent = fileToolSelector.selectedOptions[0].textContent + "结果";
+    workbenchNode("local-tools-hint").textContent = batchToolMode === "duplicates"
+      ? "核对每组保留的文件，选中的副本会移入垃圾文件夹。"
+      : "先扫描，核对并勾选项目后执行。";
+  }
+  renderFileToolMode();
   updateWorkbenchTools();
+});
+workbenchNode("local-rename-fields").addEventListener("input", () => {
+  if (workbench.scan?.mode === "rename") invalidateLocalToolPreview("命名规则已更改，请重新扫描。");
 });
 workbenchNode("local-tools-more").addEventListener("click", () => { workbench.visible += 100; renderLocalToolPreview(); });
 workbenchNode("local-tools-select-all").addEventListener("click", () => {
@@ -281,7 +319,10 @@ async function scanLocalTools(resumeId = "") {
   try {
     workbench.scan = await runWorkspaceOperation("/api/local-tools/scan", "local-tools-progress", resumeId,
       resumeId ? null : readLocalToolSettings());
-    if (resumeId) workbenchNode("local-tools-mode").value = workbench.scan.mode;
+    if (resumeId) {
+      batchToolMode = workbench.scan.mode;
+      if (fileToolGroup() === "batch") selectFileToolForResult(workbenchNode("batch-tools-panel"));
+    }
     workbench.visible = 100;
     const items = workbench.scan.mode === "duplicates" ? workbench.scan.groups : workbench.scan.candidates;
     items.slice(0, workbench.visible).forEach((item) => workbench.selected.set(item.id, true));

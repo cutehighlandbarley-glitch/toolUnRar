@@ -8,6 +8,7 @@ const elements = {
   connectionBannerTitle: document.querySelector("#connection-banner-title"),
   connectionBannerDetail: document.querySelector("#connection-banner-detail"),
   connectionRetryButton: document.querySelector("#connection-retry-button"),
+  connectionLocalButton: document.querySelector("#connection-local-button"),
   compactModeButton: document.querySelector("#compact-mode-button"),
   quickNavigation: document.querySelector("#quick-navigation"),
   quickNavigationButtons: Array.from(document.querySelectorAll("[data-scroll-target]")),
@@ -364,6 +365,7 @@ function setConnectionState(online, detail = "", retry = true) {
   const changed = serviceOnline !== online;
   serviceOnline = online;
   elements.connectionBanner.hidden = online;
+  elements.connectionLocalButton.hidden = online || !SshWorkspace.active;
   document.body.classList.toggle("is-service-offline", !online);
   SshWorkspace.setOnline(online);
   if (online || !retry) {
@@ -374,6 +376,7 @@ function setConnectionState(online, detail = "", retry = true) {
   const systemLabel = document.querySelector(".system-status strong");
   if (systemLabel) systemLabel.textContent = online ? "连接正常" : "连接中断";
   if (!online) {
+    elements.connectionRetryButton.textContent = SshWorkspace.active ? "重连 SSH" : "立即重连";
     elements.connectionBannerTitle.textContent = SshWorkspace.active ? "SSH 工作台连接中断" : "本机服务连接中断";
     elements.connectionBannerDetail.textContent = detail || "正在自动重连，当前页面内容不会丢失。";
     if (retry) scheduleConnectionCheck();
@@ -409,7 +412,7 @@ async function checkServiceHealth(refreshFeature = true) {
       if (missingSession) {
         retry = false;
         setConnectionState(false, "当前 SSH 会话已结束，请重新连接已保存的主机。", false);
-        if (refreshFeature) await SshWorkspace.open();
+        if (refreshFeature) await SshWorkspace.reconnect();
         return;
       }
       let detail = "";
@@ -434,7 +437,7 @@ async function checkServiceHealth(refreshFeature = true) {
     window.clearTimeout(timeout);
     connectionCheckRunning = false;
     elements.connectionRetryButton.disabled = false;
-    elements.connectionRetryButton.textContent = "立即重连";
+    elements.connectionRetryButton.textContent = SshWorkspace.active ? "重连 SSH" : "立即重连";
     if (!serviceOnline && retry) {
       connectionRetryDelay = Math.min(connectionRetryDelay * 1.6, 15000);
       scheduleConnectionCheck();
@@ -473,7 +476,9 @@ async function api(path, { localWorkspace = false, ...options } = {}) {
   }
   // SSH 的并行请求可能返回旧会话的响应，由健康检查确认新会话已经就绪。
   if (!localWorkspace && SshWorkspace.active && payload.ssh_workspace_error) {
-    setConnectionState(false, payload.error, response.status !== 410);
+    setConnectionState(false, response.status === 410 ? "当前 SSH 会话已结束，可重连或返回本机。" : payload.error, response.status !== 410);
+  } else if (!localWorkspace && SshWorkspace.active && response.status === 403 && payload.error?.startsWith("本机会话无效")) {
+    setConnectionState(false, "本机服务会话已更新，可重连 SSH 或返回本机。", false);
   } else if (!localWorkspace && !SshWorkspace.active && !serviceOnline && response.ok) {
     setConnectionState(true);
   }
@@ -558,6 +563,7 @@ async function runWorkspaceOperation(path, panelId, resumeId, data, onProgress =
     return api(path, { method: "POST", body: JSON.stringify(data) });
   }
   const panel = document.getElementById(panelId);
+  if (!resumeId) panel.removeAttribute("data-silent-restore");
   const operationId = resumeId || createOperationId();
   panel.dataset.operationId = operationId;
   panel.dataset.operationKind = path;
@@ -566,6 +572,7 @@ async function runWorkspaceOperation(path, panelId, resumeId, data, onProgress =
   renderOperationProgress(panel, { state: "running", stage: "正在准备", current: 0, total: null, elapsed: 0 });
   // 文件请求只发送一次；进度读取失败时也不自动重放扫描或清理。
   if (!resumeId) {
+    WorkspaceLayout.showStartedProgress(panel);
     api(path, { method: "POST", body: JSON.stringify({ ...data, _progress_id: operationId }) })
       .then((result) => { outcome = result; settled = true; }, (error) => { postError = error; settled = true; });
   }
@@ -618,6 +625,7 @@ function switchFeature(viewName) {
   if (changed) {
     WorkspaceLayout.closeTools();
     NasIntegration.closeBrowser();
+    WorkspaceLayout.showPane("input");
   }
   document.body.dataset.activeFeature = viewName;
   elements.workspaceMode.value = viewName;
@@ -627,6 +635,7 @@ function switchFeature(viewName) {
     view.hidden = !active;
   });
   WorkspaceActivity.showRecords();
+  renderFileToolMode();
   updateQuickNavigation(viewName);
   WorkspaceLayout.refreshViewport();
   if (viewName === "netdisk") {
@@ -1110,8 +1119,7 @@ function setRunning(running) {
   document.querySelectorAll(".picker-button").forEach((button) => {
     button.disabled = button.dataset.target === "queue-targets" ? cleanupBusy : running || cleanupBusy;
   });
-  updateFolderEditorControls();
-  if (typeof updateFileAnalysisControls === "function") updateFileAnalysisControls();
+  updateWorkbenchTools();
 }
 
 function setCleanupBusy(busy) {
@@ -1138,8 +1146,7 @@ function setCleanupBusy(busy) {
     button.disabled = busy || extractionRunning;
   });
   updateQuarantineSelection();
-  updateFolderEditorControls();
-  if (typeof updateFileAnalysisControls === "function") updateFileAnalysisControls();
+  updateWorkbenchTools();
 }
 
 function updateDownloadControls() {
@@ -2658,6 +2665,7 @@ function finishTask(snapshot) {
     setLiveLogActivity("任务异常结束", "error");
     toast(snapshot.error || "任务失败", "error");
   }
+  WorkspaceActivity.finish("task-title", "extract", "批量解压", elements.taskState.textContent);
   loadExtractionHistory().catch((error) => {
     toast(`历史记录刷新失败：${error.message}`, "error");
   });
@@ -3754,7 +3762,8 @@ async function pollNetdiskTask() {
     if (["completed", "cancelled", "error"].includes(task.status)) {
       stopNetdiskPolling();
       netdiskTaskId = "";
-      WorkspaceActivity.updateTransfer();
+      WorkspaceActivity.finish("netdisk-task-log", "netdisk", "网盘转存",
+        task.status === "cancelled" ? "已停止" : task.status === "error" ? "任务异常" : "转存结束");
       netdiskBusy = false;
       elements.netdiskCancelButton.disabled = true;
       elements.netdiskTransferButton.textContent = "转存选中链接";
@@ -3780,7 +3789,7 @@ async function pollNetdiskTask() {
     }
     stopNetdiskPolling();
     netdiskTaskId = "";
-    WorkspaceActivity.updateTransfer();
+    WorkspaceActivity.finish("netdisk-task-log", "netdisk", "网盘转存", "进度读取失败");
     netdiskBusy = false;
     elements.netdiskCancelButton.disabled = true;
     elements.netdiskTransferButton.textContent = "转存选中链接";
@@ -4163,7 +4172,7 @@ document.addEventListener("keydown", async (event) => {
       extract: elements.startButton,
       cleanup: elements.scanCleanupButton,
       netdisk: elements.netdiskScanButton,
-      tools: elements.folderToolScan,
+      tools: fileToolPrimaryAction(),
     }[activeFeatureName()];
     if (!action || action.disabled) {
       toast("当前操作暂不可执行，请先补全输入或等待任务结束");
@@ -4432,6 +4441,7 @@ elements.startButton.addEventListener("click", async () => {
       body: JSON.stringify(readSettings()),
     });
     currentTaskId = response.task_id;
+    WorkspaceLayout.showStartedProgress(document.querySelector(".task-status-strip"));
     loadExtractionHistory().catch(() => {});
     pollTask();
   } catch (error) {
@@ -4537,7 +4547,10 @@ async function scanMonitor(resumeId = "") {
   elements.monitorState.textContent = "正在检查";
   elements.monitorState.dataset.state = "running";
   try {
-    if (!resumeId) await saveConfiguration(false);
+    if (!resumeId) {
+      await saveConfiguration(false);
+      WorkspaceLayout.closeTools();
+    }
     const result = await runWorkspaceOperation("/api/monitor/scan", "monitor-progress", resumeId, {});
     fillFolderMonitor(result);
     const newCount = Number(result.scan_result?.changed_count) || 0;
@@ -4582,6 +4595,8 @@ elements.processMonitorButton.addEventListener("click", async () => {
     const processResult = result.process_result || {};
     if (processResult.started) {
       attachMonitoredTask(processResult.task_id);
+      WorkspaceLayout.closeTools();
+      WorkspaceLayout.showStartedProgress(document.querySelector(".task-status-strip"));
       toast(`已把 ${processResult.count} 个稳定压缩包交给解压任务。`);
     } else {
       toast(processResult.message || "暂时无法启动监控任务", "error");
@@ -5102,15 +5117,13 @@ function renderFolderToolCandidates(candidates) {
 
 function setFolderToolBusy(busy) {
   folderToolBusy = busy;
-  elements.folderToolScan.disabled = busy || analysisBusy;
   elements.folderToolSaveSettings.disabled = busy;
   elements.folderToolNaming.disabled = busy;
   elements.folderToolConflict.disabled = busy;
   elements.folderToolRecursive.disabled = busy;
   elements.folderToolUseExtractTargets.disabled = busy;
-  updateFolderEditorControls();
+  updateWorkbenchTools();
   updateFolderToolSelection();
-  if (typeof updateFileAnalysisControls === "function") updateFileAnalysisControls();
 }
 
 elements.folderToolSaveSettings.addEventListener("click", async () => {
@@ -5348,4 +5361,4 @@ async function loadApplication() {
 updateQuickNavigation();
 loadQueuePathDraft();
 updateFolderEditorControls();
-loadApplication();
+document.addEventListener("DOMContentLoaded", loadApplication, { once: true });

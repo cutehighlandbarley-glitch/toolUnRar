@@ -13,6 +13,9 @@ const WorkspaceLayout = (() => {
   const toolsBack = byId("workspace-tool-back");
   const toolsFeedback = byId("workspace-tool-feedback");
   const toolsPicker = byId("workspace-tool-picker");
+  const workspace = byId("file-workspace");
+  const workspaceEntry = workspace.querySelector(".workspace-entry");
+  const paneButtons = [...workspace.querySelectorAll("[data-workspace-pane-target]")];
   const tools = new Map();
   const pickerAnchor = document.createComment("目录浏览区原位置");
   let focusBeforeTools = null;
@@ -59,6 +62,8 @@ const WorkspaceLayout = (() => {
     if (!initialized || viewportFrame) return;
     viewportFrame = requestAnimationFrame(() => {
       viewportFrame = 0;
+      const availableBelowHeader = innerHeight - workspaceEntry.getBoundingClientRect().bottom - scrollY - 16;
+      workspace.style.setProperty("--workspace-pane-height", `${Math.max(200, Math.floor(availableBelowHeader))}px`);
       for (const { workspace, panel, list } of fittedPanels) {
         if (!workspace.getClientRects().length) continue;
         if (!splitViewport.matches) {
@@ -68,7 +73,8 @@ const WorkspaceLayout = (() => {
         }
         panel.dataset.viewportFit = "true";
         // 使用文档坐标，不随页面滚动改变高度；只测量控件，不遍历结果列表。
-        const available = innerHeight - (panel.getBoundingClientRect().top + scrollY) - 16;
+        const paneScroll = panel.closest("#workspace-records, .feature-view")?.scrollTop || 0;
+        const available = innerHeight - (panel.getBoundingClientRect().top + scrollY + paneScroll) - 16;
         // 过矮窗口或主动展开详情时允许整页滚动，绝不把结果和按钮裁掉。
         const minimumList = innerHeight <= 820 ? 200 : 220;
         const height = `${Math.ceil(Math.max(available, measureControls(panel, list) + minimumList))}px`;
@@ -115,9 +121,7 @@ const WorkspaceLayout = (() => {
     cleanupLog.append(summary, logPanel);
     records("cleanup").append(cleanupLog, document.querySelector(".quarantine-management-logs"));
 
-    records("tools").append(tools);
-    const preview = document.getElementById("folder-tool-list");
-    preview.before(document.getElementById("local-tools-progress"), document.getElementById("file-analysis-progress"));
+    records("tools").append(tools, byId("batch-tools-panel"), byId("file-analysis-panel"));
     records("tools").append(document.getElementById("local-history-list").closest("details"));
 
     records("netdisk").append(netdisk);
@@ -206,10 +210,8 @@ const WorkspaceLayout = (() => {
       "folder-processing-settings", "命名与冲突设置");
     const library = document.querySelector(".cleanup-library-panel");
     const netdisk = document.querySelector(".netdisk-connector-panel");
-    const batch = document.querySelector(".local-tools-panel");
     library.id = "junk-library-panel";
     netdisk.id = "netdisk-connection-panel";
-    batch.id = "batch-tools-panel";
 
     registerTool("extract", byId("extraction-settings-panel"), "密码与解压设置", "密码本、后缀和输出选项");
     registerTool("extract", byId("extraction-queue-panel"), "任务队列", "追加目录或继续未完成任务", "queue-entry-count");
@@ -220,7 +222,6 @@ const WorkspaceLayout = (() => {
     registerTool("cleanup", library, "垃圾样本库", "学习样本和设置垃圾文件夹");
     registerTool("netdisk", netdisk, "百度网盘连接", "OAuth 授权和连接设置");
     registerTool("tools", folder, "命名与冲突设置", "设置上移命名和同名处理");
-    registerTool("tools", batch, "批量文件工具", "查重、批量重命名和文件分析");
 
     byId("workspace-browser").before(pickerAnchor);
     toolsTrigger.addEventListener("click", () => showTools(document.body.dataset.activeFeature || "extract"));
@@ -318,13 +319,54 @@ const WorkspaceLayout = (() => {
     if (!element) return;
     const records = element.closest("[data-workspace-records]");
     if (records?.hidden) WorkspaceActivity.showRecords(records.dataset.workspaceRecords);
+    if (records) {
+      selectFileToolForResult(element);
+      showPane("results");
+    } else if (element.closest(".feature-view")) showPane("input");
     const panel = element.closest("[data-workspace-tool]");
     if (panel) showTool(panel);
     else if (!toolsDialog.contains(element)) closeTools();
     for (let parent = element; parent; parent = parent.parentElement) {
       if (parent.tagName === "DETAILS") parent.open = true;
     }
-    element.scrollIntoView({ behavior: "smooth", block: "start", ...options });
+    element.scrollIntoView({ behavior: scrollBehavior(), block: "start", ...options });
+  }
+
+  function scrollBehavior() {
+    return matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth";
+  }
+
+  function showPane(pane) {
+    workspace.dataset.workspacePane = pane;
+    for (const button of paneButtons) button.setAttribute("aria-pressed", String(button.dataset.workspacePaneTarget === pane));
+    refreshViewport();
+  }
+
+  function showStartedProgress(element) {
+    // 操作提交时只跳一次。固定的记录来源和用户打开的弹窗优先保留。
+    if (!element || splitViewport.matches) return;
+    requestAnimationFrame(() => {
+      const records = element.closest("[data-workspace-records]");
+      if (toolsDialog.open || records?.dataset.workspaceRecords !== activeFeatureName() || element.closest("[hidden]")) return;
+      const moveFocus = Boolean(document.activeElement?.closest(".feature-view"));
+      showPane("results");
+      if (moveFocus) paneButtons[1].focus({ preventScroll: true });
+      const box = element.getBoundingClientRect();
+      if (box.top < 0 || box.bottom > innerHeight) {
+        if (workspaceEntry.getBoundingClientRect().bottom < 0) {
+          element.scrollIntoView({ behavior: scrollBehavior(), block: "start" });
+        }
+      }
+    });
+  }
+
+  function placeCompactActions() {
+    for (const home of workspace.querySelectorAll("[data-workspace-action-home]")) {
+      const id = home.dataset.workspaceActionHome;
+      const target = splitViewport.matches ? home : workspace.querySelector(`[data-workspace-action-compact="${id}"]`);
+      const button = byId(id);
+      if (button.parentElement !== target) target.append(button);
+    }
   }
 
   function setLocation(label) {
@@ -376,16 +418,20 @@ const WorkspaceLayout = (() => {
     }
     prepareTools();
     arrangeRecords();
+    placeCompactActions();
+    splitViewport.addEventListener("change", placeCompactActions);
+    paneButtons.forEach((button) => button.addEventListener("click", () => showPane(button.dataset.workspacePaneTarget)));
     registerPanel('[data-workspace-records="cleanup"]', ".cleanup-results-panel", "#cleanup-candidate-list");
     registerPanel('[data-workspace-records="extract"]', ".task-panel", "#event-log");
     registerPanel('[data-workspace-records="tools"]', ".folder-tool-results", "#folder-tool-list");
+    registerPanel('[data-workspace-records="tools"]', "#batch-tools-panel", "#local-tools-preview");
     registerPanel(".netdisk-workspace", ".netdisk-scan-panel", "#netdisk-link-list");
     registerPanel('[data-workspace-records="netdisk"]', ".netdisk-task-panel", "#netdisk-task-log");
     observeViewport();
     refreshViewport();
   }
 
-  return { initialize, reveal, refreshViewport, setLocation, closeTools, mountPicker, restorePicker,
+  return { initialize, reveal, showPane, showStartedProgress, refreshViewport, setLocation, closeTools, mountPicker, restorePicker,
     get toolsOpen() { return toolsDialog.open; },
     get toolFeedback() { return toolsFeedback; },
     isToolOpen(panel) { return activeTool === panel; },

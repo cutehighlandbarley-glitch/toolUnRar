@@ -2240,6 +2240,7 @@ class ToolUnRarHTTPServer(ThreadingHTTPServer):
         self.local_tools = None
         self.file_analysis = None
         self.operation_progress = OperationProgress()
+        self.ssh_connection_progress = OperationProgress(max_records=24, ttl=90, max_running=12)
         self.nas_runtime = None
         self.native_update = None
         self.fallback_if_port_in_use = fallback_if_port_in_use
@@ -2290,6 +2291,14 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
             if self._require_authorization():
                 session_id = parse_qs(parsed.query).get("id", [""])[0]
                 self._send_json(HTTPStatus.OK, self.server.ssh_workspaces.overview(session_id))
+            return
+        if parsed.path.startswith(SSH_WORKSPACE_API + "/attempts/"):
+            if self._require_authorization():
+                try:
+                    snapshot = self.server.ssh_connection_progress.snapshot(parsed.path.rsplit("/", 1)[-1])
+                    self._send_json(HTTPStatus.OK, {"state": snapshot["state"], "stage": snapshot["stage"]})
+                except KeyError:
+                    self._send_error_json(HTTPStatus.NOT_FOUND, "SSH 连接进度尚未建立")
             return
         if parsed.path.startswith(SSH_WORKSPACE_API + "/"):
             if self._require_authorization():
@@ -2613,13 +2622,19 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
             return
         progress_token = None
         self._progress_id = None
+        self._progress_store = self.server.operation_progress
         try:
             if parsed.path == "/api/cleanup/sample":
                 result = self._read_junk_sample()
                 self._send_json(HTTPStatus.OK, result)
                 return
             data = self._read_json()
-            if "_progress_id" in data:
+            if parsed.path == SSH_WORKSPACE_API + "/connect" and "attempt_id" in data:
+                operation_id = data["attempt_id"]
+                self._progress_store = self.server.ssh_connection_progress
+                progress_token = self._progress_store.begin(operation_id, parsed.path)
+                self._progress_id = operation_id
+            elif "_progress_id" in data:
                 if parsed.path not in ("/api/cleanup/scan", "/api/cleanup/clean", "/api/folder-tools/scan",
                                        "/api/folder-tools/apply", "/api/local-tools/scan", "/api/local-tools/apply",
                                        "/api/file-analysis/scan", "/api/file-analysis/hash",
@@ -2905,8 +2920,8 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
             self._send_error_json(HTTPStatus.INTERNAL_SERVER_ERROR, "本地服务处理失败")
         finally:
             if progress_token is not None:
-                self.server.operation_progress.finish(self._progress_id, 500, {"error": "操作未正常返回结果，请先核对记录，不要重复执行"})
-                self.server.operation_progress.reset(progress_token)
+                self._progress_store.finish(self._progress_id, 500, {"error": "操作未正常返回结果，请先核对记录，不要重复执行"})
+                self._progress_store.reset(progress_token)
                 self._progress_id = None
 
     def _forward_workspace(self, path: str, query: str) -> None:
@@ -3118,7 +3133,7 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
         content = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         if getattr(self, "_progress_id", None):
             # 先保存终态；即使响应连接断开，页面也能读取结果，不能重放清理请求。
-            self.server.operation_progress.finish(self._progress_id, int(status), payload)
+            self._progress_store.finish(self._progress_id, int(status), payload)
         self._send_bytes(status, content, "application/json; charset=utf-8")
 
     def _send_bytes(

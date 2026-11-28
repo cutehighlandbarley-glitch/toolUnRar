@@ -40,7 +40,7 @@ async function main() {
       extract: ["extraction-settings-panel", "extraction-queue-panel", "monitor-settings-panel", "extraction-history-panel"],
       cleanup: ["cleanup-detection-settings", "junk-library-panel"],
       netdisk: ["netdisk-connection-panel"],
-      tools: ["folder-processing-settings", "batch-tools-panel"],
+      tools: ["folder-processing-settings"],
     };
     const trigger = page.locator("#workspace-more-button");
     const popup = page.locator("#workspace-tool-dialog");
@@ -50,6 +50,7 @@ async function main() {
         await page.setViewportSize({ width, height });
         for (const [feature, ids] of Object.entries(expected)) {
           await page.evaluate(async (name) => { switchFeature(name); await ensureFeatureLoaded(name); scrollTo(0, 0); }, feature);
+          await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
           assert.equal(await popup.isVisible(), false);
           assert.equal(await page.locator("[data-workspace-tool]:visible").count(), 0);
           const workspace = page.locator("#file-workspace");
@@ -76,7 +77,8 @@ async function main() {
           assert.equal(await popup.isVisible(), false);
           assert.equal(await trigger.evaluate((node) => node === document.activeElement), true);
           const after = await workspace.boundingBox();
-          assert.ok(Math.abs(before.height - after.height) <= 1, "关闭弹窗后工作区高度不变");
+          assert.ok(Math.abs(before.height - after.height) <= 1,
+            `${feature} ${width}×${height} 关闭弹窗后工作区高度不变 (${before.height} → ${after.height})`);
           assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);
         }
       }

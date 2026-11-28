@@ -15,6 +15,7 @@ from http.cookies import CookieError, SimpleCookie
 from typing import Callable
 
 from . import __version__
+from .progress import report_progress
 from .remote import ParamikoConnection, RemoteError, RemoteHost, RemoteHostStore
 from .ssh_native import ensure_native_workspace
 
@@ -166,6 +167,7 @@ class SshWorkspaces:
         if not 1 <= port <= 65535:
             raise ValueError("工作台端口必须在 1 到 65535 之间")
         host = self.store.get(host_id)
+        report_progress("正在登录 SSH")
         connection = self.connector(host).connect()
         try:
             native = {}
@@ -213,12 +215,14 @@ class SshWorkspaces:
                 f"SSH 已连接，但工作台端口 {port} 暂无响应，请检查远端服务和 SSH 转发"
             )
 
+        report_progress("正在检查远端工作台端口")
         try:
             return probe()
         except WorkspaceEndpointUnavailable:
             if not host.workspace_autostart:
                 raise
 
+        report_progress("正在启动远端工作台")
         self._start_remote_service(connection, host)
         deadline = time.monotonic() + WORKSPACE_START_TIMEOUT
         while True:
@@ -309,6 +313,7 @@ class SshWorkspaces:
         if not cookie or not cookie.value:
             raise RemoteError("未取得远端工作台会话")
         session_cookie = f"{SESSION_COOKIE_NAME}={cookie.coded_value}"
+        report_progress("正在读取远端目录配置")
         nas, _ = read("/api/nas", session_cookie)
         overview = json.loads(nas)
         if not isinstance(overview, dict) or not overview.get("enabled"):

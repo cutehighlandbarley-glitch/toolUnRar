@@ -45,7 +45,11 @@ async function main() {
     await page.locator("#ssh-workspace-port").fill(String(data.remote_port));
     await page.locator("#ssh-workspace-remember").check();
     await signalFixture("stop-workspace");
+    const connectionAttempt = page.waitForRequest((request) => new URL(request.url()).pathname === "/api/ssh-workspace/connect");
     await Promise.all([page.waitForURL(/desktop=1&ssh=[a-f0-9]{32}/), page.locator("#ssh-workspace-connect").click()]);
+    const { attempt_id: attemptId } = (await connectionAttempt).postDataJSON();
+    const connectionProgress = await page.request.get(data.local_url + "/api/ssh-workspace/attempts/" + attemptId);
+    assert.deepEqual(await connectionProgress.json(), { state: "completed", stage: "正在读取远端目录配置" });
     await page.waitForFunction(() => applicationStarted && NasIntegration.enabled);
     assert.equal(await page.locator("#extract-execution-place").textContent(), "运行位置：测试 NAS");
     assert.equal(await page.locator(".extract-mode-switch").isVisible(), false);
@@ -80,6 +84,7 @@ async function main() {
     assert.equal(await page.locator("#summary-success").textContent(), "1");
 
     // 新页面即使上次停在其他功能，也应直接显示同一个远端任务的进度。
+    await page.locator('[data-workspace-pane-target="input"]').click();
     await page.evaluate((folder) => folderEditors.extract.setValues([folder]), data.active_folder);
     const [continued] = await Promise.all([
       page.waitForResponse((response) => new URL(response.url()).pathname === prefix + "/api/start"),
@@ -217,6 +222,23 @@ async function main() {
     }).catch((error) => error.status));
     assert.equal(blocked, 410);
     assert.ok(!(await other.evaluate(async () => (await api("/api/password-book")).content)).includes("失效的远端请求"));
+    await stale.locator("#connection-local-button").waitFor({ state: "visible" });
+    assert.equal(await stale.locator("#ssh-workspace-settings").isVisible(), false);
+    await signalFixture("rotate-local-session");
+    assert.equal(await stale.evaluate(() => api("/api/config").catch((error) => error.status)), 403);
+    await Promise.all([
+      stale.waitForURL((url) => url.searchParams.has("ssh") && url.searchParams.get("ssh") !== session),
+      stale.locator("#connection-retry-button").click(),
+    ]);
+    await stale.waitForFunction(() => applicationStarted && NasIntegration.enabled);
+    const expiredPage = await context.newPage();
+    await expiredPage.goto(data.local_url + "/?ssh=" + session);
+    await expiredPage.locator("#connection-local-button").click();
+    await expiredPage.waitForURL(/\?local=1$/);
+    await expiredPage.close();
+    await stale.close();
+    await page.reload();
+    await page.waitForFunction(() => applicationStarted);
     await page.locator("#ssh-workspace-button").click();
     await page.waitForFunction(() => !document.getElementById("ssh-workspace-connect").disabled);
     assert.equal(await page.locator("#ssh-workspace-port").inputValue(), String(data.remote_port));

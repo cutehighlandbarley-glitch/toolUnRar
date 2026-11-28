@@ -73,10 +73,7 @@ async function main() {
         for (const [selector, bounds] of Object.entries(layout.controls)) {
           assert.ok(bounds.y >= 0 && bounds.bottom <= viewport.height, `${label} 核心功能应同时在首屏：${selector} ${JSON.stringify(bounds)}`);
         }
-      } else {
-        assert.ok(layout.right.y >= layout.left.bottom - 1, `${label} 窄屏应自动上下排列`);
-        assert.ok(Math.abs(layout.left.x - layout.right.x) < 1, `${label} 上下区块应左右对齐`);
-      }
+      } else assert.equal(layout.right.height, 0, `${label} 窄屏默认只显示操作区`);
       assert.ok(layout.more.height > 0 && layout.more.y < layout.left.y, `${label} 更多操作应位于统一任务栏`);
       await page.screenshot({ path: path.join(output, `extraction-workspace-${viewport.width}.png`) });
     }
@@ -130,8 +127,12 @@ async function main() {
     assert.deepEqual(await page.evaluate(() => readSettings()), settings, "切换布局、筛选日志不能修改配置");
 
     // 新布局直接完成临时压缩包解压，关闭目录仍受保护。
+    await page.setViewportSize({ width: 390, height: 844 });
     await page.locator("#start-button").click();
     await page.waitForFunction(() => /已检查 [1-9]/.test(elements.progressValue.textContent));
+    assert.equal(await page.locator('[data-workspace-pane-target="results"]').getAttribute("aria-pressed"), "true");
+    assert.equal(await page.locator(".progress-card").evaluate((node) => node.getBoundingClientRect().bottom <= innerHeight), true);
+    assert.equal(await page.evaluate(() => scrollY), 0, "切换到进度时不应滚动整页");
     assert.equal(await page.locator("#progress-track").getAttribute("aria-valuenow"), null);
     assert.match(await page.locator("#archive-scan-path").textContent(), /队列测试/);
     assert.match(await page.locator("#archive-scan-found").textContent(), /已发现 \d+ 个压缩包/);
