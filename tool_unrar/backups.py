@@ -21,7 +21,8 @@ from .settings_file import PRIVATE_SECTIONS, SettingsFile, atomic_json
 
 
 BACKUP_FILES = ("config.json", "passwords.txt", "cleanup_rules.json", "password_stats.sqlite3",
-                "junk_library.sqlite3", "extraction_history.sqlite3", "netdisk_settings.json", "file_operations.sqlite3")
+                "junk_library.sqlite3", "extraction_history.sqlite3", "netdisk_settings.json", "file_operations.sqlite3",
+                "run_records.sqlite3")
 MAX_BACKUP_BYTES = 256 * 1024 * 1024
 _OMIT_FROM_BACKUP = PRIVATE_SECTIONS | {"backup", "desktop"}
 _BACKUP_LEGACY_SECTIONS = {"cleanup_rules.json": "cleanup", "netdisk_settings.json": "netdisk"}

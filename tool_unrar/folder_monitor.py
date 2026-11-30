@@ -20,6 +20,7 @@ from .scanner import ArchiveScanner, ArchiveScanProgress
 from .path_selection import PathExclusions
 from .download_readiness import DownloadReadiness, inspect_download
 from .progress import report_progress
+from .run_records import RunRecords
 
 
 MIN_MONITOR_INTERVAL_SECONDS = 5
@@ -848,12 +849,14 @@ class FolderMonitorService:
         clock: Clock = time.time,
         start_worker: bool = True,
         managed_paths: Sequence[Path] = (),
+        run_records: Optional[RunRecords] = None,
     ) -> None:
         self._repository = repository
         self._settings_provider = settings_provider
         self._start_archives = start_archives
         self._scanner = scanner or ArchiveScanner()
         self._clock = clock
+        self._run_records = run_records
         self._managed_path_keys = {
             _path_key(path)
             for path in (*repository.managed_paths(), *managed_paths)
@@ -1001,6 +1004,10 @@ class FolderMonitorService:
             payload = self._repository.status_mapping(roots)
             payload["scan_result"] = result
             payload["auto_result"] = auto_result
+            if allow_auto_extract and self._run_records and (result.get("changed_count") or (auto_result and auto_result.get("started"))):
+                # 空闲轮询无需重复占用记录列表；新发现和自动提交保留摘要。
+                run_id = self._run_records.start("monitor:auto", targets=[str(root) for root in roots])
+                self._run_records.finish(run_id, "monitor:auto", 200, payload)
             return payload
         finally:
             self._scan_lock.release()

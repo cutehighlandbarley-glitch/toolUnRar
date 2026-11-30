@@ -17,4 +17,12 @@ async function closeWorkspaceTool(page) {
   if (await page.locator("#workspace-tool-dialog").isVisible()) await page.locator("#workspace-tool-close").click();
 }
 
-module.exports = { expandSecondaryPanels, openWorkspaceTool, closeWorkspaceTool };
+async function openRunRecordDetails(page, category) {
+  if (!(await page.locator("#workspace-run-records").isVisible())) await page.locator("#workspace-run-records-button").click();
+  const details = page.locator("#run-record-details");
+  if (await details.getAttribute("open") === null) await details.locator(":scope > summary").click();
+  const group = details.locator(`[data-run-record-group="${category}"]`);
+  if (await group.getAttribute("open") === null) await group.locator(":scope > summary").click();
+}
+
+module.exports = { expandSecondaryPanels, openWorkspaceTool, closeWorkspaceTool, openRunRecordDetails };

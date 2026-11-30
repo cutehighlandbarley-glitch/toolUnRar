@@ -82,6 +82,8 @@ async function main() {
     const snapshot = await page.evaluate((id) => api(`/api/task?task_id=${id}`), taskId);
     assert.equal(snapshot.summary?.succeeded, 1, JSON.stringify(snapshot));
     assert.equal(await page.locator("#summary-success").textContent(), "1");
+    const runFeed = await page.evaluate(() => api("/api/run-records"));
+    assert.ok(runFeed.runs.some((run) => run.id === taskId && run.counts["成功"] === 1));
 
     // 新页面即使上次停在其他功能，也应直接显示同一个远端任务的进度。
     await page.locator('[data-workspace-pane-target="input"]').click();

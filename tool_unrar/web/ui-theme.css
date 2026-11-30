@@ -102,13 +102,15 @@ body.is-compact .hero .system-card {
 #workspace-mode { min-width: 110px; min-height: 38px; font-size: .875rem; font-weight: 650; }
 .workspace-task-controls {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 8px;
   min-width: 0;
 }
-@media (min-width: 1101px) { .workspace-task-controls { grid-template-columns: 205px auto; } }
+@media (min-width: 1101px) { .workspace-task-controls { grid-template-columns: 178px auto auto; } }
 #workspace-more-button { min-height: 38px; padding-inline: 10px; background: transparent; white-space: nowrap; }
+#workspace-run-records-button { min-height: 38px; padding-inline: 10px; white-space: nowrap; }
+#workspace-run-records-button[aria-expanded="true"] { background: var(--brand-soft); }
 #workspace-more-button > span { color: var(--brand-dark); font-weight: 800; letter-spacing: 1px; }
 #workspace-more-button:hover, #workspace-more-button[aria-expanded="true"] { background: var(--brand-soft); }
 .file-workspace :is(.workspace, .netdisk-workspace) { gap: 0; }
@@ -700,6 +702,35 @@ details[open] > summary > .disclosure-indicator::after { transform: translateY(2
   box-shadow: 0 18px 64px -20px #162b52a0;
 }
 .workspace-tool-dialog[data-view="detail"] { width: min(940px, calc(100% - 28px)); }
+.workspace-run-records { padding: var(--panel-padding); min-width: 0; }
+.run-record-heading { margin-bottom: 10px; }
+.run-record-heading h2 { margin: 0; }
+.run-record-filters { display: grid; grid-template-columns: minmax(0, 2fr) minmax(102px, 1fr) minmax(100px, 1fr); gap: 8px; }
+.run-record-filters :is(input, select) { min-width: 0; }
+.run-record-list { display: grid; gap: 6px; max-height: min(45vh, 440px); overflow-y: auto; overscroll-behavior: contain; }
+.run-record-item { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.run-record-summary { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 6px 12px; padding: 10px; cursor: pointer; }
+.run-record-summary time { color: var(--muted); font-size: .78rem; }
+.run-record-status { color: var(--label); padding: 3px 7px; border-radius: 8px; background: var(--brand-pale); font-size: .75rem; white-space: nowrap; }
+.run-record-status[data-state="completed"] { color: #116947; background: #e5f6ee; }
+.run-record-status:is([data-state="warning"], [data-state="interrupted"]) { color: #775317; background: #fff5e1; }
+.run-record-status:is([data-state="error"], [data-state="failed"]) { color: #9c303d; background: #fff1f2; }
+.run-record-body { display: grid; gap: 6px; border-top: 1px solid var(--line); padding: 9px 10px; }
+.run-record-body :is(p, code) { margin: 0; overflow-wrap: anywhere; }
+.run-record-body button { justify-self: start; }
+.run-record-empty { padding: 8px 10px; color: var(--muted); }
+.run-record-details { margin-top: 12px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; }
+.run-record-details summary { cursor: pointer; }
+.run-record-detail-group { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
+.run-record-detail-group > summary { font-weight: 650; margin-bottom: 6px; }
+.run-record-detail-group :is(.event-log, .netdisk-task-log, .extraction-history-list) { max-height: min(360px, 42vh); overflow-y: auto; }
+@media(max-width: 540px) {
+  .run-record-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .run-record-filters input { grid-column: 1 / -1; }
+  .run-record-summary { grid-template-columns: minmax(0, 1fr) auto; }
+  .run-record-summary time { grid-column: 1; grid-row: 2; }
+  .run-record-status { justify-self: end; }
+}
 .workspace-tool-dialog[open] { display: flex; flex-direction: column; }
 .workspace-tool-dialog::backdrop { background: #172b4d50; }
 html { scrollbar-gutter: stable; }

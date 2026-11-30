@@ -18,6 +18,7 @@
     <script src="/ssh-workspace.js" defer></script>
     <script src="/nas.js" defer></script>
     <script src="/workspace-activity.js" defer></script>
+    <script src="/run-records.js" defer></script>
     <script src="/app.js" defer></script>
     <script src="/workbench.js" defer></script>
     <script src="/file-analysis.js" defer></script>
@@ -128,10 +129,11 @@
             <button id="workspace-more-button" class="button button-quiet" type="button" aria-haspopup="dialog" aria-controls="workspace-tool-dialog" aria-expanded="false" aria-label="更多操作">
               <span aria-hidden="true">···</span> 更多
             </button>
+            <button id="workspace-run-records-button" class="button button-quiet" type="button" aria-haspopup="dialog" aria-controls="workspace-tool-dialog" aria-expanded="false">运行记录</button>
           </div>
           <div class="workspace-records-header">
-            <a id="workspace-records-title" href="#workspace-records">进度与记录</a>
-            <label><span class="sr-only">记录来源</span><select id="workspace-records-mode">
+            <a id="workspace-records-title" href="#workspace-records">进度与结果</a>
+            <label><span class="sr-only">结果来源</span><select id="workspace-records-mode">
               <option value="">跟随当前操作</option>
               <option value="extract">批量解压</option>
               <option value="cleanup">垃圾清理</option>
@@ -273,7 +275,7 @@
                 <span class="step-number">02</span>
                 <span class="heading-text">
                   <h2 id="task-title" tabindex="-1">执行进度</h2>
-                  <small>进度、成功失败与实时记录集中查看</small>
+                  <small>解压阶段和处理统计</small>
                 </span>
               </div>
               <div class="extraction-progress-actions">
@@ -557,7 +559,7 @@
               </div>
             </section>
 
-            <section id="extraction-history-panel" class="panel extraction-history" aria-labelledby="history-title" data-extraction-tool-panel hidden>
+            <section id="extraction-history-panel" class="panel extraction-history" aria-labelledby="history-title" hidden>
               <div class="history-heading">
                 <span class="log-heading-copy">
                   <h2 id="history-title">解压历史</h2>
@@ -1314,14 +1316,13 @@
                 <div class="heading-copy">
                   <span class="step-number">03</span>
                   <span class="heading-text">
-                    <h2 id="netdisk-task-title" tabindex="-1">转存与记录</h2>
-                    <small>区分本次运行、实际转存和网页解析历史</small>
+                    <h2 id="netdisk-task-title" tabindex="-1">转存进度</h2>
                   </span>
                 </div>
-                <button id="netdisk-refresh-history-button" class="refresh-log-button" type="button"><span aria-hidden="true">↻</span> 刷新</button>
                 <a class="workspace-jump" href="#netdisk-scan-title">回到操作 ↑</a>
               </div>
 
+              <button id="netdisk-refresh-history-button" class="refresh-log-button" type="button"><span aria-hidden="true">↻</span> 刷新网盘明细</button>
               <div class="netdisk-record-heading">
                 <span><strong>本次运行记录</strong><small>当前转存任务的实时事件</small></span>
                 <div class="netdisk-record-actions">
@@ -1511,6 +1512,31 @@
           <div class="workspace-records-view" data-workspace-records="tools" hidden></div>
         </section>
       </main>
+
+      <section id="workspace-run-records" class="workspace-run-records" aria-labelledby="workspace-run-records-title" hidden>
+        <div class="section-heading run-record-heading">
+          <h2 id="workspace-run-records-title">运行记录</h2>
+          <button id="run-record-refresh" class="button button-quiet" type="button">刷新</button>
+        </div>
+        <div class="run-record-filters">
+          <input id="run-record-search" type="search" aria-label="搜索运行记录" placeholder="搜索操作、路径或错误">
+          <select id="run-record-category" aria-label="操作类型">
+            <option value="">全部操作</option><option value="extract">批量解压</option><option value="cleanup">垃圾清理</option>
+            <option value="netdisk">网盘转存</option><option value="tools">文件工具</option><option value="monitor">文件夹监控</option>
+          </select>
+          <select id="run-record-state" aria-label="运行状态">
+            <option value="">全部状态</option><option value="running">运行中</option><option value="completed">已完成</option>
+            <option value="attention">需查看</option><option value="cancelled">已停止</option>
+          </select>
+        </div>
+        <p id="run-record-feedback" class="field-note" role="status"></p>
+        <div id="run-record-list" class="run-record-list" aria-label="按时间排序的任务"></div>
+        <button id="run-record-more" class="button button-quiet" type="button" hidden>加载更早的记录</button>
+        <details id="run-record-details" class="run-record-details">
+          <summary>详细日志与历史</summary>
+          <div id="run-record-legacy"></div>
+        </details>
+      </section>
 
       <dialog id="workspace-tool-dialog" class="workspace-tool-dialog" aria-labelledby="workspace-tool-dialog-title">
         <header class="workspace-tool-dialog-header">

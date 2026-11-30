@@ -44,6 +44,7 @@ from .website_auth import (
 )
 from .process_utils import background_process_options
 from .progress import report_progress
+from .run_records import RunRecords, safe_web_location
 
 
 MAX_WEBSITE_BYTES = 2 * 1024 * 1024
@@ -2205,6 +2206,29 @@ class NetdiskHistoryRepository:
         except sqlite3.Error as error:
             raise NetdiskHistoryError("无法保存网盘转存结果") from error
 
+    def transfer_run_headers(self, limit: int) -> list[dict]:
+        """按转存任务聚合既有明细，运行摘要不读取提取码。"""
+
+        try:
+            with self._lock, self._session() as connection:
+                rows = connection.execute("""
+                    SELECT t.task_id, MIN(t.created_at) AS started_at, MAX(t.created_at) AS finished_at,
+                           COUNT(*) AS total, MIN(s.source_url) AS source_url,
+                           SUM(t.status IN ('success','ok')) AS succeeded, SUM(t.status = 'submitted') AS pending
+                    FROM netdisk_transfers t LEFT JOIN netdisk_scans s ON s.scan_id = t.scan_id
+                    GROUP BY t.task_id ORDER BY started_at DESC, t.task_id DESC LIMIT ?
+                    """, (limit,)).fetchall()
+        except sqlite3.Error as error:
+            raise NetdiskHistoryError("无法读取网盘转存摘要") from error
+        return [{
+            "id": row["task_id"], "category": "netdisk", "label": "网盘转存",
+            "state": "completed" if row["succeeded"] == row["total"] else "warning",
+            "started_at": row["started_at"], "finished_at": row["finished_at"],
+            "targets": [location] if (location := safe_web_location(row["source_url"])) else [],
+            "counts": {"总计": row["total"], "成功": row["succeeded"], "待核验": row["pending"],
+                       "失败": row["total"] - row["succeeded"] - row["pending"]},
+        } for row in rows]
+
     def recent(self, limit: int = 20) -> Dict[str, object]:
         """返回含两类密码的最近扫描和转存明细。"""
 
@@ -2414,6 +2438,7 @@ class NetdiskWebController:
         self.connector = connector or OfficialBdpanConnector()
         self.password_book_updater = password_book_updater
         self.password_context_updater = password_context_updater
+        self.run_records: RunRecords | None = None
         self._scans: Dict[str, CachedNetdiskScan] = {}
         self._current_task: Optional[NetdiskTransferTask] = None
         self._connector_status_cache: Optional[Dict[str, object]] = None
@@ -2764,6 +2789,8 @@ class NetdiskWebController:
         links: Sequence[DiscoveredNetdiskLink],
         settings: NetdiskSettings,
     ) -> None:
+        location = safe_web_location(scan.website.source_url)
+        run_id = self.run_records.start("/api/netdisk/transfer", run_id=task.task_id, targets=[location] if location else []) if self.run_records else ""
         task.status = "running"
         succeeded = 0
         failed = 0
@@ -2858,6 +2885,8 @@ class NetdiskWebController:
             "cancelled": cancelled,
         }
         task.status = "cancelled" if cancelled else "completed"
+        if self.run_records:
+            self.run_records.finish(run_id, "/api/netdisk/transfer", 200, task.summary)
         task.append(
             {
                 "kind": "completed",

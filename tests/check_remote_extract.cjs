@@ -4,7 +4,7 @@ const path = require("node:path");
 const readline = require("node:readline");
 const { spawn } = require("node:child_process");
 const { chromium } = require("playwright");
-const { openWorkspaceTool, closeWorkspaceTool } = require("./ui_helpers.cjs");
+const { openWorkspaceTool, closeWorkspaceTool, openRunRecordDetails } = require("./ui_helpers.cjs");
 
 async function main() {
   const root = path.resolve(__dirname, "..");
@@ -215,6 +215,7 @@ async function main() {
     await page.waitForFunction(() => document.querySelectorAll("#event-log .archive-result-card").length === 1);
     await page.waitForFunction(() => document.querySelector("#summary-success").textContent === "1");
     assert.equal(await page.locator("#remote-results, #remote-progress").count(), 0, "远端不再保留重复的结果与进度组件");
+    await openRunRecordDetails(page, "extract");
     assert.equal(await page.locator("#event-log button", { hasText: "打开输出目录" }).count(), 0, "远端目录不能交给本机文件管理器打开");
     assert.match(await page.locator("#event-log").innerText(), /解压成功/);
     assert.equal(await page.locator("#log-count-success").innerText(), "1", "远端结果复用公共成功筛选计数");
@@ -234,8 +235,8 @@ async function main() {
     delayedTask = true;
     dropSubmission = true;
     interruptPoll = true;
-    await page.locator("#remote-target-path-add-input").fill("/home/root/草稿目录");
     await closeWorkspaceTool(page);
+    await page.locator("#remote-target-path-add-input").fill("/home/root/草稿目录");
     await page.locator("#start-button").click();
     await page.waitForFunction(() => document.querySelector("#task-state").textContent.includes("连接中断"));
     assert.equal(extractPayload.folders.includes("/home/root/草稿目录"), true, "开始前自动提交路径草稿");
@@ -251,10 +252,15 @@ async function main() {
     await reopened.getByRole("button", { name: "暂停任务", exact: true }).waitFor();
     assert.match(await reopened.locator("#extract-execution-place").textContent(), /root@192\.0\.2\.10/);
     await reopened.setViewportSize({ width: 360, height: 800 });
-    const overflowing = await reopened.locator(".extraction-input-panel .task-actions").evaluate((toolbar) => {
-      return [...toolbar.querySelectorAll("button")].some((button) => button.scrollWidth > button.clientWidth + 1);
+    await reopened.locator('[data-workspace-pane-target="results"]').click();
+    await pauseButton.waitFor({ state: "visible" });
+    const overflowing = await reopened.locator(".extraction-progress-actions").evaluate((toolbar) => {
+      return [...toolbar.querySelectorAll("button")].some((button) => {
+        const { left, right } = button.getBoundingClientRect();
+        return left < 0 || right > innerWidth + 1 || button.scrollWidth > button.clientWidth + 1;
+      });
     });
-    assert.equal(overflowing, false, "窄屏运行时三个主按钮应完整显示");
+    assert.equal(overflowing, false, "窄屏进度页的暂停和停止按钮应完整显示");
     await pauseButton.click();
     await reopened.getByRole("button", { name: "继续任务", exact: true }).waitFor();
     await reopened.waitForFunction(() => document.querySelector("#task-state").textContent === "已暂停");

@@ -10,6 +10,7 @@ import os
 import secrets
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -37,6 +38,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from . import __version__
 from .progress import OperationProgress, ProgressConflict, report_progress, observe_candidates, report_candidate_update
+from .run_records import RunRecords, run_targets
 from .image_preview import ThumbnailRenderer
 from .backend import ArchiveBackend, SevenZipBackend
 from .cleanup import (
@@ -89,6 +91,7 @@ from .models import (
 )
 from .netdisk import (
     NetdiskError,
+    NetdiskHistoryError,
     NetdiskHistoryRepository,
     NetdiskSettingsStore,
     NetdiskWebController,
@@ -873,6 +876,9 @@ class WebTaskController:
         """返回最近的持久化任务和压缩包结果。"""
 
         return self._history.to_mapping(limit)
+
+    def get_run_headers(self, limit: int) -> list[dict]:
+        return self._history.run_headers(limit)
 
     def get_task(self, task_id: str, after_sequence: int = 0) -> Dict[str, Any]:
         with self._lock:
@@ -2225,6 +2231,7 @@ class ToolUnRarHTTPServer(ThreadingHTTPServer):
         remote_controller: Optional[RemoteWebController] = None,
         *,
         fallback_if_port_in_use: bool = False,
+        run_records: Optional[RunRecords] = None,
     ) -> None:
         self.controller = controller
         self.cleanup_controller = cleanup_controller
@@ -2240,6 +2247,7 @@ class ToolUnRarHTTPServer(ThreadingHTTPServer):
         self.local_tools = None
         self.file_analysis = None
         self.operation_progress = OperationProgress()
+        self.run_records = run_records or RunRecords(controller.config_path.parent / "run_records.sqlite3")
         self.ssh_connection_progress = OperationProgress(max_records=24, ttl=90, max_running=12)
         self.nas_runtime = None
         self.native_update = None
@@ -2337,6 +2345,10 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
             if self._require_authorization():
                 self._send_json(HTTPStatus.OK, {"operations": self.server.operation_progress.recent(),
                     "transfer_task_id": self.server.netdisk_controller.active_task_id()})
+            return
+        if parsed.path == "/api/run-records":
+            if self._require_authorization():
+                self._get_run_records(parsed.query)
             return
         if parsed.path.startswith("/api/operation-progress/"):
             if not self._require_authorization():
@@ -2623,8 +2635,11 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
         progress_token = None
         self._progress_id = None
         self._progress_store = self.server.operation_progress
+        self._run_record_id = ""
+        self._run_action = parsed.path
         try:
             if parsed.path == "/api/cleanup/sample":
+                self._run_record_id = self.server.run_records.start(parsed.path)
                 result = self._read_junk_sample()
                 self._send_json(HTTPStatus.OK, result)
                 return
@@ -2648,6 +2663,10 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
                 "/api/folder-tools/scan", "/api/local-tools/scan", "/api/file-analysis/scan", "/api/file-analysis/hash",
             ):
                 self.server.nas_runtime.map_target_paths(data)
+            if parsed.path != "/api/netdisk/transfer":
+                self._run_record_id = self.server.run_records.start(
+                    parsed.path, progress_id=self._progress_id or "", targets=run_targets(parsed.path, data),
+                )
             if parsed.path == SSH_WORKSPACE_API + "/connect":
                 try:
                     port = int(str(data.get("port", 8765)))
@@ -2919,10 +2938,35 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
             print("本地网页请求处理失败：{0}".format(error), file=sys.stderr)
             self._send_error_json(HTTPStatus.INTERNAL_SERVER_ERROR, "本地服务处理失败")
         finally:
+            if self._run_record_id:
+                self.server.run_records.finish(self._run_record_id, self._run_action, 500, {})
             if progress_token is not None:
                 self._progress_store.finish(self._progress_id, 500, {"error": "操作未正常返回结果，请先核对记录，不要重复执行"})
                 self._progress_store.reset(progress_token)
                 self._progress_id = None
+
+    def _get_run_records(self, query: str) -> None:
+        sources = (self.server.run_records.recent, self.server.controller.get_run_headers,
+                   self.server.netdisk_controller.history.transfer_run_headers)
+        try:
+            limit = max(1, min(int(parse_qs(query).get("limit", ["60"])[0]), 200))
+        except ValueError:
+            self._send_error_json(HTTPStatus.BAD_REQUEST, "运行记录数量无效")
+            return
+        records = {}
+        partial = False
+        for read in sources:
+            try:
+                for item in read(limit + 1):
+                    records.setdefault(item["id"], item)
+            except (sqlite3.Error, ExtractionHistoryError, NetdiskHistoryError):
+                partial = True
+        ordered = sorted(records.values(), key=lambda item: (item["started_at"], item["id"]), reverse=True)
+        for item in ordered[:limit]:
+            progress_id = item.pop("progress_id", "")
+            if progress_id:
+                item["progress"] = self.server.operation_progress.running_summary(progress_id)
+        self._send_json(HTTPStatus.OK, {"runs": ordered[:limit], "has_more": len(ordered) > limit, "partial": partial})
 
     def _forward_workspace(self, path: str, query: str) -> None:
         matched = PROXY_PATH.fullmatch(path)
@@ -3134,6 +3178,9 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
         if getattr(self, "_progress_id", None):
             # 先保存终态；即使响应连接断开，页面也能读取结果，不能重放清理请求。
             self._progress_store.finish(self._progress_id, int(status), payload)
+        if getattr(self, "_run_record_id", ""):
+            self.server.run_records.finish(self._run_record_id, self._run_action, int(status), payload)
+            self._run_record_id = ""
         self._send_bytes(status, content, "application/json; charset=utf-8")
 
     def _send_bytes(
@@ -3262,6 +3309,7 @@ def create_web_server(
         # 无法读取统计时，解压任务仍会按原顺序尝试密码。
         pass
     journal = OperationJournal(config_directory / "file_operations.sqlite3")
+    run_records = RunRecords(config_directory / "run_records.sqlite3")
     active_junk_library = junk_library or JunkLibrary(
         database_path=config_directory / "junk_library.sqlite3",
         default_quarantine=config_directory / "junk_files",
@@ -3286,6 +3334,7 @@ def create_web_server(
         )
     else:
         active_netdisk_controller = netdisk_controller
+    active_netdisk_controller.run_records = run_records
     account_managed_paths = (
         active_netdisk_controller.account_store.managed_paths()
         if active_netdisk_controller.account_store is not None
@@ -3303,6 +3352,7 @@ def create_web_server(
             *controller.password_statistics_paths(),
             *controller.queue.managed_paths(),
             *journal.managed_paths(),
+            *run_records.managed_paths(),
             config_directory / "backups",
             config_directory / "backup_settings.json",
             config_directory / "pending_restore.json",
@@ -3330,6 +3380,7 @@ def create_web_server(
         settings_provider=controller.get_settings_model,
         start_archives=start_monitored_archives,
         start_worker=False,
+        run_records=run_records,
         managed_paths=(
             *nas_managed,
             *config.managed_paths(),
@@ -3337,6 +3388,7 @@ def create_web_server(
             *controller.password_statistics_paths(),
             *controller.queue.managed_paths(),
             *journal.managed_paths(),
+            *run_records.managed_paths(),
             config_directory / "backups",
             *active_junk_library.managed_paths(),
             *active_netdisk_controller.history.managed_paths(),
@@ -3353,7 +3405,7 @@ def create_web_server(
     )
     active_folder_tools = folder_tool_service or FolderToolService(journal=journal)
     local_tools = LocalFileTools(journal, active_junk_library.get_quarantine_directory,
-                                excluded=(*nas_managed, *config.managed_paths(), *journal.managed_paths(), *controller.queue.managed_paths(), *controller.password_statistics_paths(),
+                                excluded=(*nas_managed, *config.managed_paths(), *journal.managed_paths(), *run_records.managed_paths(), *controller.queue.managed_paths(), *controller.password_statistics_paths(),
                                           *active_history.managed_paths(), *active_monitor_repository.managed_paths(), *active_junk_library.managed_paths(),
                                           *active_netdisk_controller.history.managed_paths(), *account_managed_paths,
                                           config_directory / "backups", settings.password_file,
@@ -3375,6 +3427,7 @@ def create_web_server(
             session_token,
             remote_controller,
             fallback_if_port_in_use=fallback_if_port_in_use,
+            run_records=run_records,
         )
         server.local_tools = local_tools
         server.nas_runtime = nas_runtime

@@ -64,6 +64,27 @@ async function main() {
       fs.mkdirSync(output, { recursive: true });
       await panel.screenshot({ path: path.join(output, `operation-progress-${width}.png`) });
     }
+    // 清理预览、执行记录和文件工具共享入口，刷新后仍能按类型查看。
+    await page.evaluate((target) => api("/api/file-analysis/scan", { method: "POST", body: JSON.stringify({ target_paths: [target] }) }), data.target);
+    const openRecords = page.locator("#workspace-run-records-button");
+    await openRecords.click();
+    const recordList = page.locator("#run-record-list");
+    await recordList.getByText("分析目录空间", { exact: true }).waitFor();
+    await recordList.getByText("扫描垃圾文件", { exact: true }).waitFor();
+    await recordList.getByText("清理选中项", { exact: true }).waitFor();
+    await page.locator("#run-record-category").selectOption("cleanup");
+    assert.equal(await recordList.locator(".run-record-item").count(), 2);
+    await page.locator("#run-record-search").fill("清理选中项");
+    assert.equal(await recordList.locator(".run-record-item").count(), 1);
+    await page.locator("#workspace-tool-close").focus();
+    await page.keyboard.press("Escape");
+    assert.equal(await openRecords.evaluate((element) => element === document.activeElement), true);
+    await page.reload();
+    await page.waitForFunction(() => applicationStarted);
+    await openRecords.click();
+    await recordList.getByText("分析目录空间", { exact: true }).waitFor();
+    assert.equal(await page.locator("#workspace-run-records").evaluate((element) => element.scrollWidth <= element.clientWidth + 1), true);
+    await page.locator("#workspace-tool-dialog").screenshot({ path: path.join(root, "build/ui-check/run-records-360.png") });
     assert.deepEqual(errors, []);
     console.log("实时进度、未知总量、有界阶段百分比、只读轮询、断线结果恢复、清理只执行一次及四种尺寸检查通过");
   } finally {

@@ -89,7 +89,7 @@ window.WorkspaceActivity = (() => {
   }
 
   function updateTransfer(detail = "") {
-    setEntry("netdisk-task-log", "netdisk", "网盘转存", detail);
+    setEntry("netdisk-task-title", "netdisk", "网盘转存", detail);
   }
 
   async function restore() {
@@ -102,7 +102,7 @@ window.WorkspaceActivity = (() => {
     if (data.transfer_task_id) {
       seen.add("netdisk-scan-progress");
       followNetdiskTask(data.transfer_task_id);
-      active = ["netdisk", "netdisk-task-log"];
+      active = ["netdisk", "netdisk-task-title"];
     }
     for (const item of data.operations || []) {
       const mode = modes[item.kind];

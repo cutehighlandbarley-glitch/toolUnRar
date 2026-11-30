@@ -1108,6 +1108,38 @@ class LocalWebServerTests(unittest.TestCase):
         _, _, scan = self.request("/api/cleanup/scan", method="POST", payload=payload)
         self.assertEqual(scan["download_protected_count"], 1)
 
+    def test_run_records_share_one_feed_and_survive_reopening(self) -> None:
+        from tool_unrar.run_records import RunRecords
+
+        root = self.root / "运行记录测试"
+        root.mkdir()
+        (root / "正文.txt").write_text("文件分析测试", encoding="utf-8")
+        self.request("/api/file-analysis/scan", "POST", {"target_paths": [str(root)]})
+        self.request("/api/cleanup/scan", "POST", {"target_paths": [str(root)]})
+        _, _, scan = self.request("/api/netdisk/scan", "POST", {"url": "https://example.test/demo?token=sample"})
+        _, _, transfer = self.request("/api/netdisk/transfer", "POST", {
+            "scan_id": scan["scan_id"], "item_ids": [link["id"] for link in scan["links"]],
+        })
+        _, _, extraction = self.request("/api/start", "POST", {"target_paths": [str(self.archive)]})
+        for _ in range(50):
+            runs = self.request("/api/run-records")[2]["runs"]
+            by_id = {item["id"]: item for item in runs}
+            if all(by_id.get(job["task_id"], {}).get("state") == "completed" for job in (extraction, transfer)):
+                break
+            time.sleep(.04)
+        self.assertEqual({item["category"] for item in runs}, {"extract", "netdisk", "cleanup", "tools"})
+        self.assertEqual(by_id[extraction["task_id"]]["counts"]["成功"], 1)
+        self.assertEqual(by_id[transfer["task_id"]]["counts"]["成功"], 1)
+        self.assertEqual(sum(item["id"] == transfer["task_id"] for item in runs), 1)
+        logs = RunRecords(self.root / "run_records.sqlite3").recent(20)
+        self.assertTrue(any(item["label"] == "分析目录空间" and item["counts"]["文件"] == 1 for item in logs))
+        summary = json.dumps(runs)
+        for private_value in ("archive-secret", "B2c3", "token=sample"):
+            self.assertNotIn(private_value, summary)
+        with self.assertRaises(HTTPError) as denied:
+            self.request("/api/run-records", authorized=False)
+        self.assertEqual(denied.exception.code, 403)
+
     def test_live_operation_progress_and_duplicate_request_guard(self) -> None:
         from tool_unrar.progress import report_progress
 

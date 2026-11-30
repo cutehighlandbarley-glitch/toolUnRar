@@ -69,8 +69,8 @@ async function main() {
       return readSettings();
     });
     const specs = {
-      extract: { input: ".extraction-input-panel", panels: ["[data-workspace-records=extract] > .task-panel"], lists: ["#event-log"], button: "#start-button" },
-      netdisk: { input: ".netdisk-scan-panel", panels: [".netdisk-scan-panel", ".netdisk-task-panel"], lists: ["#netdisk-link-list", "#netdisk-task-log"], button: "#netdisk-scan-button" },
+      extract: { input: ".extraction-input-panel", panels: ["[data-workspace-records=extract] > .task-panel"], lists: [], button: "#start-button" },
+      netdisk: { input: ".netdisk-scan-panel", panels: [".netdisk-scan-panel", ".netdisk-task-panel"], lists: ["#netdisk-link-list"], button: "#netdisk-scan-button" },
       tools: { input: ".folder-tools-workspace > .configuration-panel", panels: [".folder-tool-results"], lists: ["#folder-tool-list"], button: "#folder-tool-scan" },
     };
     const settle = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))));
@@ -100,7 +100,6 @@ async function main() {
           if (width > 1100 && (height >= 800 || desktop)) {
             assert.ok(metrics.panels.every((box) => box.bottom <= height + 1), `${label} 操作与结果应同屏：${JSON.stringify(metrics)}`);
             assert.ok(metrics.lists.every((box) => box.height >= (height <= 820 ? 198 : 218) && box.bottom <= height), `${label} 列表必须保留阅读空间`);
-            if (desktop && height === 1080 && name === "extract") assert.ok(metrics.lists[0].height > 460, "运行中的日志也应利用大窗口空间，不能被旧固定上限限制");
           }
           if (width > 1100) {
             const panelHeight = await page.locator(spec.panels[0]).evaluate((node) => node.getBoundingClientRect().height);
@@ -130,7 +129,7 @@ async function main() {
     await page.evaluate(() => { switchFeature("netdisk"); scrollTo(0, 0); });
     await settle();
     assert.equal(await page.locator(".netdisk-side-column").count(), 0);
-    assert.equal(await page.locator("[data-workspace-records=netdisk] > details").count(), 2);
+    assert.equal(await page.locator("#workspace-run-records .netdisk-history").count(), 2);
     await page.locator(".netdisk-page-details > summary").press("Enter");
     assert.equal(await page.locator("#netdisk-page-meta").isVisible(), true);
     await page.locator(".netdisk-page-details > summary").press("Enter");
@@ -144,7 +143,7 @@ async function main() {
     assert.equal(await page.locator(".folder-tool-checkbox:checked").count(), selected);
     await page.locator("#workspace-records-mode").selectOption("netdisk");
     assert.equal(await page.locator("#workspace-mode").inputValue(), "tools");
-    assert.equal(await page.locator("#workspace-records #netdisk-task-log").isVisible(), true);
+    assert.equal(await page.locator("#workspace-records #netdisk-task-title").isVisible(), true);
     await page.locator("#workspace-records-mode").selectOption("");
     assert.equal(await page.locator(".folder-tool-checkbox:checked").count(), selected);
     assert.deepEqual(await page.evaluate(() => readSettings()), before);

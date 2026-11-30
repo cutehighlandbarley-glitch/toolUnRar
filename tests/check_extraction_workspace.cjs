@@ -5,7 +5,7 @@ const path = require("node:path");
 const readline = require("node:readline");
 const { spawn } = require("node:child_process");
 const { chromium } = require("playwright");
-const { openWorkspaceTool } = require("./ui_helpers.cjs");
+const { openWorkspaceTool, openRunRecordDetails, closeWorkspaceTool } = require("./ui_helpers.cjs");
 
 async function main() {
   const root = path.resolve(__dirname, "..");
@@ -61,7 +61,7 @@ async function main() {
         return {
           left: rectangle(".extraction-input-panel"), right: rectangle("#workspace-records"),
           more: rectangle("#workspace-more-button"),
-          controls: Object.fromEntries(["#start-button", "#target-path", "#target-path-add-input", "#target-path-editor .extension-add-button", "#target-path-editor .picker-button", "#progress-label", "#summary-total", "#summary-success", "#summary-failed", "#event-log"].map((selector) => [selector, rectangle(selector)])),
+          controls: Object.fromEntries(["#start-button", "#target-path", "#target-path-add-input", "#target-path-editor .extension-add-button", "#target-path-editor .picker-button", "#progress-label", "#summary-total", "#summary-success", "#summary-failed"].map((selector) => [selector, rectangle(selector)])),
           overflow: document.documentElement.scrollWidth > innerWidth + 1,
         };
       });
@@ -78,7 +78,7 @@ async function main() {
       await page.screenshot({ path: path.join(output, `extraction-workspace-${viewport.width}.png`) });
     }
 
-    // 运行期间仍保持同一布局，长日志只在右侧区域内部滚动。
+    // 程序运行时的详细日志在统一入口内独立滚动。
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const more = page.locator("#workspace-more-button");
@@ -88,7 +88,7 @@ async function main() {
     await openWorkspaceTool(page, "extraction-settings-panel");
     await page.locator("#password-quick-add-input").fill("切换工具时保留的草稿");
     const logHeight = await page.locator("#event-log").evaluate((node) => node.clientHeight);
-    for (const id of ["extraction-queue-panel", "extraction-history-panel", "monitor-settings-panel", "extraction-settings-panel"]) {
+    for (const id of ["extraction-queue-panel", "monitor-settings-panel", "extraction-settings-panel"]) {
       await openWorkspaceTool(page, id);
       assert.equal(await page.locator("[data-extraction-tool-panel]:visible").count(), 1);
       assert.equal(await page.locator(`#workspace-tool-dialog #${id}`).isVisible(), true);
@@ -118,11 +118,13 @@ async function main() {
     });
     assert.equal(await page.locator("#start-button").isDisabled(), true);
     assert.equal(await page.locator("#cancel-button").isEnabled(), true);
-    const log = await page.locator("#event-log").evaluate((element) => ({ bottom: element.getBoundingClientRect().bottom, scroll: element.scrollHeight, height: element.clientHeight }));
-    assert.ok(log.bottom <= 800 && log.scroll > log.height, "运行记录在首屏内独立滚动");
+    await openRunRecordDetails(page, "extract");
+    const log = await page.locator("#event-log").evaluate((element) => ({ scroll: element.scrollHeight, height: element.clientHeight }));
+    assert.ok(log.height > 0 && log.scroll > log.height, "运行记录在弹窗内独立滚动");
     await page.locator('[data-log-filter="failed"]').click();
     assert.ok((await page.locator("#event-log").textContent()).includes("未找到匹配密码"));
     await page.screenshot({ path: path.join(output, "extraction-workspace-running.png") });
+    await closeWorkspaceTool(page);
     await page.evaluate(() => { setRunning(false); setTaskState("等待开始", "idle"); clearLog(); });
     assert.deepEqual(await page.evaluate(() => readSettings()), settings, "切换布局、筛选日志不能修改配置");
 

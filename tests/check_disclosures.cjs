@@ -37,7 +37,7 @@ async function main() {
     const output = path.join(root, "build/ui-check");
     fs.mkdirSync(output, { recursive: true });
     const expected = {
-      extract: ["extraction-settings-panel", "extraction-queue-panel", "monitor-settings-panel", "extraction-history-panel"],
+      extract: ["extraction-settings-panel", "extraction-queue-panel", "monitor-settings-panel"],
       cleanup: ["cleanup-detection-settings", "junk-library-panel"],
       netdisk: ["netdisk-connection-panel"],
       tools: ["folder-processing-settings"],

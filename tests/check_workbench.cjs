@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const readline = require("node:readline");
 const { spawn } = require("node:child_process");
 const { chromium } = require("playwright");
-const { expandSecondaryPanels, openWorkspaceTool } = require("./ui_helpers.cjs");
+const { expandSecondaryPanels, openWorkspaceTool, openRunRecordDetails, closeWorkspaceTool } = require("./ui_helpers.cjs");
 
 async function layout(page) {
   const problems = await page.evaluate(() => {
@@ -86,9 +86,11 @@ async function main() {
     await page.locator("#local-tools-apply").click();
     await page.waitForFunction(() => !workbench.busy && workbench.scan === null);
     assert.match(await page.locator("#local-tools-summary").textContent(), /完成 1 项，失败 0 项/);
-    await page.locator("#workspace-records .workbench-details:has(#local-history-list) > summary").click();
+    await openRunRecordDetails(page, "tools");
+    await page.locator("#workspace-run-records .workbench-details:has(#local-history-list) > summary").click();
     await page.locator("#local-history-list button").first().click();
     await page.waitForFunction(() => document.querySelector("#local-history-list").textContent.includes("已撤销"));
+    await closeWorkspaceTool(page);
     await page.locator('[data-workspace-pane-target="input"]').click();
     await page.locator("#local-tools-mode").selectOption("rename");
     assert.equal(await page.locator("#local-rename-fields").isVisible(), true);

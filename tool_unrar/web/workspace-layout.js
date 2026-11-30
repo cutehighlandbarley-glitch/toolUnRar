@@ -6,6 +6,7 @@ const WorkspaceLayout = (() => {
   const splitViewport = window.matchMedia("(min-width: 960px)");
   const byId = (id) => document.getElementById(id);
   const toolsTrigger = byId("workspace-more-button");
+  const runRecordsTrigger = byId("workspace-run-records-button");
   const toolsDialog = byId("workspace-tool-dialog");
   const toolsMenu = byId("workspace-tool-menu");
   const toolsContent = byId("workspace-tool-content");
@@ -107,26 +108,27 @@ const WorkspaceLayout = (() => {
     const netdisk = document.querySelector(".netdisk-task-panel");
 
     records("extract").append(extract);
-    extract.querySelector(".live-log-section").before(document.getElementById("monitor-progress"));
-    records("extract").append(document.querySelector(".monitor-events:has(#monitor-event-list)"));
+    extract.append(byId("monitor-progress"));
 
     records("cleanup").append(cleanup);
     const logPanel = document.getElementById("library-logs-panel");
-    const cleanupLog = document.createElement("details");
-    cleanupLog.className = "workspace-record-disclosure";
-    const summary = document.createElement("summary");
     const count = document.createElement("span");
     count.id = "library-log-tab-count";
-    summary.append("清理记录 ", count);
-    cleanupLog.append(summary, logPanel);
-    records("cleanup").append(cleanupLog, document.querySelector(".quarantine-management-logs"));
+    logPanel.querySelector("h3").append(" ", count);
 
     records("tools").append(tools, byId("batch-tools-panel"), byId("file-analysis-panel"));
-    records("tools").append(document.getElementById("local-history-list").closest("details"));
 
     records("netdisk").append(netdisk);
-    netdisk.querySelector(".netdisk-record-heading").before(document.getElementById("netdisk-scan-progress"));
-    records("netdisk").append(...netdisk.querySelectorAll(":scope > .netdisk-history"));
+    netdisk.querySelector(".netdisk-task-summary").before(byId("netdisk-scan-progress"));
+    const history = byId("extraction-history-panel");
+    history.hidden = false;
+    WorkspaceRunRecords.addDetails("extract", "解压过程与逐文件结果", extract.querySelector(".live-log-section"), history);
+    WorkspaceRunRecords.addDetails("cleanup", "清理明细与恢复记录", logPanel, document.querySelector(".quarantine-management-logs"));
+    WorkspaceRunRecords.addDetails("netdisk", "转存明细与网页解析历史",
+      netdisk.querySelector(".netdisk-record-heading"), byId("netdisk-refresh-history-button"), byId("netdisk-task-log"),
+      ...netdisk.querySelectorAll(":scope > .netdisk-history"));
+    WorkspaceRunRecords.addDetails("tools", "文件整理明细与撤销", byId("local-history-list").closest("details"));
+    WorkspaceRunRecords.addDetails("monitor", "文件夹监控事件", document.querySelector(".monitor-events:has(#monitor-event-list)"));
 
     document.querySelector(".netdisk-side-column").remove();
   }
@@ -216,15 +218,16 @@ const WorkspaceLayout = (() => {
     registerTool("extract", byId("extraction-settings-panel"), "密码与解压设置", "密码本、后缀和输出选项");
     registerTool("extract", byId("extraction-queue-panel"), "任务队列", "追加目录或继续未完成任务", "queue-entry-count");
     registerTool("extract", byId("monitor-settings-panel"), "文件夹监控", "检查新压缩包并设置自动处理", "monitor-entry-state");
-    registerTool("extract", byId("extraction-history-panel"), "解压历史", "查找以往任务和失败记录");
     registerTool("extract", byId("remote-section"));
     registerTool("cleanup", cleanup, "识别设置", "样本、下载识别和名称规则");
     registerTool("cleanup", library, "垃圾样本库", "学习样本和设置垃圾文件夹");
     registerTool("netdisk", netdisk, "百度网盘连接", "OAuth 授权和连接设置");
     registerTool("tools", folder, "命名与冲突设置", "设置上移命名和同名处理");
+    registerTool("records", byId("workspace-run-records"));
 
     byId("workspace-browser").before(pickerAnchor);
     toolsTrigger.addEventListener("click", () => showTools(document.body.dataset.activeFeature || "extract"));
+    runRecordsTrigger.addEventListener("click", () => reveal(byId("workspace-run-records")));
     toolsBack.addEventListener("click", () => showTools(toolsDialog.dataset.feature));
     byId("workspace-tool-close").addEventListener("click", closeTools);
     toolsDialog.addEventListener("cancel", (event) => {
@@ -250,16 +253,18 @@ const WorkspaceLayout = (() => {
 
   function openTools(feature) {
     toolsDialog.dataset.feature = feature;
+    toolsTrigger.setAttribute("aria-expanded", String(feature !== "records"));
+    runRecordsTrigger.setAttribute("aria-expanded", String(feature === "records"));
     if (toolsDialog.open) return;
     focusBeforeTools = document.activeElement;
     NasIntegration.closeBrowser();
     toolsDialog.showModal();
-    toolsTrigger.setAttribute("aria-expanded", "true");
   }
 
   function showTools(feature) {
     const previous = activeTool && tools.get(activeTool).button;
     NasIntegration.closeBrowser();
+    WorkspaceRunRecords.close();
     if (activeTool) activeTool.hidden = true;
     activeTool = null;
     toolsContent.hidden = true;
@@ -279,18 +284,20 @@ const WorkspaceLayout = (() => {
     const { feature, title } = tools.get(panel);
     if (activeTool !== panel) {
       NasIntegration.closeBrowser();
+      if (feature !== "records") WorkspaceRunRecords.close();
       if (activeTool) activeTool.hidden = true;
       activeTool = panel;
       panel.hidden = false;
       toolsContent.hidden = false;
       toolsMenu.hidden = true;
       toolsTitle.hidden = true;
-      toolsBack.hidden = false;
+      toolsBack.hidden = feature === "records";
       toolsDialog.dataset.view = "detail";
       toolsDialog.setAttribute("aria-labelledby", title.id);
       openTools(feature);
       toolsDialog.querySelector(".workspace-tool-dialog-scroll").scrollTop = 0;
       title.focus({ preventScroll: true });
+      if (feature === "records") WorkspaceRunRecords.open();
     }
   }
 
@@ -298,9 +305,11 @@ const WorkspaceLayout = (() => {
     if (!toolsDialog.open) return;
     NasIntegration.closeBrowser();
     toolsDialog.close();
+    WorkspaceRunRecords.close();
     if (activeTool) activeTool.hidden = true;
     activeTool = null;
     toolsTrigger.setAttribute("aria-expanded", "false");
+    runRecordsTrigger.setAttribute("aria-expanded", "false");
     if (toolsFeedback.firstElementChild) byId("toast-region").replaceChildren(...toolsFeedback.children);
     const original = focusBeforeTools;
     focusBeforeTools = null;
@@ -422,11 +431,9 @@ const WorkspaceLayout = (() => {
     splitViewport.addEventListener("change", placeCompactActions);
     paneButtons.forEach((button) => button.addEventListener("click", () => showPane(button.dataset.workspacePaneTarget)));
     registerPanel('[data-workspace-records="cleanup"]', ".cleanup-results-panel", "#cleanup-candidate-list");
-    registerPanel('[data-workspace-records="extract"]', ".task-panel", "#event-log");
     registerPanel('[data-workspace-records="tools"]', ".folder-tool-results", "#folder-tool-list");
     registerPanel('[data-workspace-records="tools"]', "#batch-tools-panel", "#local-tools-preview");
     registerPanel(".netdisk-workspace", ".netdisk-scan-panel", "#netdisk-link-list");
-    registerPanel('[data-workspace-records="netdisk"]', ".netdisk-task-panel", "#netdisk-task-log");
     observeViewport();
     refreshViewport();
   }

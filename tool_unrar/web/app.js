@@ -3762,7 +3762,7 @@ async function pollNetdiskTask() {
     if (["completed", "cancelled", "error"].includes(task.status)) {
       stopNetdiskPolling();
       netdiskTaskId = "";
-      WorkspaceActivity.finish("netdisk-task-log", "netdisk", "网盘转存",
+      WorkspaceActivity.finish("netdisk-task-title", "netdisk", "网盘转存",
         task.status === "cancelled" ? "已停止" : task.status === "error" ? "任务异常" : "转存结束");
       netdiskBusy = false;
       elements.netdiskCancelButton.disabled = true;
@@ -3789,7 +3789,7 @@ async function pollNetdiskTask() {
     }
     stopNetdiskPolling();
     netdiskTaskId = "";
-    WorkspaceActivity.finish("netdisk-task-log", "netdisk", "网盘转存", "进度读取失败");
+    WorkspaceActivity.finish("netdisk-task-title", "netdisk", "网盘转存", "进度读取失败");
     netdiskBusy = false;
     elements.netdiskCancelButton.disabled = true;
     elements.netdiskTransferButton.textContent = "转存选中链接";

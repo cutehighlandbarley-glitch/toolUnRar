@@ -5,7 +5,7 @@ const path = require("node:path");
 const readline = require("node:readline");
 const { spawn } = require("node:child_process");
 const { chromium } = require("playwright");
-const { expandSecondaryPanels, openWorkspaceTool, closeWorkspaceTool } = require("./ui_helpers.cjs");
+const { expandSecondaryPanels, openWorkspaceTool, closeWorkspaceTool, openRunRecordDetails } = require("./ui_helpers.cjs");
 
 async function main() {
   const root = path.resolve(__dirname, "..");
@@ -84,13 +84,15 @@ async function main() {
     assert.equal(fs.existsSync(path.join(destination, "空子目录")), true);
     assert.equal(fs.existsSync(data.single), true, "未选择的文件必须保留");
     assert.equal(fs.existsSync(path.join(data.closed, "关闭内容", "一.txt")), true);
-    await page.evaluate(() => document.querySelector("#local-history-list").closest("details").open = true);
+    await openRunRecordDetails(page, "tools");
+    await page.locator(".workbench-details:has(#local-history-list) > summary").click();
     await page.locator("#local-history-refresh").click();
     await page.waitForFunction(() => document.querySelector("#local-history-list").textContent.includes("唯一子文件夹上移"));
     await page.locator("#local-history-list .local-undo-button").click();
     await page.waitForFunction(() => document.querySelector("#local-history-list").textContent.includes("已撤销"));
     assert.equal(fs.readFileSync(path.join(data.child, "二.txt"), "utf8"), "two");
     assert.equal(fs.existsSync(destination), false);
+    await closeWorkspaceTool(page);
 
     for (const [label, original, final] of [
       ["子文件夹 · 多文件.v2", data.deep, path.join(data.target, "多文件.v2")],
@@ -103,12 +105,14 @@ async function main() {
       await page.waitForFunction(() => !folderToolBusy && elements.folderToolState.textContent === "整理完成");
       assert.equal(fs.existsSync(original), false);
       assert.equal(fs.existsSync(final), true, "一次执行必须到达最终位置");
+      await openRunRecordDetails(page, "tools");
       await page.locator("#local-history-refresh").click();
       await page.waitForFunction(() => document.querySelectorAll("#local-history-list .local-undo-button").length === 1);
       await page.locator("#local-history-list .local-undo-button").click();
       await page.waitForFunction(() => document.querySelectorAll("#local-history-list .local-undo-button").length === 0);
       assert.equal(fs.existsSync(original), true, "一次撤销必须还原所有嵌套层级");
       assert.equal(fs.existsSync(final), false);
+      await closeWorkspaceTool(page);
     }
 
     await scan();

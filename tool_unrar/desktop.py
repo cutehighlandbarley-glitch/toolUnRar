@@ -353,8 +353,8 @@ def run_desktop(
                                     editor.list.querySelectorAll('input[role="switch"]').length === editor.values.length),
                                 extraction_split_workspace: Boolean(document.querySelector('.extraction-input-panel #start-button')) &&
                                     Boolean(document.querySelector('.extraction-input-panel #target-path')) &&
-                                    Boolean(document.querySelector('#workspace-records #event-log')) &&
-                                    document.querySelectorAll('[data-extraction-tool-panel]').length === 4,
+                                    Boolean(document.querySelector('#workspace-run-records #event-log')) &&
+                                    document.querySelectorAll('[data-extraction-tool-panel]').length === 3,
                                 compact_help_available: document.querySelector('#workspace-navigation > summary')?.textContent.trim() === '!' &&
                                     Boolean(document.querySelector('.brand-lockup #workspace-navigation')) &&
                                     !document.getElementById('workspace-navigation').open,
@@ -400,9 +400,9 @@ def run_desktop(
                             checks.remote_shared_workspace_available = Boolean(window.RemoteExtraction) &&
                                 Boolean(document.querySelector('#workspace-tool-dialog #remote-section')) &&
                                 !document.getElementById('remote-progress') && !document.getElementById('remote-results');
-                            checks.shared_workspace_layout_available = document.querySelectorAll('.viewport-fit-panel').length === 6 &&
+                            checks.shared_workspace_layout_available = document.querySelectorAll('.viewport-fit-panel').length === 4 &&
                                 document.querySelectorAll('#workspace-records [data-workspace-records]').length === 4 &&
-                                Boolean(document.querySelector('#workspace-records #local-history-list')) &&
+                                Boolean(document.querySelector('#workspace-run-records #local-history-list')) &&
                                 Boolean(document.querySelector('#workspace-records #batch-tools-panel')) &&
                                 document.getElementById('folder-tool-naming').form?.id === 'folder-tool-form';
                             checks.interaction_tools_available = cleanupResults instanceof CleanupResultsView &&

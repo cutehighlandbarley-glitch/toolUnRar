@@ -398,6 +398,24 @@ class ExtractionHistory:
             completed_at=str(row["completed_at"]),
         )
 
+    def run_headers(self, limit: int) -> list[dict]:
+        """运行记录列表只读取任务摘要，压缩包明细仍按原方式加载。"""
+
+        try:
+            with self._lock, self._session() as connection:
+                rows = connection.execute("SELECT * FROM extraction_runs ORDER BY started_at DESC, rowid DESC LIMIT ?", (limit,)).fetchall()
+        except sqlite3.Error as error:
+            raise ExtractionHistoryError("无法读取解压任务摘要") from error
+        return [{
+            "id": row["run_id"], "category": "extract", "label": "远端解压" if row["execution_host"] else "批量解压",
+            "state": "failed" if row["status"] == "error" else
+                     "warning" if row["status"] == "completed" and row["failed"] else row["status"],
+            "started_at": row["started_at"], "finished_at": row["finished_at"],
+            "targets": list(_text_list(row["target_paths_json"])),
+            "counts": {"总计": row["total"], "成功": row["succeeded"], "失败": row["failed"]},
+            "message": row["error"], "execution_host": row["execution_host"],
+        } for row in rows]
+
     def recent_runs(self, limit: int = 12) -> Tuple[ExtractionRunRecord, ...]:
         """读取最近任务及其文件结果，数据库中的完整记录不会被删除。"""
 

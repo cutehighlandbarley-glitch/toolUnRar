@@ -141,6 +141,15 @@ class OperationProgress:
                 if record["state"] == "running" or now - record["finished"] <= self.ttl
             ]
 
+    def running_summary(self, operation_id: str) -> dict[str, Any] | None:
+        """只读取进度摘要，避免为总记录列表重复读取扫描候选。"""
+
+        with self._lock:
+            value = self._records.get(operation_id)
+            if not value or value["state"] != "running":
+                return None
+            return {key: value[key] for key in ("stage", "current", "total", "path", "unit", "detail")}
+
     def snapshot(self, operation_id: str, after: int = 0) -> dict[str, Any]:
         """按游标返回至多 256 个合并更新，不反复传输整个候选列表。"""
 
