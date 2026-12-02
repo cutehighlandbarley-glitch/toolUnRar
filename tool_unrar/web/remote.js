@@ -500,7 +500,7 @@
       appendLog(message, failed ? "error" : "info", { label: "远端任务结束" });
       if (!elements.archiveScanDetail.hidden) elements.progressLabel.textContent = cancelled ? "扫描已停止" : "扫描未完成";
       finishTask();
-      WorkspaceActivity.finish("task-title", "extract", "批量解压", elements.taskState.textContent);
+      WorkspaceActivity.finish("task-title");
       await Promise.allSettled([loadExtractionHistory(), loadPasswordStatistics()]);
     } catch (error) {
       if (remote.taskId !== taskId) return;

@@ -2946,18 +2946,26 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
                 self._progress_id = None
 
     def _get_run_records(self, query: str) -> None:
-        sources = (self.server.run_records.recent, self.server.controller.get_run_headers,
-                   self.server.netdisk_controller.history.transfer_run_headers)
+        params = parse_qs(query)
+        scope = params.get("scope", [""])[0]
+        if scope not in ("", "extract", "cleanup", "netdisk", "tools", "flatten", "batch", "analysis"):
+            self._send_error_json(HTTPStatus.BAD_REQUEST, "运行记录类型无效")
+            return
         try:
-            limit = max(1, min(int(parse_qs(query).get("limit", ["60"])[0]), 200))
+            limit = max(1, min(int(params.get("limit", ["60"])[0]), 200))
         except ValueError:
             self._send_error_json(HTTPStatus.BAD_REQUEST, "运行记录数量无效")
             return
         records = {}
         partial = False
-        for read in sources:
+        sources = [(self.server.run_records.recent, (limit + 1, scope))]
+        if scope in ("", "extract"):
+            sources.append((self.server.controller.get_run_headers, (limit + 1,)))
+        if scope in ("", "netdisk"):
+            sources.append((self.server.netdisk_controller.history.transfer_run_headers, (limit + 1,)))
+        for read, args in sources:
             try:
-                for item in read(limit + 1):
+                for item in read(*args):
                     records.setdefault(item["id"], item)
             except (sqlite3.Error, ExtractionHistoryError, NetdiskHistoryError):
                 partial = True

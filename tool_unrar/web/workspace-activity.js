@@ -1,10 +1,7 @@
 // 各种任务共用任务栏。接回时只读取原任务，仍由原功能渲染具体结果。
 window.WorkspaceActivity = (() => {
   const strip = document.getElementById("workspace-activity");
-  const recordMode = document.getElementById("workspace-records-mode");
-  const recordViews = [...document.querySelectorAll("[data-workspace-records]")];
   const entries = new Map();
-  let latestResult = "";
   const modes = {
     "/api/cleanup/scan": ["cleanup", "cleanup-progress", "扫描垃圾文件", (id) => scanCleanup(false, id)],
     "/api/cleanup/clean": ["cleanup", "cleanup-progress", "清理选中项", (id) => cleanSelected(id)],
@@ -19,25 +16,7 @@ window.WorkspaceActivity = (() => {
   };
   let supported = true;
 
-  function showRecords(feature = "") {
-    recordMode.value = feature;
-    const current = activeFeatureName();
-    for (const view of recordViews) {
-      const name = view.dataset.workspaceRecords;
-      view.hidden = name !== (recordMode.value || current);
-      view.toggleAttribute("data-other-task", name !== current);
-    }
-    WorkspaceLayout.refreshViewport();
-  }
-
-  function readRecords(feature) {
-    showRecords(feature);
-    if (feature && applicationStarted) ensureFeatureLoaded(feature).catch((error) => toast(error.message, "error"));
-  }
-
-  recordMode.addEventListener("change", () => readRecords(recordMode.value));
-
-  function setEntry(panelId, feature, label, detail, state = "running") {
+  function setEntry(panelId, feature, label, detail) {
     let button = entries.get(panelId);
     if (!detail) {
       button?.remove();
@@ -49,13 +28,12 @@ window.WorkspaceActivity = (() => {
         button.className = "workspace-activity-item";
         button.append(document.createElement("strong"), document.createElement("small"));
         button.addEventListener("click", () => {
-          readRecords(feature === activeFeatureName() ? "" : feature);
+          if (feature !== activeFeatureName()) switchFeature(feature);
           WorkspaceLayout.reveal(document.getElementById(panelId), { block: "nearest" });
         });
         entries.set(panelId, button);
         strip.append(button);
       }
-      button.dataset.state = state;
       const [title, status] = button.children;
       if (title.textContent !== label) title.textContent = label;
       if (status.textContent !== detail) status.textContent = detail;
@@ -63,12 +41,9 @@ window.WorkspaceActivity = (() => {
     strip.hidden = entries.size === 0;
   }
 
-  function finish(panelId, feature, label, message) {
-    if (latestResult && latestResult !== panelId && entries.get(latestResult)?.dataset.state === "completed") {
-      setEntry(latestResult);
-    }
-    latestResult = panelId;
-    setEntry(panelId, feature, label, `${message} · 查看结果`, "completed");
+  function finish(panelId) {
+    setEntry(panelId);
+    WorkspaceRunRecords.refresh();
   }
 
   function updateOperation(panel, snapshot) {
@@ -77,15 +52,15 @@ window.WorkspaceActivity = (() => {
     const [feature, panelId, label] = mode;
     if (snapshot.state === "running" && !panel.hasAttribute("data-silent-restore")) {
       setEntry(panelId, feature, label, panel._progressNodes.count.textContent);
-    } else if (snapshot.state !== "running" && entries.get(panelId)?.dataset.state === "running") {
-      finish(panelId, feature, label, panel._progressNodes.stage.textContent);
+    } else if (snapshot.state !== "running" && entries.has(panelId)) {
+      finish(panelId);
     }
   }
 
   function updateExtraction() {
     const count = elements.progressValue.textContent;
     if (extractionRunning) setEntry("task-title", "extract", "批量解压", `${elements.taskState.textContent} · ${count}`);
-    else if (entries.get("task-title")?.dataset.state === "running") setEntry("task-title");
+    else if (entries.has("task-title")) setEntry("task-title");
   }
 
   function updateTransfer(detail = "") {
@@ -122,5 +97,5 @@ window.WorkspaceActivity = (() => {
     }
   }
 
-  return { showRecords, updateOperation, updateExtraction, updateTransfer, finish, restore, get supported() { return supported; } };
+  return { updateOperation, updateExtraction, updateTransfer, finish, restore, get supported() { return supported; } };
 })();

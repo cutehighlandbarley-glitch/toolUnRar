@@ -43,7 +43,7 @@ async function main() {
     assert.equal(await page.locator("#start-button").evaluate((element) => element.closest(".extraction-input-panel") !== null), true);
     assert.equal(await page.locator("#target-path-editor").evaluate((element) => element.closest(".extraction-input-panel") !== null), true);
     assert.equal(await page.locator(".task-queue-section").evaluate((element) => Boolean(element.closest("#workspace-tool-dialog"))), true);
-    assert.equal(await page.locator("#extraction-history-panel").evaluate((element) => Boolean(element.closest("#workspace-tool-dialog"))), true);
+    assert.equal(await page.locator("#extraction-history-panel").evaluate((element) => Boolean(element.closest("#workspace-records"))), true);
     assert.equal(await page.locator("[data-extraction-tool-panel]:visible").count(), 0);
     const settings = await page.evaluate(() => readSettings());
     const output = path.join(root, "build/ui-check");
@@ -78,7 +78,7 @@ async function main() {
       await page.screenshot({ path: path.join(output, `extraction-workspace-${viewport.width}.png`) });
     }
 
-    // 程序运行时的详细日志在统一入口内独立滚动。
+    // 程序运行时的详细日志在右侧区域内独立滚动。
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const more = page.locator("#workspace-more-button");
@@ -120,7 +120,7 @@ async function main() {
     assert.equal(await page.locator("#cancel-button").isEnabled(), true);
     await openRunRecordDetails(page, "extract");
     const log = await page.locator("#event-log").evaluate((element) => ({ scroll: element.scrollHeight, height: element.clientHeight }));
-    assert.ok(log.height > 0 && log.scroll > log.height, "运行记录在弹窗内独立滚动");
+    assert.ok(log.height > 0 && log.scroll > log.height, "运行记录在结果区独立滚动");
     await page.locator('[data-log-filter="failed"]').click();
     assert.ok((await page.locator("#event-log").textContent()).includes("未找到匹配密码"));
     await page.screenshot({ path: path.join(output, "extraction-workspace-running.png") });

@@ -64,6 +64,7 @@ async function main() {
     }
     for (const [width, height] of [[1440, 900], [1280, 800], [1280, 720], [1920, 1080], [1024, 768], [960, 768], [900, 700], [360, 800]]) {
       await page.setViewportSize({ width, height });
+      if (width < 960) await page.locator('[data-workspace-pane-target="results"]').click();
       await page.evaluate(() => scrollTo(0, 0));
       await settled();
       const metrics = await page.evaluate(() => {
@@ -71,7 +72,7 @@ async function main() {
           const rect = document.querySelector(selector).getBoundingClientRect();
           return { top: rect.top, bottom: rect.bottom, height: rect.height, width: rect.width };
         };
-        return { list: box("#cleanup-candidate-list"), panel: box(".cleanup-results-panel"),
+        return { list: box("#cleanup-candidate-list"), content: box(".workspace-result-content"),
           input: box(".cleanup-workspace > .configuration-panel"), common: box("#workspace-records"),
           scan: box("#scan-cleanup-button"), clean: box("#clean-selected-button"),
           overflow: document.documentElement.scrollWidth > innerWidth + 1,
@@ -80,7 +81,7 @@ async function main() {
       await page.screenshot({ path: path.join(output, `cleanup-viewport-${width}-${height}.png`) });
       assert.equal(metrics.overflow, false, "清理页面不得横向溢出");
       assert.equal(metrics.floating, false, "主操作不能悬浮遮住结果");
-      assert.ok(metrics.list.height >= 218, "结果必须保留可阅读的高度");
+      assert.ok(metrics.list.height >= (width < 960 ? 100 : 198), "结果列表必须保留可阅读的高度");
       if (width >= 960) {
         assert.ok(Math.abs(metrics.common.top - metrics.input.top) <= 1, "清理操作与结果应并排");
         assert.ok(metrics.list.top < height, "首屏应看到清理结果");
@@ -94,14 +95,13 @@ async function main() {
         assert.equal(toggleFits, true, "文件夹开关标签应完整显示");
       }
       if (width > 1100 && height >= 800) {
-        assert.ok(metrics.panel.bottom <= height, "常用桌面尺寸下操作与结果应在一屏内");
-        assert.ok(height - metrics.list.top >= 218, "首屏内应看到至少 220 像素结果区域");
+        assert.ok(metrics.common.bottom <= height + 1, "常用桌面尺寸下结果与记录应在一屏内");
+        assert.ok(metrics.content.bottom - metrics.list.top >= 100, "首屏至少可见一行完整候选");
       }
     }
-    await page.locator('.workspace-jump[href="#cleanup-results-title"]').press("Enter");
-    await page.waitForFunction(() => document.activeElement?.id === "cleanup-results-title");
-    await page.locator('.workspace-jump[href="#cleanup-rules-title"]').press("Enter");
-    await page.waitForFunction(() => document.activeElement?.id === "cleanup-rules-title");
+    await page.locator('[data-workspace-pane-target="input"]').press("Enter");
+    assert.equal(await page.locator("#scan-cleanup-button").isVisible(), true);
+    await page.locator('[data-workspace-pane-target="results"]').press("Enter");
     assert.equal(await page.locator(".result-explorer").isVisible(), true);
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.evaluate(() => scrollTo(0, 0));
@@ -126,17 +126,19 @@ async function main() {
     await progressDetails.locator("summary").press("Enter");
     await page.evaluate(() => { setCompactMode(false); switchFeature("extract"); switchFeature("cleanup"); setCompactMode(true); scrollTo(0, 0); });
     await settled();
-    assert.ok((await page.locator(".cleanup-results-panel").boundingBox()).y + (await page.locator(".cleanup-results-panel").boundingBox()).height <= 900);
+    const results = page.locator("#workspace-records");
+    const area = await results.boundingBox();
+    assert.ok(area.y + area.height <= 901);
     await page.evaluate(() => document.body.classList.add("is-desktop"));
     for (const [width, height] of [[1280, 800], [1366, 768], [1280, 720]]) {
       await page.setViewportSize({ width, height });
       await page.evaluate(() => { scrollTo(0, 0); WorkspaceLayout.refreshViewport(); });
       await settled();
-      const panel = await page.locator(".cleanup-results-panel").boundingBox();
+      const panel = await results.boundingBox();
       const list = await page.locator("#cleanup-candidate-list").boundingBox();
       await page.screenshot({ path: path.join(output, `cleanup-desktop-${width}-${height}.png`) });
-      assert.ok(list.height >= 218 && list.y < height - 180, "桌面客户端的首屏应保留足够结果高度");
-      if (height >= 768) assert.ok(panel.y + panel.height <= height, `${width}×${height} 桌面窗口应同屏显示操作与结果：${JSON.stringify(panel)}`);
+      assert.ok(list.height >= 198 && list.y < height - 100, "桌面客户端的首屏应保留足够结果高度");
+      if (height >= 768) assert.ok(panel.y + panel.height <= height + 1, `${width}×${height} 桌面窗口应同屏显示操作与结果：${JSON.stringify(panel)}`);
     }
     assert.equal(await page.locator(".cleanup-candidate-checkbox").count(), 111);
     assert.equal(await page.locator(".cleanup-candidate-checkbox:checked").count(), 0);

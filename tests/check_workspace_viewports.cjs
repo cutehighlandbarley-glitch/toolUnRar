@@ -141,10 +141,11 @@ async function main() {
     assert.equal(await page.locator("#folder-tool-progress .operation-progress-path").isVisible(), true);
     await page.locator("#folder-tool-progress summary").press("Enter");
     assert.equal(await page.locator(".folder-tool-checkbox:checked").count(), selected);
-    await page.locator("#workspace-records-mode").selectOption("netdisk");
-    assert.equal(await page.locator("#workspace-mode").inputValue(), "tools");
+    const fixedArea = await page.locator("#workspace-records").boundingBox();
+    await page.evaluate(() => switchFeature("netdisk"));
     assert.equal(await page.locator("#workspace-records #netdisk-task-title").isVisible(), true);
-    await page.locator("#workspace-records-mode").selectOption("");
+    assert.deepEqual(await page.locator("#workspace-records").boundingBox(), fixedArea, "切换任务时右侧区域的位置和大小保持一致");
+    await page.evaluate(() => switchFeature("tools"));
     assert.equal(await page.locator(".folder-tool-checkbox:checked").count(), selected);
     assert.deepEqual(await page.evaluate(() => readSettings()), before);
     assert.deepEqual(writes, [], "切换排版和展开详情不能写入配置或提交操作");

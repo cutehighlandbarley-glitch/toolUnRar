@@ -1,8 +1,7 @@
-// 运行记录统一在同一个面板，原有文件明细和撤销操作按需展开。
+// 右侧共用同一张任务列表，按当前任务类型读取相同结构的运行记录。
 window.WorkspaceRunRecords = (() => {
   const byId = (id) => document.getElementById(id);
   const list = byId("run-record-list");
-  const category = byId("run-record-category");
   const state = byId("run-record-state");
   const search = byId("run-record-search");
   const feedback = byId("run-record-feedback");
@@ -21,7 +20,7 @@ window.WorkspaceRunRecords = (() => {
     tools: () => loadLocalOperationHistory(),
     monitor: () => loadFolderMonitor(),
   };
-  let runs = [], limit = 60, timer, visible = false, pending = false, previous = "";
+  let runs = [], limit = 30, scope = "", request = 0, activeRequest = "", previous = "";
 
   function node(tag, text, className = "") {
     const element = document.createElement(tag);
@@ -51,7 +50,12 @@ window.WorkspaceRunRecords = (() => {
     details.open = true;
     group.open = true;
     group.querySelector("summary").focus({ preventScroll: true });
-    group.scrollIntoView({ block: "nearest" });
+    group.querySelector("summary").scrollIntoView({ block: "nearest" });
+  }
+
+  function includesScope(run) {
+    const runScope = run.scope || run.category;
+    return scope === runScope || (scope === "extract" && run.category === "monitor");
   }
 
   function stateMatches(run) {
@@ -62,7 +66,7 @@ window.WorkspaceRunRecords = (() => {
 
   function render() {
     const keyword = search.value.trim().toLocaleLowerCase();
-    const shown = runs.filter((run) => (!category.value || run.category === category.value) && stateMatches(run) &&
+    const shown = runs.filter((run) => stateMatches(run) &&
       (!keyword || [categories[run.category], run.label, run.message, run.execution_host, run.progress?.path, ...(run.targets || [])]
         .some((value) => String(value || "").toLocaleLowerCase().includes(keyword))));
     const opened = new Set([...list.querySelectorAll("details[open]")].map((item) => item.dataset.runId));
@@ -77,25 +81,33 @@ window.WorkspaceRunRecords = (() => {
       const head = node("summary", "", "run-record-summary");
       const title = node("strong", run.label);
       const date = node("time", formatTimestamp(run.started_at));
+      date.dateTime = run.started_at;
       const marker = node("span", statuses[run.state] || "状态未知", "run-record-status");
       marker.dataset.state = run.state;
-      head.append(title, date, marker);
-      const body = node("div", "", "run-record-body");
       const counts = Object.entries(run.counts || {}).map(([label, count]) => `${label} ${count}`);
-      if (counts.length) body.append(node("p", counts.join(" · "), "run-record-counts"));
+      let summary = counts.join(" · ");
+      let progressPath = "";
       if (run.progress) {
         const { stage, current, total, unit, path } = run.progress;
         const amount = total == null ? `已处理 ${current} ${unit}` : `${current} / ${total} ${unit}`;
-        body.append(node("p", `${stage} · ${amount}`));
-        if (path) body.append(node("code", path));
+        summary = `${stage} · ${amount}`;
+        progressPath = path;
       }
+      const preview = node("small", summary, "run-record-counts");
+      preview.title = summary;
+      head.append(title, date, marker, preview);
+      const body = node("div", "", "run-record-body");
+      if (counts.length) body.append(node("p", counts.join(" · ")));
+      if (progressPath) body.append(node("code", progressPath));
       if (run.execution_host) body.append(node("p", `执行位置 ${run.execution_host}`));
       for (const path of run.targets || []) body.append(node("code", path));
       if (run.message) body.append(node("p", run.message));
-      const button = node("button", "查看详细日志", "button button-quiet");
-      button.type = "button";
-      button.addEventListener("click", () => showDetails(run.category));
-      body.append(button);
+      if (groups.get(run.category)?.hidden === false) {
+        const button = node("button", "查看详细日志", "button button-quiet");
+        button.type = "button";
+        button.addEventListener("click", () => showDetails(run.category));
+        body.append(button);
+      }
       row.append(head, body);
       if (focused?.dataset.runId === run.id) row.dataset.restoreFocus = focusedSummary ? "summary" : "button";
       fragment.append(row);
@@ -107,45 +119,60 @@ window.WorkspaceRunRecords = (() => {
   }
 
   async function refresh() {
-    if (pending) return;
-    pending = true;
+    if (!applicationStarted || !scope || document.hidden || !list.getClientRects().length) return;
+    const key = `${scope}&limit=${limit}`;
+    if (activeRequest === key) return;
+    activeRequest = key;
+    const id = ++request;
     try {
-      const data = await api(`/api/run-records?limit=${limit}`);
-      if (!visible) return;
-      const signature = JSON.stringify(data.runs);
+      const data = await api(`/api/run-records?scope=${key}`);
+      if (id !== request) return;
+      const currentRuns = (data.runs || []).filter(includesScope);
+      const signature = JSON.stringify(currentRuns);
       if (signature !== previous) {
         previous = signature;
-        runs = data.runs || [];
+        runs = currentRuns;
         render();
       }
-      feedback.textContent = data.partial ? "部分历史暂时无法读取。" : `最近 ${runs.length} 条`;
+      feedback.textContent = data.partial ? "部分历史暂时无法读取。" : runs.length ? `最近 ${runs.length} 条` : "";
       more.hidden = !data.has_more || limit >= 200;
     } catch (error) {
-      feedback.textContent = error.status === 404 ? "当前工作台可查看下方详细历史。" : error.message;
-      details.open = error.status === 404 || details.open;
+      if (id !== request) return;
+      feedback.textContent = error.status === 404 ? "当前服务未提供任务摘要" : error.message;
+      if (error.status === 404 && !details.hidden) details.open = true;
     } finally {
-      pending = false;
+      if (id === request) activeRequest = "";
     }
   }
 
-  byId("run-record-refresh").addEventListener("click", refresh);
-  more.addEventListener("click", () => { limit = Math.min(200, limit + 60); refresh(); });
+  more.addEventListener("click", () => { limit = Math.min(200, limit + 30); refresh(); });
   search.addEventListener("input", render);
-  category.addEventListener("change", render);
   state.addEventListener("change", render);
 
-  function open() {
-    visible = true;
-    feedback.textContent = "正在读取运行记录…";
+  function setScope(nextScope) {
+    if (scope === nextScope) return;
+    scope = nextScope;
+    request += 1;
+    activeRequest = "";
+    runs = [];
+    limit = 30;
+    previous = "";
+    search.value = state.value = "";
+    feedback.textContent = "";
+    more.hidden = true;
+    details.open = false;
+    for (const [name, group] of groups) {
+      group.hidden = name !== scope && !(scope === "extract" && name === "monitor")
+        && !(name === "tools" && ["batch", "flatten"].includes(scope));
+      if (group.hidden) group.open = false;
+    }
+    details.hidden = [...groups.values()].every((group) => group.hidden);
+    list.scrollTop = details.scrollTop = 0;
+    render();
     refresh();
-    if (!timer) timer = window.setInterval(refresh, 2500);
   }
 
-  function close() {
-    visible = false;
-    window.clearInterval(timer);
-    timer = null;
-  }
-
-  return { addDetails, open, close };
+  window.setInterval(refresh, 2500);
+  document.addEventListener("visibilitychange", refresh);
+  return { addDetails, setScope, refresh };
 })();

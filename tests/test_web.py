@@ -320,7 +320,8 @@ class LocalWebServerTests(unittest.TestCase):
         self.assertIn('id="junk-overview-matches"', page)
         self.assertIn('id="library-samples-tab"', page)
         self.assertIn('id="workspace-records"', page)
-        self.assertIn('id="workspace-records-mode"', page)
+        self.assertNotIn('id="workspace-records-mode"', page)
+        self.assertIn('id="workspace-run-records"', page)
         self.assertIn('id="library-quarantine-tab"', page)
         self.assertIn('id="quarantine-item-list"', page)
         self.assertIn('id="restore-quarantine-button"', page)
@@ -1131,6 +1132,10 @@ class LocalWebServerTests(unittest.TestCase):
         self.assertEqual(by_id[extraction["task_id"]]["counts"]["成功"], 1)
         self.assertEqual(by_id[transfer["task_id"]]["counts"]["成功"], 1)
         self.assertEqual(sum(item["id"] == transfer["task_id"] for item in runs), 1)
+        for scope, category in (("extract", "extract"), ("netdisk", "netdisk"), ("cleanup", "cleanup"), ("analysis", "tools")):
+            filtered = self.request(f"/api/run-records?scope={scope}&limit=1")[2]["runs"]
+            self.assertEqual([item["category"] for item in filtered], [category])
+        self.assertEqual(self.request("/api/run-records?scope=flatten")[2]["runs"], [])
         logs = RunRecords(self.root / "run_records.sqlite3").recent(20)
         self.assertTrue(any(item["label"] == "分析目录空间" and item["counts"]["文件"] == 1 for item in logs))
         summary = json.dumps(runs)

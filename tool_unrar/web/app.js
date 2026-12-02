@@ -634,7 +634,6 @@ function switchFeature(viewName) {
     view.classList.toggle("is-active", active);
     view.hidden = !active;
   });
-  WorkspaceActivity.showRecords();
   renderFileToolMode();
   updateQuickNavigation(viewName);
   WorkspaceLayout.refreshViewport();
@@ -2665,7 +2664,7 @@ function finishTask(snapshot) {
     setLiveLogActivity("任务异常结束", "error");
     toast(snapshot.error || "任务失败", "error");
   }
-  WorkspaceActivity.finish("task-title", "extract", "批量解压", elements.taskState.textContent);
+  WorkspaceActivity.finish("task-title");
   loadExtractionHistory().catch((error) => {
     toast(`历史记录刷新失败：${error.message}`, "error");
   });
@@ -3762,8 +3761,7 @@ async function pollNetdiskTask() {
     if (["completed", "cancelled", "error"].includes(task.status)) {
       stopNetdiskPolling();
       netdiskTaskId = "";
-      WorkspaceActivity.finish("netdisk-task-title", "netdisk", "网盘转存",
-        task.status === "cancelled" ? "已停止" : task.status === "error" ? "任务异常" : "转存结束");
+      WorkspaceActivity.finish("netdisk-task-title");
       netdiskBusy = false;
       elements.netdiskCancelButton.disabled = true;
       elements.netdiskTransferButton.textContent = "转存选中链接";
@@ -3789,7 +3787,7 @@ async function pollNetdiskTask() {
     }
     stopNetdiskPolling();
     netdiskTaskId = "";
-    WorkspaceActivity.finish("netdisk-task-title", "netdisk", "网盘转存", "进度读取失败");
+    WorkspaceActivity.finish("netdisk-task-title");
     netdiskBusy = false;
     elements.netdiskCancelButton.disabled = true;
     elements.netdiskTransferButton.textContent = "转存选中链接";
@@ -5351,6 +5349,7 @@ async function loadApplication() {
   await pollWorkbenchQueue(true);
   await WorkspaceActivity.restore();
   applicationStarted = true;
+  WorkspaceRunRecords.refresh();
   try {
     await ensureFeatureLoaded(activeFeatureName(), true);
   } catch (error) {

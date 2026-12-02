@@ -161,11 +161,13 @@ function fileToolGroup(mode = fileToolSelector.value) {
 }
 
 function renderFileToolMode() {
+  const feature = activeFeatureName();
   const group = fileToolGroup();
   document.querySelectorAll("[data-file-tool-input], [data-file-tool-result]").forEach((panel) => {
     panel.hidden = (panel.dataset.fileToolInput || panel.dataset.fileToolResult) !== group;
   });
-  document.getElementById("workspace-more-button").hidden = activeFeatureName() === "tools" && group !== "flatten";
+  document.getElementById("workspace-more-button").hidden = feature === "tools" && group !== "flatten";
+  WorkspaceLayout.showResults(feature, feature === "tools" ? group : feature);
   WorkspaceLayout.refreshViewport();
 }
 

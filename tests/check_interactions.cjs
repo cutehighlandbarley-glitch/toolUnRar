@@ -62,17 +62,12 @@ async function main() {
     await page.locator("#scan-cleanup-button").click();
     await page.locator(".cleanup-candidate-checkbox").first().waitFor();
     await mode.selectOption("extract");
-    const activeCleanup = page.locator("#workspace-activity").getByRole("button", { name: /扫描垃圾文件/ });
-    await activeCleanup.click();
-    assert.equal(await mode.inputValue(), "extract");
-    assert.equal(await page.locator("#workspace-records-mode").inputValue(), "cleanup");
-    await page.locator("#workspace-records-mode").selectOption("extract");
+    assert.equal(await page.locator("#workspace-records #task-title").isVisible(), true);
+    assert.equal(await page.locator("#workspace-records #cleanup-results-title").isVisible(), false);
     await page.waitForFunction(() => !cleanupBusy && cleanupScanId);
-    assert.equal(await page.locator("#workspace-records-mode").inputValue(), "extract");
-    await activeCleanup.getByText(/查看结果/).waitFor();
-    await activeCleanup.click();
-    assert.equal(await page.locator("#workspace-records-mode").inputValue(), "cleanup");
     await mode.selectOption("cleanup");
+    assert.equal(await page.locator("#workspace-records #cleanup-results-title").isVisible(), true);
+    await page.locator("#run-record-list").getByText("扫描垃圾文件", { exact: true }).waitFor();
 
     const search = page.locator("#cleanup-result-search");
     const visible = page.locator("#cleanup-candidate-list .candidate-item:visible");

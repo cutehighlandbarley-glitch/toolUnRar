@@ -6,7 +6,6 @@ const WorkspaceLayout = (() => {
   const splitViewport = window.matchMedia("(min-width: 960px)");
   const byId = (id) => document.getElementById(id);
   const toolsTrigger = byId("workspace-more-button");
-  const runRecordsTrigger = byId("workspace-run-records-button");
   const toolsDialog = byId("workspace-tool-dialog");
   const toolsMenu = byId("workspace-tool-menu");
   const toolsContent = byId("workspace-tool-content");
@@ -16,6 +15,8 @@ const WorkspaceLayout = (() => {
   const toolsPicker = byId("workspace-tool-picker");
   const workspace = byId("file-workspace");
   const workspaceEntry = workspace.querySelector(".workspace-entry");
+  const resultContent = byId("workspace-records").querySelector(".workspace-result-content");
+  const recordViews = [...resultContent.querySelectorAll("[data-workspace-records]")];
   const paneButtons = [...workspace.querySelectorAll("[data-workspace-pane-target]")];
   const tools = new Map();
   const pickerAnchor = document.createComment("目录浏览区原位置");
@@ -74,8 +75,9 @@ const WorkspaceLayout = (() => {
         }
         panel.dataset.viewportFit = "true";
         // 使用文档坐标，不随页面滚动改变高度；只测量控件，不遍历结果列表。
-        const paneScroll = panel.closest("#workspace-records, .feature-view")?.scrollTop || 0;
-        const available = innerHeight - (panel.getBoundingClientRect().top + scrollY + paneScroll) - 16;
+        const pane = panel.closest(".workspace-result-content, .feature-view");
+        const top = panel.getBoundingClientRect().top + (pane?.scrollTop || 0);
+        const available = pane === resultContent ? pane.getBoundingClientRect().bottom - top : innerHeight - top - scrollY - 16;
         // 过矮窗口或主动展开详情时允许整页滚动，绝不把结果和按钮裁掉。
         const minimumList = innerHeight <= 820 ? 200 : 220;
         const height = `${Math.ceil(Math.max(available, measureControls(panel, list) + minimumList))}px`;
@@ -91,7 +93,7 @@ const WorkspaceLayout = (() => {
     window.addEventListener("resize", refreshViewport);
     document.addEventListener("toggle", refreshViewport, true);
     const observer = new ResizeObserver(refreshViewport);
-    for (const node of document.querySelectorAll(".hero, .workspace-entry, #workspace-browser, #ssh-workspace-settings, #connection-banner, #toast-region")) observer.observe(node);
+    for (const node of document.querySelectorAll(".hero, .workspace-entry, #workspace-browser, #ssh-workspace-settings, #connection-banner, #toast-region, .workspace-result-content")) observer.observe(node);
     for (const { panel, list } of fittedPanels) {
       for (let current = list; current !== panel; current = current.parentElement) {
         for (const sibling of current.parentElement.children) if (sibling !== current) observer.observe(sibling);
@@ -223,11 +225,9 @@ const WorkspaceLayout = (() => {
     registerTool("cleanup", library, "垃圾样本库", "学习样本和设置垃圾文件夹");
     registerTool("netdisk", netdisk, "百度网盘连接", "OAuth 授权和连接设置");
     registerTool("tools", folder, "命名与冲突设置", "设置上移命名和同名处理");
-    registerTool("records", byId("workspace-run-records"));
 
     byId("workspace-browser").before(pickerAnchor);
     toolsTrigger.addEventListener("click", () => showTools(document.body.dataset.activeFeature || "extract"));
-    runRecordsTrigger.addEventListener("click", () => reveal(byId("workspace-run-records")));
     toolsBack.addEventListener("click", () => showTools(toolsDialog.dataset.feature));
     byId("workspace-tool-close").addEventListener("click", closeTools);
     toolsDialog.addEventListener("cancel", (event) => {
@@ -253,8 +253,7 @@ const WorkspaceLayout = (() => {
 
   function openTools(feature) {
     toolsDialog.dataset.feature = feature;
-    toolsTrigger.setAttribute("aria-expanded", String(feature !== "records"));
-    runRecordsTrigger.setAttribute("aria-expanded", String(feature === "records"));
+    toolsTrigger.setAttribute("aria-expanded", "true");
     if (toolsDialog.open) return;
     focusBeforeTools = document.activeElement;
     NasIntegration.closeBrowser();
@@ -264,7 +263,6 @@ const WorkspaceLayout = (() => {
   function showTools(feature) {
     const previous = activeTool && tools.get(activeTool).button;
     NasIntegration.closeBrowser();
-    WorkspaceRunRecords.close();
     if (activeTool) activeTool.hidden = true;
     activeTool = null;
     toolsContent.hidden = true;
@@ -284,20 +282,18 @@ const WorkspaceLayout = (() => {
     const { feature, title } = tools.get(panel);
     if (activeTool !== panel) {
       NasIntegration.closeBrowser();
-      if (feature !== "records") WorkspaceRunRecords.close();
       if (activeTool) activeTool.hidden = true;
       activeTool = panel;
       panel.hidden = false;
       toolsContent.hidden = false;
       toolsMenu.hidden = true;
       toolsTitle.hidden = true;
-      toolsBack.hidden = feature === "records";
+      toolsBack.hidden = false;
       toolsDialog.dataset.view = "detail";
       toolsDialog.setAttribute("aria-labelledby", title.id);
       openTools(feature);
       toolsDialog.querySelector(".workspace-tool-dialog-scroll").scrollTop = 0;
       title.focus({ preventScroll: true });
-      if (feature === "records") WorkspaceRunRecords.open();
     }
   }
 
@@ -305,11 +301,9 @@ const WorkspaceLayout = (() => {
     if (!toolsDialog.open) return;
     NasIntegration.closeBrowser();
     toolsDialog.close();
-    WorkspaceRunRecords.close();
     if (activeTool) activeTool.hidden = true;
     activeTool = null;
     toolsTrigger.setAttribute("aria-expanded", "false");
-    runRecordsTrigger.setAttribute("aria-expanded", "false");
     if (toolsFeedback.firstElementChild) byId("toast-region").replaceChildren(...toolsFeedback.children);
     const original = focusBeforeTools;
     focusBeforeTools = null;
@@ -327,9 +321,14 @@ const WorkspaceLayout = (() => {
   function reveal(element, options = {}) {
     if (!element) return;
     const records = element.closest("[data-workspace-records]");
-    if (records?.hidden) WorkspaceActivity.showRecords(records.dataset.workspaceRecords);
+    const detailGroup = element.closest("[data-run-record-group]");
+    if (detailGroup?.hidden) {
+      switchFeature(detailGroup.dataset.runRecordGroup === "monitor" ? "extract" : detailGroup.dataset.runRecordGroup);
+    } else if (records?.hidden) switchFeature(records.dataset.workspaceRecords);
     if (records) {
       selectFileToolForResult(element);
+      showPane("results");
+    } else if (element.closest("#workspace-records")) {
       showPane("results");
     } else if (element.closest(".feature-view")) showPane("input");
     const panel = element.closest("[data-workspace-tool]");
@@ -348,15 +347,27 @@ const WorkspaceLayout = (() => {
   function showPane(pane) {
     workspace.dataset.workspacePane = pane;
     for (const button of paneButtons) button.setAttribute("aria-pressed", String(button.dataset.workspacePaneTarget === pane));
+    if (pane === "results") WorkspaceRunRecords.refresh();
+    refreshViewport();
+  }
+
+  function showResults(feature, scope) {
+    if (resultContent.dataset.scope === scope) return;
+    resultContent.dataset.scope = scope;
+    for (const view of recordViews) view.hidden = view.dataset.workspaceRecords !== feature;
+    resultContent.scrollTop = 0;
+    WorkspaceRunRecords.setScope(scope);
     refreshViewport();
   }
 
   function showStartedProgress(element) {
-    // 操作提交时只跳一次。固定的记录来源和用户打开的弹窗优先保留。
-    if (!element || splitViewport.matches) return;
+    // 提交时先显示结果顶部，窄屏再切到结果区域。
+    if (!element) return;
     requestAnimationFrame(() => {
       const records = element.closest("[data-workspace-records]");
       if (toolsDialog.open || records?.dataset.workspaceRecords !== activeFeatureName() || element.closest("[hidden]")) return;
+      resultContent.scrollTop = 0;
+      if (splitViewport.matches) return;
       const moveFocus = Boolean(document.activeElement?.closest(".feature-view"));
       showPane("results");
       if (moveFocus) paneButtons[1].focus({ preventScroll: true });
@@ -438,7 +449,7 @@ const WorkspaceLayout = (() => {
     refreshViewport();
   }
 
-  return { initialize, reveal, showPane, showStartedProgress, refreshViewport, setLocation, closeTools, mountPicker, restorePicker,
+  return { initialize, reveal, showPane, showResults, showStartedProgress, refreshViewport, setLocation, closeTools, mountPicker, restorePicker,
     get toolsOpen() { return toolsDialog.open; },
     get toolFeedback() { return toolsFeedback; },
     isToolOpen(panel) { return activeTool === panel; },

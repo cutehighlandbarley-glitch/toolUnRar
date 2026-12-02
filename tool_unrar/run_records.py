@@ -41,6 +41,14 @@ RUN_ACTIONS = {
 }
 
 
+def run_record_scope(action: str, category: str) -> str:
+    if action.startswith("/api/folder-tools/"):
+        return "flatten"
+    if action.startswith("/api/file-analysis/"):
+        return "analysis"
+    return "batch" if category == "tools" else category
+
+
 def safe_web_location(value: object) -> str:
     """运行摘要显示网页位置，省略查询参数和账号信息。"""
 
@@ -163,16 +171,23 @@ class RunRecords:
             finally:
                 self._active.pop(run_id, None)
 
-    def recent(self, limit: int) -> list[dict]:
+    def recent(self, limit: int, scope: str = "") -> list[dict]:
+        actions = tuple(
+            action for action, (category, _) in RUN_ACTIONS.items()
+            if scope in (category, run_record_scope(action, category))
+            or (scope == "extract" and category == "monitor")
+        ) if scope else ()
         with self._lock, closing(self._connect()) as connection:
-            rows = connection.execute(
-                "SELECT * FROM run_records ORDER BY started_at DESC, rowid DESC LIMIT ?", (limit,)
-            ).fetchall()
+            query = "SELECT * FROM run_records"
+            if scope:
+                query += " WHERE action IN (" + ",".join("?" for _ in actions) + ")"
+            rows = connection.execute(query + " ORDER BY started_at DESC, rowid DESC LIMIT ?", (*actions, limit)).fetchall()
             records = []
             for row in rows:
                 category, label = RUN_ACTIONS.get(row["action"], ("tools", "其他操作"))
                 records.append({
-                    "id": row["id"], "category": category, "label": label, "started_at": row["started_at"],
+                    "id": row["id"], "category": category, "scope": run_record_scope(row["action"], category),
+                    "label": label, "started_at": row["started_at"],
                     "finished_at": row["finished_at"], "targets": json.loads(row["targets"]),
                     "counts": json.loads(row["counts"]), "message": row["message"],
                     "state": "interrupted" if row["state"] == "running" and row["id"] not in self._active else row["state"],

@@ -402,7 +402,8 @@ def run_desktop(
                                 !document.getElementById('remote-progress') && !document.getElementById('remote-results');
                             checks.shared_workspace_layout_available = document.querySelectorAll('.viewport-fit-panel').length === 4 &&
                                 document.querySelectorAll('#workspace-records [data-workspace-records]').length === 4 &&
-                                Boolean(document.querySelector('#workspace-run-records #local-history-list')) &&
+                                Boolean(document.querySelector('#workspace-records #workspace-run-records #local-history-list')) &&
+                                !document.getElementById('workspace-records-mode') &&
                                 Boolean(document.querySelector('#workspace-records #batch-tools-panel')) &&
                                 document.getElementById('folder-tool-naming').form?.id === 'folder-tool-form';
                             checks.interaction_tools_available = cleanupResults instanceof CleanupResultsView &&

@@ -129,22 +129,11 @@
             <button id="workspace-more-button" class="button button-quiet" type="button" aria-haspopup="dialog" aria-controls="workspace-tool-dialog" aria-expanded="false" aria-label="更多操作">
               <span aria-hidden="true">···</span> 更多
             </button>
-            <button id="workspace-run-records-button" class="button button-quiet" type="button" aria-haspopup="dialog" aria-controls="workspace-tool-dialog" aria-expanded="false">运行记录</button>
-          </div>
-          <div class="workspace-records-header">
-            <a id="workspace-records-title" href="#workspace-records">进度与结果</a>
-            <label><span class="sr-only">结果来源</span><select id="workspace-records-mode">
-              <option value="">跟随当前操作</option>
-              <option value="extract">批量解压</option>
-              <option value="cleanup">垃圾清理</option>
-              <option value="netdisk">网盘转存</option>
-              <option value="tools">文件工具</option>
-            </select></label>
           </div>
           <div id="workspace-activity" class="workspace-activity" aria-label="任务进度" hidden></div>
           <div class="workspace-pane-controls" role="group" aria-label="工作区">
             <button class="button button-quiet" data-workspace-pane-target="input" type="button" aria-pressed="true">操作</button>
-            <button class="button button-quiet" data-workspace-pane-target="results" aria-controls="workspace-records" type="button" aria-pressed="false">进度与结果</button>
+            <button class="button button-quiet" data-workspace-pane-target="results" aria-controls="workspace-records" type="button" aria-pressed="false">任务结果</button>
           </div>
         </header>
         <div id="workspace-browser" hidden></div>
@@ -1506,37 +1495,39 @@
       </section>
 
         <section id="workspace-records" aria-labelledby="workspace-records-title">
-          <div class="workspace-records-view" data-workspace-records="extract"></div>
-          <div class="workspace-records-view" data-workspace-records="cleanup" hidden></div>
-          <div class="workspace-records-view" data-workspace-records="netdisk" hidden></div>
-          <div class="workspace-records-view" data-workspace-records="tools" hidden></div>
+          <h2 id="workspace-records-title" class="sr-only">任务结果</h2>
+          <div class="workspace-result-content">
+            <div class="workspace-records-view" data-workspace-records="extract"></div>
+            <div class="workspace-records-view" data-workspace-records="cleanup" hidden></div>
+            <div class="workspace-records-view" data-workspace-records="netdisk" hidden></div>
+            <div class="workspace-records-view" data-workspace-records="tools" hidden></div>
+          </div>
+          <section id="workspace-run-records" class="workspace-run-records" aria-labelledby="workspace-run-records-title">
+            <div class="run-record-heading">
+              <h3 id="workspace-run-records-title">运行记录</h3>
+              <p id="run-record-feedback" class="field-note" role="status"></p>
+            </div>
+            <details class="run-record-options">
+              <summary>筛选记录</summary>
+              <div class="run-record-filters">
+                <input id="run-record-search" type="search" aria-label="搜索运行记录" placeholder="搜索操作、路径或错误">
+                <select id="run-record-state" aria-label="运行状态">
+                  <option value="">全部状态</option><option value="running">运行中</option><option value="completed">已完成</option>
+                  <option value="attention">需查看</option><option value="cancelled">已停止</option>
+                </select>
+              </div>
+            </details>
+            <div class="run-record-content">
+              <div id="run-record-list" class="run-record-list" aria-label="按时间排序的任务"></div>
+              <button id="run-record-more" class="button button-quiet" type="button" hidden>加载更早的记录</button>
+              <details id="run-record-details" class="run-record-details">
+                <summary>详细日志与历史</summary>
+                <div id="run-record-legacy"></div>
+              </details>
+            </div>
+          </section>
         </section>
       </main>
-
-      <section id="workspace-run-records" class="workspace-run-records" aria-labelledby="workspace-run-records-title" hidden>
-        <div class="section-heading run-record-heading">
-          <h2 id="workspace-run-records-title">运行记录</h2>
-          <button id="run-record-refresh" class="button button-quiet" type="button">刷新</button>
-        </div>
-        <div class="run-record-filters">
-          <input id="run-record-search" type="search" aria-label="搜索运行记录" placeholder="搜索操作、路径或错误">
-          <select id="run-record-category" aria-label="操作类型">
-            <option value="">全部操作</option><option value="extract">批量解压</option><option value="cleanup">垃圾清理</option>
-            <option value="netdisk">网盘转存</option><option value="tools">文件工具</option><option value="monitor">文件夹监控</option>
-          </select>
-          <select id="run-record-state" aria-label="运行状态">
-            <option value="">全部状态</option><option value="running">运行中</option><option value="completed">已完成</option>
-            <option value="attention">需查看</option><option value="cancelled">已停止</option>
-          </select>
-        </div>
-        <p id="run-record-feedback" class="field-note" role="status"></p>
-        <div id="run-record-list" class="run-record-list" aria-label="按时间排序的任务"></div>
-        <button id="run-record-more" class="button button-quiet" type="button" hidden>加载更早的记录</button>
-        <details id="run-record-details" class="run-record-details">
-          <summary>详细日志与历史</summary>
-          <div id="run-record-legacy"></div>
-        </details>
-      </section>
 
       <dialog id="workspace-tool-dialog" class="workspace-tool-dialog" aria-labelledby="workspace-tool-dialog-title">
         <header class="workspace-tool-dialog-header">
