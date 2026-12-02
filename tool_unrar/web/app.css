@@ -877,18 +877,9 @@ h1 span {
 }
 
 .extraction-workspace .task-panel > .section-heading,
-.extraction-workspace .task-target-field,
 .extraction-workspace .live-log-section,
 .extraction-workspace .extraction-history {
   grid-column: 1 / -1;
-}
-
-.task-target-field {
-  margin-bottom: 4px;
-  padding: 15px;
-  border: 1px solid #c9dcef;
-  border-radius: 15px;
-  background: linear-gradient(145deg, #f8fbff, #eef6ff);
 }
 
 .password-quick-add {
@@ -1143,35 +1134,6 @@ h1 span {
 .extension-editor .extension-state[data-state="error"] { color: var(--danger); }
 .extension-editor .extension-state[data-state="success"] { color: var(--success); }
 
-/* 文件夹用完整路径行展示，不与后缀或通配规则混成短标签。 */
-.folder-list-editor { min-width: 0; }
-.folder-list-editor .folder-path-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; max-height: 300px; counter-reset: folder-path; }
-.folder-list-editor .folder-path-item { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto auto auto; gap: 9px; padding: 9px; width: 100%; min-width: 0; background: #f5f9ff; }
-.folder-path-input { min-width: 0; width: 100%; min-height: 32px; padding: 4px 8px; border: 1px solid var(--line-strong); border-radius: 7px; color: var(--ink); background: #fff; font: inherit; }
-.folder-path-input:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
-.folder-path-item.is-disabled { background: #f7f9fc; border-color: var(--line); }
-.folder-list-editor .folder-path-item.is-disabled code { color: var(--muted); }
-.folder-path-toggle { display: inline-flex; align-items: center; gap: 6px; margin: 0; min-height: 32px; cursor: pointer; color: var(--muted); font-size: var(--text-caption); white-space: nowrap; }
-.folder-path-toggle input { appearance: none; flex: 0 0 32px; width: 32px; height: 19px; min-height: 0; margin: 0; padding: 2px; border: 0; border-radius: 20px; background: #a6b5c9; cursor: pointer; }
-.folder-path-toggle input::before { content: ""; display: block; width: 15px; height: 15px; border-radius: 50%; background: white; transition: transform .15s; }
-.folder-path-toggle input:checked { background: var(--brand); }
-.folder-path-toggle input:checked::before { transform: translateX(13px); }
-.folder-path-toggle input:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
-.folder-path-toggle input:disabled { opacity: .5; cursor: not-allowed; }
-.folder-path-item::before { counter-increment: folder-path; content: counter(folder-path); display: grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; color: var(--brand-dark); background: #e2efff; font-size: var(--text-caption); }
-.folder-list-editor .folder-path-item code { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
-.folder-list-editor .extension-remove { width: auto; min-width: 44px; height: 32px; padding: 0 7px; font-size: var(--text-caption); }
-.folder-path-add-action { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: stretch; gap: 8px; min-width: 0; }
-.folder-path-add-action textarea { min-width: 0; min-height: 58px; max-height: 200px; resize: vertical; font-size: var(--text-detail); }
-.folder-path-add-action .button { min-height: 44px; padding-inline: 12px; }
-@media (max-width: 640px) {
-  .folder-path-add-action { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .folder-path-add-action textarea { grid-column: 1 / -1; }
-  .folder-list-editor .folder-path-item { gap: 6px; padding: 7px; }
-  .folder-list-editor .folder-path-item { grid-template-columns: auto minmax(0, 1fr) auto auto auto; }
-  .folder-path-item code, .folder-path-item .folder-path-input { grid-column: 2 / -1; }
-  .folder-path-toggle { grid-column: 2; }
-}
 .extension-help { margin: -10px 0 20px; color: var(--muted); font-size: var(--text-caption); line-height: 1.7; text-align: left; }
 
 @media (max-width: 600px) {
@@ -6639,13 +6601,8 @@ body.is-desktop .mode-selector {
     padding: 14px;
   }
 
-  .task-target-field {
-    padding: 10px;
-  }
-
   .scan-target-list,
-  .cleanup-target-list,
-  #folder-tool-targets {
+  .cleanup-target-list {
     min-height: 72px;
   }
 
@@ -6738,28 +6695,6 @@ body.is-desktop .mode-selector {
 
 .extraction-input-panel .primary-action-hint {
   flex-basis: 100%;
-}
-
-.extraction-input-panel .task-target-field {
-  margin: 0;
-  padding: 12px;
-}
-
-.extraction-input-panel .folder-path-list {
-  max-height: clamp(100px, 17vh, 160px);
-}
-
-/* 常规输入说明收进提示入口，操作反馈和错误仍完整显示。 */
-.extraction-input-panel .extension-state[data-state="neutral"] { display: none; }
-
-.extraction-input-panel .folder-path-add-action {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.extraction-input-panel .folder-path-add-action textarea {
-  grid-column: 1 / -1;
-  height: 56px;
-  min-height: 52px;
 }
 
 [data-workspace-records="extract"] > .task-panel {

@@ -1,6 +1,7 @@
 // 右侧共用同一张任务列表，按当前任务类型读取相同结构的运行记录。
 window.WorkspaceRunRecords = (() => {
   const byId = (id) => document.getElementById(id);
+  const panel = byId("workspace-run-records");
   const list = byId("run-record-list");
   const state = byId("run-record-state");
   const search = byId("run-record-search");
@@ -65,6 +66,7 @@ window.WorkspaceRunRecords = (() => {
   }
 
   function render() {
+    panel.toggleAttribute("data-has-records", runs.length > 0);
     const keyword = search.value.trim().toLocaleLowerCase();
     const shown = runs.filter((run) => stateMatches(run) &&
       (!keyword || [categories[run.category], run.label, run.message, run.execution_host, run.progress?.path, ...(run.targets || [])]

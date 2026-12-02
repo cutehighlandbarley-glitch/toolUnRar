@@ -45,6 +45,17 @@ async function main() {
     page.on("request", (request) => { if (request.method() === "POST" && new URL(request.url()).pathname !== "/api/workspace-settings") posts.push(new URL(request.url()).pathname); });
     await page.goto(data.url);
     await page.waitForFunction(() => applicationStarted && folderEditors.extract.loaded);
+    const mounted = await page.locator("[data-folder-list]").evaluateAll((roots) => roots.map((root) => {
+      const id = root.dataset.folderList;
+      const input = root.querySelector(".extension-add-input");
+      const state = root.querySelector(".extension-state");
+      return root.querySelector(".folder-path-list")?.id === id
+        && root.querySelector("label")?.control === input
+        && input.getAttribute("aria-describedby") === state.id
+        && root.querySelector(".picker-button")?.dataset.target === id
+        && getComputedStyle(root).containerName === "folder-list";
+    }));
+    assert.deepEqual(mounted, Array(5).fill(true), "本机、SSH、清理、文件工具和队列共享目录组件");
     const values = (key) => page.evaluate((name) => folderEditors[name].values, key);
     async function add(id, text) {
       await page.locator(`#${id}-add-input`).fill(text);
@@ -174,7 +185,8 @@ async function main() {
           return problems;
         });
         assert.deepEqual(issues, [], `${width} 像素下 ${feature} 路径列表应完整换行`);
-        await page.locator(`#${feature}-view .folder-list-editor:visible`).first().screenshot({ path: path.join(output, `folder-list-${feature}-${width}.png`) });
+        const editor = feature === "extract" ? "#queue-targets-editor" : `#${feature}-view .folder-list-editor:visible`;
+        await page.locator(editor).first().screenshot({ path: path.join(output, `folder-list-${feature}-${width}.png`) });
       }
     }
     assert.equal(posts.some((url) => /\/(?:start|cleanup\/(?:scan|clean)|folder-tools\/(?:scan|apply)|local-tools\/(?:scan|apply)|queue\/enqueue)$/.test(url)), false, "列表编辑不能执行文件任务");

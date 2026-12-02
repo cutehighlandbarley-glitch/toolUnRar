@@ -21,9 +21,8 @@ class FolderListEditor extends EditableListEditor {
     this._disabledKeys = new Set(this.disabledValues.map(FolderListEditor.key));
     if (previous !== JSON.stringify(this.disabledValues)) this.render();
     this.updateControls();
-    if (!this.input.value) this.report(this.root.id === "queue-targets-editor"
-      ? "队列草稿自动记住；加入队列后清空，不修改主目录列表。"
-      : "目录与开关自动记住；关闭后不扫描，关闭的子目录也会从父目录中排除。");
+    if (!this.input.value) this.report(this.root.dataset.folderNote
+      || "目录与开关自动记住，关闭的路径及其子目录会从扫描中排除。");
     // 外部更新把正在编辑的路径删掉时，结束编辑，避免留下无处保存的输入框。
     if (this._editingPath && !this._values.includes(this._editingPath)) {
       this._editingPath = null;
@@ -333,4 +332,26 @@ class FolderListEditor extends EditableListEditor {
     if (!silent) this.report("已取消编辑，路径保持不变。");
     this.rowFor(path)?.querySelector(".folder-path-edit")?.focus();
   }
+}
+
+// 先为各个工作台挂载同一份控件，再由任务脚本绑定各自的存储和执行逻辑。
+const folderListTemplate = document.getElementById("folder-list-template");
+for (const root of document.querySelectorAll("[data-folder-list]")) {
+  const { folderList: id, folderLabel: title } = root.dataset;
+  const content = folderListTemplate.content.cloneNode(true);
+  const label = content.querySelector("label");
+  const list = content.querySelector(".folder-path-list");
+  const input = content.querySelector(".extension-add-input");
+  const state = content.querySelector(".extension-state");
+  input.id = `${id}-add-input`;
+  state.id = `${id}-state`;
+  label.textContent = title;
+  label.htmlFor = input.id;
+  list.id = id;
+  list.setAttribute("aria-label", `${title}列表`);
+  input.setAttribute("aria-describedby", state.id);
+  content.querySelector(".extension-count").id = `${id}-hint`;
+  content.querySelector(".picker-button").dataset.target = id;
+  root.classList.add("field", "field-wide", "folder-list-editor", "extension-editor");
+  root.prepend(content);
 }

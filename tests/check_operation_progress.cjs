@@ -115,6 +115,10 @@ async function main() {
     await results.click();
     await recordList.getByText("清理选中项", { exact: true }).waitFor();
     assert.equal(await page.locator("#workspace-run-records").evaluate((element) => element.scrollWidth <= element.clientWidth + 1), true);
+    assert.ok((await page.locator("#workspace-run-records").boundingBox()).height >= 190, "有记录时窄屏也应保留足够阅读空间");
+    await page.locator("#run-record-details > summary").click();
+    assert.ok((await page.locator("#run-record-details").boundingBox()).height > 100, "展开后为历史明细让出空间");
+    await page.locator("#run-record-details > summary").click();
     await page.locator("#workspace-records").screenshot({ path: path.join(root, "build/ui-check/task-results-360.png") });
     assert.deepEqual(errors, []);
     console.log("实时进度、未知总量、有界阶段百分比、只读轮询、断线结果恢复、清理只执行一次及四种尺寸检查通过");
