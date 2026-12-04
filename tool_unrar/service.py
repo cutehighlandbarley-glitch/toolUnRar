@@ -94,15 +94,30 @@ def scan_configured_targets(
                 )
 
     active_scanner = scanner or ArchiveScanner()
+    subtree_session = (
+        scan_cache.open_subtree_session("extract", cache_options)
+        if scan_cache is not None and not settings.follow_symlinks
+        else None
+    )
     archives: List[Path] = []
     warnings: List[str] = []
+    skipped_dirs: List[Path] = []
+    cached_dir_count = 0
     archive_keys = set()
     warning_keys = set()
     target_keys = set()
 
     for target in targets:
         if cancellation is not None and cancellation.is_cancelled:
-            return ScanResult(tuple(archives), tuple(warnings), cancelled=True)
+            if subtree_session is not None:
+                cached_dir_count += subtree_session.flush()
+            return ScanResult(
+                tuple(archives),
+                tuple(warnings),
+                cancelled=True,
+                skipped_dirs=tuple(skipped_dirs),
+                cached_dir_count=cached_dir_count,
+            )
         target_key = _normalized_path_key(target)
         if target_key in target_keys:
             continue
@@ -117,7 +132,10 @@ def scan_configured_targets(
             include_extensionless_files=settings.include_extensionless_files,
             excluded_paths=settings.disabled_target_paths,
             progress=progress,
+            subtree_cache=subtree_session,
         )
+        skipped_dirs.extend(result.skipped_dirs)
+        cached_dir_count += result.cached_dir_count
         for warning in result.warnings:
             if warning not in warning_keys:
                 warning_keys.add(warning)
@@ -128,7 +146,13 @@ def scan_configured_targets(
                 archive_keys.add(archive_key)
                 archives.append(archive)
         if result.cancelled:
-            return ScanResult(tuple(archives), tuple(warnings), cancelled=True)
+            return ScanResult(
+                tuple(archives),
+                tuple(warnings),
+                cancelled=True,
+                skipped_dirs=tuple(skipped_dirs),
+                cached_dir_count=cached_dir_count,
+            )
 
     if scan_cache is not None and complete and fingerprint:
         scan_cache.store(
@@ -142,7 +166,12 @@ def scan_configured_targets(
             message="找到 {0} 个压缩包".format(len(archives)),
         )
 
-    return ScanResult(tuple(archives), tuple(warnings))
+    return ScanResult(
+        tuple(archives),
+        tuple(warnings),
+        skipped_dirs=tuple(skipped_dirs),
+        cached_dir_count=cached_dir_count,
+    )
 
 
 class BatchExtractionService:
@@ -217,6 +246,16 @@ class BatchExtractionService:
             )
 
         if scan_result.cancelled or token.is_cancelled:
+            if scan_result.cached_dir_count > 0:
+                self._emit(
+                    callback,
+                    ExtractionEvent(
+                        EventKind.SCAN_WARNING,
+                        message="扫描已停止，已缓存 {0} 个已完成目录，下次无变更将自动跳过".format(
+                            scan_result.cached_dir_count
+                        ),
+                    ),
+                )
             summary = BatchSummary(
                 results=(),
                 scan_warnings=scan_result.warnings,
@@ -229,15 +268,17 @@ class BatchExtractionService:
             return summary
 
         total = len(scan_result.archives)
+        if scan_result.cached:
+            scan_message = "目录无变更，跳过重复扫描，复用上次结果（找到 {0} 个压缩包）".format(total)
+        elif scan_result.skipped_dirs:
+            scan_message = "找到 {0} 个压缩包（已跳过 {1} 个无变更目录树）".format(total, len(scan_result.skipped_dirs))
+        else:
+            scan_message = "找到 {0} 个压缩包".format(total)
         self._emit(
             callback,
             ExtractionEvent(
                 EventKind.SCAN_COMPLETED,
-                message=(
-                    "目录无变更，跳过重复扫描，复用上次结果（找到 {0} 个压缩包）".format(total)
-                    if scan_result.cached
-                    else "找到 {0} 个压缩包".format(total)
-                ),
+                message=scan_message,
                 total=total,
             ),
         )

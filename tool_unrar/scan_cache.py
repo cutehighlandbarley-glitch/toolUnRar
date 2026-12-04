@@ -191,7 +191,21 @@ class ScanCache:
                     message TEXT NOT NULL DEFAULT ''
                 )"""
             )
+            connection.execute(
+                """CREATE TABLE IF NOT EXISTS dir_subtree_cache (
+                    dir_key TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    options_hash TEXT NOT NULL,
+                    dir_path TEXT NOT NULL,
+                    dir_mtime_ns INTEGER NOT NULL,
+                    subdir_mtimes TEXT NOT NULL DEFAULT '{}',
+                    archives TEXT NOT NULL DEFAULT '[]',
+                    scanned_at TEXT NOT NULL,
+                    PRIMARY KEY (dir_key, kind, options_hash)
+                )"""
+            )
             connection.execute("CREATE INDEX IF NOT EXISTS ix_scan_history_time ON scan_history(scanned_at DESC)")
+            connection.execute("CREATE INDEX IF NOT EXISTS ix_dir_subtree_lookup ON dir_subtree_cache(kind, options_hash)")
             self._ready = True
             return connection
         except sqlite3.Error:
@@ -375,6 +389,70 @@ class ScanCache:
                 for key in [k for k, v in self._memory.items() if v[4] == kind]:
                     self._memory.pop(key, None)
 
+    def open_subtree_session(self, kind: str, options: Mapping[str, Any]) -> "SubtreeCacheSession":
+        """为本次扫描加载目录树缓存视图，支持逐目录跳过和中途停止时落盘已完成子树。"""
+
+        options_hash = _options_digest(options)
+        entries: dict[str, tuple[int, dict[str, int], tuple[str, ...]]] = {}
+        with self._lock:
+            try:
+                with closing(self._connect()) as connection:
+                    rows = connection.execute(
+                        "SELECT dir_key, dir_mtime_ns, subdir_mtimes, archives FROM dir_subtree_cache WHERE kind = ? AND options_hash = ?",
+                        (kind, options_hash),
+                    ).fetchall()
+                    for row in rows:
+                        try:
+                            subdirs = json.loads(row["subdir_mtimes"])
+                            archives = tuple(json.loads(row["archives"]))
+                            if isinstance(subdirs, dict):
+                                entries[row["dir_key"]] = (int(row["dir_mtime_ns"]), subdirs, archives)
+                        except (ValueError, TypeError):
+                            continue
+            except sqlite3.Error:
+                pass
+        return SubtreeCacheSession(self, kind, options_hash, entries)
+
+    def save_subtrees(
+        self,
+        kind: str,
+        options_hash: str,
+        records: Sequence[tuple[str, str, int, Mapping[str, int], Sequence[str]]],
+    ) -> int:
+        if not records:
+            return 0
+        now = _now()
+        with self._lock:
+            try:
+                with closing(self._connect()) as connection, connection:
+                    connection.executemany(
+                        """INSERT INTO dir_subtree_cache
+                           (dir_key, kind, options_hash, dir_path, dir_mtime_ns, subdir_mtimes, archives, scanned_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                           ON CONFLICT(dir_key, kind, options_hash) DO UPDATE SET
+                               dir_path=excluded.dir_path,
+                               dir_mtime_ns=excluded.dir_mtime_ns,
+                               subdir_mtimes=excluded.subdir_mtimes,
+                               archives=excluded.archives,
+                               scanned_at=excluded.scanned_at""",
+                        [
+                            (
+                                dir_key,
+                                kind,
+                                options_hash,
+                                dir_path,
+                                int(dir_mtime_ns),
+                                json.dumps(dict(subdir_mtimes), ensure_ascii=False),
+                                json.dumps(list(archives), ensure_ascii=False),
+                                now,
+                            )
+                            for dir_key, dir_path, dir_mtime_ns, subdir_mtimes, archives in records
+                        ],
+                    )
+                return len(records)
+            except sqlite3.Error:
+                return 0
+
     def recent_history(self, limit: int = 30, kind: str = "") -> list[dict[str, Any]]:
         with self._lock:
             try:
@@ -416,3 +494,64 @@ def _payload_item_count(payload: Any) -> int:
     elif isinstance(payload, (list, tuple)):
         return len(payload)
     return 0
+
+
+class SubtreeCacheSession:
+    """单次扫描使用的目录树缓存会话：校验未变更子树并收集已完成子树。"""
+
+    def __init__(
+        self,
+        store: ScanCache,
+        kind: str,
+        options_hash: str,
+        cached_entries: dict[str, tuple[int, dict[str, int], tuple[str, ...]]],
+    ) -> None:
+        self._store = store
+        self.kind = kind
+        self.options_hash = options_hash
+        self._cached = cached_entries
+        self._pending: list[tuple[str, str, int, dict[str, int], tuple[str, ...]]] = []
+
+    def check(self, directory: Path) -> Optional[Tuple[Path, ...]]:
+        """若该目录及其所有已知子目录的 mtime 均未变化，则返回缓存压缩包列表。"""
+
+        key = _normalize_target_key(directory)
+        entry = self._cached.get(key)
+        if entry is None:
+            return None
+        expected_mtime, subdir_mtimes, cached_archives = entry
+        try:
+            if os.lstat(directory).st_mtime_ns != expected_mtime:
+                return None
+            for sub_path, sub_mtime in subdir_mtimes.items():
+                if os.lstat(sub_path).st_mtime_ns != sub_mtime:
+                    return None
+        except OSError:
+            return None
+        resolved_archives = tuple(Path(item) for item in cached_archives)
+        if any(not path.exists() for path in resolved_archives):
+            return None
+        return resolved_archives
+
+    def record_completed(
+        self,
+        directory: Path,
+        dir_mtime_ns: int,
+        subdir_mtimes: dict[str, int],
+        archives: Sequence[Path],
+    ) -> None:
+        # 避免把超大型目录的子目录表写得过大；单子树最多记录 2000 个子目录
+        if len(subdir_mtimes) > 2000:
+            return
+        key = _normalize_target_key(directory)
+        archive_strings = tuple(str(item) for item in archives)
+        self._cached[key] = (dir_mtime_ns, dict(subdir_mtimes), archive_strings)
+        self._pending.append((key, str(directory), dir_mtime_ns, dict(subdir_mtimes), archive_strings))
+
+    def flush(self) -> int:
+        if not self._pending:
+            return 0
+        batch = self._pending
+        self._pending = []
+        return self._store.save_subtrees(self.kind, self.options_hash, batch)
+

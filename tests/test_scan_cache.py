@@ -6,9 +6,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tool_unrar.models import AppSettings
+from tool_unrar.models import AppSettings, CancellationToken
 from tool_unrar.scan_cache import ScanCache, compute_tree_fingerprint
-from tool_unrar.scanner import ArchiveScanner
+from tool_unrar.scanner import ArchiveScanProgress, ArchiveScanner
 from tool_unrar.service import scan_configured_targets
 
 
@@ -98,6 +98,59 @@ class ScanCacheTests(unittest.TestCase):
             hit_diff, _, _, _ = cache.lookup("cleanup", [target], {"mode": "b"})
             self.assertIsNotNone(hit_same)
             self.assertIsNone(hit_diff)
+
+    def test_cancelled_scan_caches_completed_subtrees_and_skips_unchanged_siblings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "library"
+            clean_a = target / "01_clean_photos"
+            clean_b = target / "02_more_photos"
+            dir_c = target / "03_pending"
+            (clean_a / "nested").mkdir(parents=True)
+            clean_b.mkdir(parents=True)
+            dir_c.mkdir(parents=True)
+            (clean_a / "nested" / "img.jpg").write_bytes(b"jpg")
+            (clean_b / "video.mp4").write_bytes(b"mp4")
+            (dir_c / "pack.zip").write_bytes(b"PK\x03\x04dummy")
+
+            cache = ScanCache(root / "scan_history.sqlite3")
+            settings = AppSettings(
+                target_path=target,
+                target_paths=(target,),
+                extensions=(".zip", ".rar", ".7z"),
+                password_file=root / "passwords.txt",
+            )
+
+            # 模拟扫描到 03_pending 时用户点击“停止”
+            token = CancellationToken()
+
+            class CancelAtPendingProgress(ArchiveScanProgress):
+                def visit(self, path, *, force=False):
+                    if Path(path).name == "03_pending":
+                        token.cancel()
+                    super().visit(path, force=force)
+
+            progress = CancelAtPendingProgress(lambda _u: None, "正在扫描压缩包", initial=True)
+            stopped = scan_configured_targets(settings, cancellation=token, progress=progress, scan_cache=cache)
+            self.assertTrue(stopped.cancelled)
+            self.assertGreaterEqual(stopped.cached_dir_count, 2)
+
+            # 再次完整扫描：01_clean_photos 与 02_more_photos 无变更应直接跳过
+            resumed = scan_configured_targets(settings, scan_cache=cache)
+            self.assertFalse(resumed.cancelled)
+            self.assertEqual(len(resumed.archives), 1)
+            skipped_names = {p.name for p in resumed.skipped_dirs}
+            self.assertIn("01_clean_photos", skipped_names)
+            self.assertIn("02_more_photos", skipped_names)
+
+            # 仅在 03_pending 新增压缩包：01_clean_photos 与 02_more_photos 依然跳过，只重扫变更分支
+            (dir_c / "pack2.rar").write_bytes(b"Rar!\x1a\x07\x00dummy")
+            after_add = scan_configured_targets(settings, scan_cache=cache)
+            self.assertFalse(after_add.cancelled)
+            self.assertEqual(len(after_add.archives), 2)
+            skipped_after = {p.name for p in after_add.skipped_dirs}
+            self.assertIn("01_clean_photos", skipped_after)
+            self.assertIn("02_more_photos", skipped_after)
 
 
 if __name__ == "__main__":
