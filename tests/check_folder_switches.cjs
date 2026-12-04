@@ -98,9 +98,12 @@ async function main() {
     await toggle(data.tools, false);
     assert.equal(await page.evaluate(() => workbench.scan), null);
     assert.equal(await page.locator("#local-tools-apply").isDisabled(), true);
+    await settled("extract");
     await page.reload();
     await page.waitForFunction(() => applicationStarted);
-    assert.deepEqual(await page.evaluate(() => folderEditors.tools.disabledValues), [data.tools, path.join(data.tools, "关闭子目录")]);
+    const disabled = [child, missing, data.tools, path.join(data.tools, "关闭子目录")];
+    assert.deepEqual(await page.evaluate(() => folderEditors.tools.disabledValues), disabled);
+    assert.deepEqual(await page.evaluate(() => folderEditors.extract.disabledValues), disabled);
 
     await page.evaluate(() => { switchFeature("extract"); WorkspaceLayout.reveal(document.getElementById("queue-title")); });
     await add("queue-targets", [data.archives, child].join("\n"));
@@ -121,7 +124,7 @@ async function main() {
     assert.equal(fs.existsSync(path.join(data.tools, "关闭子目录", "不应重命名.txt")), true);
     assert.equal(fs.existsSync(path.join(data.archives, "test", "extracted.txt")), true);
     assert.deepEqual(await page.evaluate(() => folderEditors.queue.values), []);
-    assert.deepEqual(await page.evaluate(() => folderEditors.extract.disabledValues), [child, missing]);
+    assert.deepEqual(await page.evaluate(() => folderEditors.extract.disabledValues), disabled);
 
     for (const width of [1440, 900, 640, 360]) {
       await page.setViewportSize({ width, height: 900 });

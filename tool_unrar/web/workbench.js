@@ -319,6 +319,7 @@ async function scanLocalTools(resumeId = "") {
   updateWorkbenchTools();
   setLocalToolState("正在扫描", "running");
   try {
+    if (!resumeId) await flushSharedFolderSave();
     workbench.scan = await runWorkspaceOperation("/api/local-tools/scan", "local-tools-progress", resumeId,
       resumeId ? null : readLocalToolSettings());
     if (resumeId) {

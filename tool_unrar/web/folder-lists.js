@@ -74,10 +74,7 @@ class FolderListEditor extends EditableListEditor {
   importFrom(editor) {
     const existing = new Set(this.values.map(FolderListEditor.key));
     const disabled = [...this.disabledValues, ...editor.disabledValues.filter((path) => !existing.has(FolderListEditor.key(path)))];
-    const added = this.addPaths(editor.values);
-    this.setValues(this.values, disabled);
-    this.notifyChange();
-    return added;
+    return this.addPaths(editor.values, disabled);
   }
 
   static key(path) {
@@ -108,13 +105,13 @@ class FolderListEditor extends EditableListEditor {
     return values;
   }
 
-  addPaths(value) {
+  addPaths(value, disabledPaths) {
     if (!this.loaded || this.blocked) throw new Error("路径列表尚未就绪或当前任务正在运行，请稍后再添加。");
     const incoming = this.normalize(value);
     const combined = this.normalize([...this._values, ...incoming]);
     const added = combined.length - this._values.length;
     if (added) {
-      this.setValues(combined);
+      this.setValues(combined, disabledPaths);
     }
     this.report(added ? `已添加 ${added} 个路径，自动忽略重复项。` : "这些路径已在列表中，未重复添加。", added ? "success" : "neutral");
     if (added) this.notifyChange();

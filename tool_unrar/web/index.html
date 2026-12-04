@@ -171,7 +171,8 @@
 
             <div id="remote-target-path-editor" data-folder-list="remote-target-path" data-folder-label="远端待扫描文件夹"
                  data-folder-note="目录与开关按服务器保存，关闭的路径及其子目录会从扫描中排除。" hidden></div>
-            <div id="target-path-editor" data-folder-list="target-path" data-folder-label="待扫描文件夹"></div>
+            <div id="target-path-editor" data-folder-list="target-path" data-folder-label="待扫描文件夹"
+                 data-folder-note="与文件工具共用目录和开关，修改后自动保存。"></div>
 
             <section id="remote-section" class="panel remote-section" aria-labelledby="remote-title">
               <div class="section-heading">
@@ -1379,8 +1380,9 @@
             </div>
 
             <form id="folder-tool-form" novalidate>
-              <div id="folder-tool-targets-editor" data-folder-list="folder-tool-targets" data-folder-label="待整理文件夹">
-                <button id="folder-tool-use-extract-targets" class="inline-action" type="button">使用批量解压中的路径</button>
+              <div id="folder-tool-targets-editor" data-folder-list="folder-tool-targets" data-folder-label="待整理文件夹"
+                   data-folder-note="与批量解压共用目录和开关，修改后自动保存。">
+                <button id="folder-tool-import-saved-targets" class="inline-action" type="button" hidden>导入旧整理目录到共享列表</button>
               </div>
 
               <div class="field-grid">

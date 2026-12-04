@@ -308,7 +308,7 @@ summary:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
 .extension-count { font-size: .75rem; font-weight: 550; }
 /* 路径行与添加区按组件宽度排版，窄弹窗和窄侧栏沿用同一规则。 */
 .folder-list-editor { container: folder-list / inline-size; margin: 0; }
-.folder-list-editor[hidden] { display: none; }
+.folder-list-editor[hidden], .folder-list-editor > [hidden] { display: none; }
 .folder-list-editor .folder-path-list {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

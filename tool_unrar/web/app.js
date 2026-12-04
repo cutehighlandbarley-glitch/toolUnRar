@@ -217,7 +217,7 @@ const elements = {
   folderToolNaming: document.querySelector("#folder-tool-naming"),
   folderToolConflict: document.querySelector("#folder-tool-conflict"),
   folderToolRecursive: document.querySelector("#folder-tool-recursive"),
-  folderToolUseExtractTargets: document.querySelector("#folder-tool-use-extract-targets"),
+  folderToolImportSavedTargets: document.querySelector("#folder-tool-import-saved-targets"),
   folderToolScan: document.querySelector("#folder-tool-scan"),
   folderToolSaveSettings: document.querySelector("#folder-tool-save-settings"),
   folderToolState: document.querySelector("#folder-tool-state"),
@@ -314,9 +314,9 @@ let checkedSevenZipPath = null;
 const loadedFeatures = new Set();
 const loadingFeatures = new Map();
 const folderEditors = {
-  extract: new FolderListEditor(document.querySelector("#target-path-editor"), { onChange: () => scheduleSettingsAutoSave(250) }),
+  extract: new FolderListEditor(document.querySelector("#target-path-editor"), { onChange: () => syncSharedFolderTargets("extract") }),
   cleanup: new FolderListEditor(document.querySelector("#cleanup-target-paths-editor"), { onChange: () => { invalidateCleanupPreview(); scheduleCleanupAutoSave(250); } }),
-  tools: new FolderListEditor(document.querySelector("#folder-tool-targets-editor"), { onChange: () => { invalidateFolderPreviews(); scheduleFolderToolSave(); } }),
+  tools: new FolderListEditor(document.querySelector("#folder-tool-targets-editor"), { onChange: () => syncSharedFolderTargets("tools") }),
   queue: new FolderListEditor(document.querySelector("#queue-targets-editor"), { onChange: () => saveQueuePathDraft() }),
 };
 let localToolsBusy = false;
@@ -328,10 +328,20 @@ function folderEditorFor(control) {
 }
 
 function updateFolderEditorControls() {
-  folderEditors.extract.setDisabled(extractionRunning || cleanupBusy);
+  const sharedBusy = extractionRunning || cleanupBusy || folderToolBusy || localToolsBusy || analysisBusy;
+  folderEditors.extract.setDisabled(sharedBusy);
   folderEditors.cleanup.setDisabled(extractionRunning || cleanupBusy);
-  folderEditors.tools.setDisabled(extractionRunning || cleanupBusy || folderToolBusy || localToolsBusy || analysisBusy);
+  folderEditors.tools.setDisabled(sharedBusy);
   folderEditors.queue.setDisabled(cleanupBusy || queuePathsBusy);
+}
+
+function syncSharedFolderTargets(name) {
+  const source = folderEditors[name];
+  const other = folderEditors[name === "extract" ? "tools" : "extract"];
+  other.setValues(source.values, source.disabledValues);
+  updateFolderToolImport();
+  invalidateFolderPreviews();
+  scheduleSettingsAutoSave(250);
 }
 
 function saveQueuePathDraft() {
@@ -720,7 +730,10 @@ function fillSettings(settings) {
   const targetPaths = Array.isArray(settings.target_paths)
     ? settings.target_paths
     : parsePathLines(settings.target_path || "");
-  folderEditors.extract.setValues(targetPaths, settings.disabled_target_paths || []);
+  for (const key of ["extract", "tools"]) {
+    folderEditors[key].setValues(targetPaths, settings.disabled_target_paths || []);
+  }
+  updateFolderToolImport();
   extensionEditors.included.setValues(settings.extensions);
   extensionEditors.excluded.setValues(settings.excluded_extensions);
   elements.sevenZipPath.value = settings.seven_zip_path || "";
@@ -4204,6 +4217,7 @@ document.addEventListener("keydown", async (event) => {
       toast("垃圾清理规则和位置已保存");
     } else if (activeFeatureName() === "tools") {
       folderEditors.tools.commitDraft();
+      await saveConfiguration(false);
       await saveFolderToolSettings();
       toast("文件工具配置已保存");
     } else {
@@ -4235,7 +4249,7 @@ document.querySelectorAll(".picker-button").forEach((button) => {
         } else {
           target.value = result.path;
         }
-        if (elements.settingsForm.contains(target) || target === elements.targetPath) {
+        if (elements.settingsForm.contains(target) || target === elements.targetPath || target === elements.folderToolTargets) {
           await saveConfiguration(false);
         } else if (target.form === elements.cleanupForm || elements.cleanupForm.contains(target)) {
           await saveCleanupRules(false);
@@ -4309,6 +4323,10 @@ function scheduleSettingsAutoSave(delay = 850) {
       setSaveState(elements.settingsSaveState, "请检查配置", "error");
     }
   }, delay);
+}
+
+async function flushSharedFolderSave() {
+  if (settingsAutoSaveTimer !== null || settingsSaveRequest) await saveConfiguration(false);
 }
 
 elements.saveButton.addEventListener("click", async () => {
@@ -4992,6 +5010,12 @@ function readFolderToolSettings() {
   return {
     target_paths: folderEditors.tools.values,
     disabled_target_paths: folderEditors.tools.disabledValues,
+    ...readFolderToolOptions(),
+  };
+}
+
+function readFolderToolOptions() {
+  return {
     naming_mode: elements.folderToolNaming.value,
     conflict_mode: elements.folderToolConflict.value,
     recursive: elements.folderToolRecursive.checked,
@@ -5001,6 +5025,12 @@ function readFolderToolSettings() {
 let workspacePreferencesAvailable = false;
 let interfaceSettingsWrite = Promise.resolve();
 let folderSettingsWrite = Promise.resolve();
+let legacyFolderToolPaths = { target_paths: [], disabled_target_paths: [] };
+
+function updateFolderToolImport() {
+  const shared = new Set(folderEditors.tools.values.map(FolderListEditor.key));
+  elements.folderToolImportSavedTargets.hidden = legacyFolderToolPaths.target_paths.every((path) => shared.has(FolderListEditor.key(path)));
+}
 
 function readBrowserPreference(key) {
   try { return window.localStorage.getItem(key); }
@@ -5012,9 +5042,9 @@ function writeBrowserPreference(key, value) {
   catch { /* 旧版工作台仍可在当前页面中使用。 */ }
 }
 
-function saveFolderToolSettings(settings = readFolderToolSettings()) {
+function saveFolderToolSettings(settings = readFolderToolOptions()) {
   if (!workspacePreferencesAvailable) {
-    writeBrowserPreference(SshWorkspace.storageKey("toolUnRar.folderToolSettings"), JSON.stringify(settings));
+    writeBrowserPreference(SshWorkspace.storageKey("toolUnRar.folderToolSettings"), JSON.stringify({ ...legacyFolderToolPaths, ...settings }));
     return Promise.resolve();
   }
   const body = JSON.stringify({ folder_tools: settings });
@@ -5119,7 +5149,6 @@ function setFolderToolBusy(busy) {
   elements.folderToolNaming.disabled = busy;
   elements.folderToolConflict.disabled = busy;
   elements.folderToolRecursive.disabled = busy;
-  elements.folderToolUseExtractTargets.disabled = busy;
   updateWorkbenchTools();
   updateFolderToolSelection();
 }
@@ -5127,6 +5156,7 @@ function setFolderToolBusy(busy) {
 elements.folderToolSaveSettings.addEventListener("click", async () => {
   try {
     folderEditors.tools.commitDraft();
+    await saveConfiguration(false);
     await saveFolderToolSettings();
     toast("文件工具配置已保存");
   } catch (error) {
@@ -5141,10 +5171,18 @@ for (const control of [elements.folderToolNaming, elements.folderToolConflict, e
   });
 }
 
-elements.folderToolUseExtractTargets.addEventListener("click", () => {
+elements.folderToolImportSavedTargets.addEventListener("click", async () => {
   try {
-    const added = folderEditors.tools.importFrom(folderEditors.extract);
-    toast(added ? `已添加 ${added} 个批量解压路径` : "没有需要添加的新路径");
+    const added = folderEditors.tools.importFrom({
+      values: legacyFolderToolPaths.target_paths,
+      disabledValues: legacyFolderToolPaths.disabled_target_paths,
+    });
+    await saveConfiguration(false);
+    const imported = { target_paths: [], disabled_target_paths: [] };
+    await saveFolderToolSettings({ ...readFolderToolOptions(), ...imported });
+    legacyFolderToolPaths = imported;
+    updateFolderToolImport();
+    if (added) toast(`已将 ${added} 个旧整理目录加入共享列表`);
   } catch (error) { toast(error.message, "error"); }
 });
 
@@ -5166,6 +5204,7 @@ async function scanFolderTool(resumeId = "") {
   elements.folderToolScan.textContent = "正在扫描…";
   elements.folderToolSummary.hidden = true;
   try {
+    if (!resumeId) await flushSharedFolderSave();
     const payload = resumeId ? null : readFolderToolSettings();
     const result = await runWorkspaceOperation("/api/folder-tools/scan", "folder-tool-progress", resumeId, payload);
     folderToolScanId = result.scan_id || "";
@@ -5175,7 +5214,7 @@ async function scanFolderTool(resumeId = "") {
     elements.folderToolCount.dataset.state = folderToolCandidates.length ? "success" : "idle";
     elements.folderToolState.textContent = folderToolCandidates.length ? "扫描完成" : "没有结果";
     elements.folderToolState.dataset.state = folderToolCandidates.length ? "success" : "idle";
-    if (payload) saveFolderToolSettings(payload).catch((error) => toast(error.message, "error"));
+    if (payload) saveFolderToolSettings().catch((error) => toast(error.message, "error"));
     toast(`扫描完成，发现 ${folderToolCandidates.length} 个可提取文件夹`);
     if (result.warnings?.length) toast(`部分目录未参与预览：${result.warnings[0]}`, "neutral");
   } catch (error) {
@@ -5236,7 +5275,14 @@ async function applyFolderTool(resumeId = "") {
 elements.folderToolApply.addEventListener("click", () => applyFolderTool());
 
 function applyFolderToolSettings(saved) {
-  folderEditors.tools.setValues(saved.target_paths || [], saved.disabled_target_paths || []);
+  const sharedKeys = new Set(folderEditors.tools.values.map(FolderListEditor.key));
+  const importable = parsePathLines(saved.target_paths || []).filter((path) => !sharedKeys.has(FolderListEditor.key(path)));
+  const importableKeys = new Set(importable.map(FolderListEditor.key));
+  legacyFolderToolPaths = {
+    target_paths: importable,
+    disabled_target_paths: parsePathLines(saved.disabled_target_paths || []).filter((path) => importableKeys.has(FolderListEditor.key(path))),
+  };
+  updateFolderToolImport();
   if (["file", "folder", "folder_file"].includes(saved.naming_mode)) elements.folderToolNaming.value = saved.naming_mode;
   if (["skip", "rename", "overwrite"].includes(saved.conflict_mode)) elements.folderToolConflict.value = saved.conflict_mode;
   if (typeof saved.recursive === "boolean") elements.folderToolRecursive.checked = saved.recursive;

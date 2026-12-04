@@ -25,7 +25,9 @@ async function main() {
     await context.addInitScript((paths) => {
       // 模拟旧版本保存在本机浏览器中的整理目录和队列草稿。
       if (!localStorage.getItem("folderListFixtureSeeded")) {
-        localStorage.setItem("toolUnRar.folderToolSettings", JSON.stringify({ target_paths: paths.slice(0, 2), naming_mode: "folder_file", recursive: true }));
+        localStorage.setItem("toolUnRar.folderToolSettings", JSON.stringify({
+          target_paths: [paths[0], paths[1], paths[6]], disabled_target_paths: [paths[6]], naming_mode: "folder_file", recursive: true,
+        }));
         localStorage.setItem("toolUnRar.queueDraftPaths", JSON.stringify(paths.slice(0, 1)));
         localStorage.setItem("folderListFixtureSeeded", "1");
       }
@@ -76,6 +78,7 @@ async function main() {
     assert.equal(await page.evaluate(() => { try { FolderListEditor.normalize([null]); return false; } catch { return true; } }), true);
     await add("target-path", `${data.paths[0]}\n${data.paths[2]}\n${data.paths[2]}`);
     assert.deepEqual(await values("extract"), data.paths.slice(0, 3));
+    assert.deepEqual(await values("tools"), await values("extract"));
     await saved("extract");
 
     // 输入草稿不会被自动保存；较早保存响应不能覆盖较新的列表或输入。
@@ -127,13 +130,23 @@ async function main() {
     await saved("cleanup");
 
     await page.evaluate(() => switchFeature("tools"));
-    await add("folder-tool-targets", data.paths[2]);
-    await page.waitForFunction(async (paths) => JSON.stringify((await api("/api/workspace-settings")).folder_tools.target_paths) === JSON.stringify(paths), data.paths.slice(0, 3));
+    await add("folder-tool-targets", data.paths[5]);
+    assert.deepEqual(await values("extract"), [...data.paths.slice(0, 3), data.paths[4], data.paths[5]]);
+    await saved("extract");
     await page.getByRole("button", { name: `移除路径 ${data.paths[0]}`, exact: true }).click();
-    await page.waitForFunction(async (paths) => JSON.stringify((await api("/api/workspace-settings")).folder_tools.target_paths) === JSON.stringify(paths), data.paths.slice(1, 3));
+    assert.deepEqual(await values("extract"), [data.paths[1], data.paths[2], data.paths[4], data.paths[5]]);
+    await saved("extract");
+    const legacyImport = page.locator("#folder-tool-import-saved-targets");
+    assert.equal(await legacyImport.isVisible(), true);
+    await legacyImport.click();
+    await page.waitForFunction(async () => (await api("/api/workspace-settings")).folder_tools.target_paths?.length === 0);
+    assert.deepEqual(await page.evaluate(() => folderEditors.extract.disabledValues), [data.paths[6]]);
+    assert.equal(await legacyImport.isVisible(), false);
     await page.reload();
     await page.waitForFunction(() => applicationStarted && folderEditors.tools.loaded);
-    assert.deepEqual(await values("tools"), data.paths.slice(1, 3));
+    assert.deepEqual(await values("tools"), [data.paths[1], data.paths[2], data.paths[4], data.paths[5], data.paths[6]]);
+    assert.deepEqual(await values("tools"), await values("extract"));
+    assert.equal(await legacyImport.isVisible(), false);
     await page.evaluate(() => folderEditors.tools.addPaths(["D:\\<script>列表只显示文本</script>\\" + "长文件夹名称".repeat(24)]));
     assert.equal(await page.locator("#folder-tool-targets script").count(), 0);
 

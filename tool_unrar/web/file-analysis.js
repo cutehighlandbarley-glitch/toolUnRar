@@ -146,6 +146,7 @@ async function scanFileAnalysis(resumeId = "") {
   analysisNode("state").textContent = "正在分析";
   analysisNode("state").dataset.state = "running";
   try {
+    if (!resumeId) await flushSharedFolderSave();
     const scan = await runWorkspaceOperation("/api/file-analysis/scan", "file-analysis-progress", resumeId, {
       target_paths: folderEditors.tools.values, disabled_target_paths: folderEditors.tools.disabledValues,
     });
