@@ -18,6 +18,7 @@ class ScanResult:
     archives: Tuple[Path, ...]
     warnings: Tuple[str, ...] = ()
     cancelled: bool = False
+    cached: bool = False
 
 
 class ArchiveScanProgress:

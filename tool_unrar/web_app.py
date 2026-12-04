@@ -112,6 +112,7 @@ from .website_auth import (
     WebsiteCredentialVault,
 )
 from .service import BatchExtractionService
+from .scan_cache import ScanCache
 from .task_queue import PauseGate, TaskQueueRepository
 from .local_tools import LocalFileTools, OperationJournal
 from .file_analysis import FileAnalysisService
@@ -796,7 +797,11 @@ class WebTaskController:
                 settings.password_file,
                 include_no_password=settings.try_empty_password,
             )
-            summary = BatchExtractionService(backend, config_path=self.config_path).run(
+            summary = BatchExtractionService(
+                backend,
+                config_path=self.config_path,
+                scan_cache=getattr(self, "scan_cache", None),
+            ).run(
                 settings=settings,
                 password_book=password_book,
                 cancellation=task.cancellation,
@@ -2248,6 +2253,8 @@ class ToolUnRarHTTPServer(ThreadingHTTPServer):
         self.file_analysis = None
         self.operation_progress = OperationProgress()
         self.run_records = run_records or RunRecords(controller.config_path.parent / "run_records.sqlite3")
+        self.scan_cache = getattr(controller, "scan_cache", None) or ScanCache(controller.config_path.parent / "scan_history.sqlite3")
+        controller.scan_cache = self.scan_cache
         self.ssh_connection_progress = OperationProgress(max_records=24, ttl=90, max_running=12)
         self.nas_runtime = None
         self.native_update = None
@@ -2753,13 +2760,14 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/queue/remove":
                 self._send_json(HTTPStatus.OK, self.server.controller.remove_queued(str(data.get("task_id", ""))))
             elif parsed.path == "/api/local-tools/scan":
-                self._send_json(HTTPStatus.OK, self.server.local_tools.scan(data))
+                self._send_json(HTTPStatus.OK, self._cached_scan("local_tools", data, lambda: self.server.local_tools.scan(data)))
             elif parsed.path == "/api/file-analysis/scan":
-                self._send_json(HTTPStatus.OK, self.server.file_analysis.scan(data))
+                self._send_json(HTTPStatus.OK, self._cached_scan("file_analysis", data, lambda: self.server.file_analysis.scan(data), allow_persisted_always=True))
             elif parsed.path == "/api/file-analysis/hash":
                 self._send_json(HTTPStatus.OK, self.server.file_analysis.hash_files(data))
             elif parsed.path == "/api/local-tools/apply":
                 result = self.server.controller.local_action(lambda: self.server.local_tools.apply(data))
+                self.server.scan_cache.invalidate()
                 self._send_json(HTTPStatus.OK, result)
             elif parsed.path == "/api/local-tools/undo":
                 result = self.server.controller.local_action(lambda: self.server.local_tools.journal.undo(data.get("operation_ids")))
@@ -2838,16 +2846,22 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
                 )
                 self._send_json(HTTPStatus.OK, result)
             elif parsed.path == "/api/cleanup/scan":
-                scan = self.server.cleanup_controller.scan(data)
+                extra_opts = {
+                    "rules": self.server.cleanup_controller.get_rules(),
+                    "library_count": self.server.cleanup_controller._junk_library.signature_count(),
+                }
+                scan = self._cached_scan("cleanup", data, lambda: self.server.cleanup_controller.scan(data), extra_options=extra_opts)
                 self._send_json(HTTPStatus.OK, scan)
             elif parsed.path == "/api/cleanup/clean":
                 summary = self.server.cleanup_controller.clean(data)
+                self.server.scan_cache.invalidate()
                 self._send_json(HTTPStatus.OK, summary)
             elif parsed.path == "/api/folder-tools/scan":
-                result = self.server.folder_tools.scan(data)
+                result = self._cached_scan("folder_tools", data, lambda: self.server.folder_tools.scan(data))
                 self._send_json(HTTPStatus.OK, result)
             elif parsed.path == "/api/folder-tools/apply":
                 result = self.server.controller.local_action(lambda: self.server.folder_tools.apply(data))
+                self.server.scan_cache.invalidate()
                 self._send_json(HTTPStatus.OK, result)
             elif parsed.path == "/api/netdisk/settings":
                 result = self.server.netdisk_controller.save_settings(data)
@@ -3050,6 +3064,74 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
                     })
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                     pass
+
+    def _cached_scan(
+        self,
+        kind: str,
+        data: Mapping[str, Any],
+        runner: Callable[[], Dict[str, Any]],
+        *,
+        extra_options: Optional[Mapping[str, Any]] = None,
+        allow_persisted_always: bool = False,
+    ) -> Dict[str, Any]:
+        """目录元数据未发生变化时直接复用上次扫描结果，否则执行完整扫描并更新基线。"""
+
+        scan_cache = getattr(self.server, "scan_cache", None)
+        if scan_cache is None or data.get("force_rescan"):
+            return runner()
+
+        raw_targets = data.get("target_paths")
+        if isinstance(raw_targets, str):
+            targets = [line.strip() for line in raw_targets.splitlines() if line.strip()]
+        elif isinstance(raw_targets, (list, tuple)):
+            targets = [str(item).strip() for item in raw_targets if str(item).strip()]
+        else:
+            single = str(data.get("target_path", "")).strip()
+            targets = [single] if single else []
+
+        raw_disabled = data.get("disabled_target_paths") or ()
+        disabled_paths = [str(item).strip() for item in raw_disabled if str(item).strip()] if isinstance(raw_disabled, (list, tuple)) else []
+        recursive = bool(data.get("recursive", True))
+        options: Dict[str, Any] = {
+            key: value for key, value in data.items()
+            if key not in ("_progress_id", "force_rescan", "target_paths", "target_path")
+        }
+        if extra_options:
+            options["_extra"] = dict(extra_options)
+
+        hit, fingerprint, entry_count, complete = scan_cache.lookup(
+            kind,
+            targets,
+            options,
+            disabled_paths=disabled_paths,
+            recursive=recursive,
+            allow_persisted=True,
+        )
+        if hit is not None and isinstance(hit.payload, dict):
+            payload = hit.payload
+            is_empty = (
+                payload.get("total_count") == 0
+                or (isinstance(payload.get("candidates"), list) and len(payload["candidates"]) == 0)
+                or (isinstance(payload.get("groups"), list) and len(payload["groups"]) == 0)
+            )
+            if hit.from_memory or allow_persisted_always or is_empty:
+                return {
+                    **payload,
+                    "cached": True,
+                    "message": "目录无变更，已复用上次扫描结果（跳过重复扫描）",
+                }
+
+        result = runner()
+        if complete and fingerprint and isinstance(result, dict) and not result.get("truncated"):
+            scan_cache.store(
+                kind,
+                targets,
+                options,
+                fingerprint,
+                entry_count,
+                result,
+            )
+        return result
 
     def _workspace_body(self, length: int):
         while length:
@@ -3327,6 +3409,8 @@ def create_web_server(
         pass
     journal = OperationJournal(config_directory / "file_operations.sqlite3")
     run_records = RunRecords(config_directory / "run_records.sqlite3")
+    scan_cache = ScanCache(config_directory / "scan_history.sqlite3")
+    controller.scan_cache = scan_cache
     active_junk_library = junk_library or JunkLibrary(
         database_path=config_directory / "junk_library.sqlite3",
         default_quarantine=config_directory / "junk_files",
@@ -3370,6 +3454,7 @@ def create_web_server(
             *controller.queue.managed_paths(),
             *journal.managed_paths(),
             *run_records.managed_paths(),
+            *scan_cache.managed_paths(),
             config_directory / "backups",
             config_directory / "backup_settings.json",
             config_directory / "pending_restore.json",
@@ -3406,6 +3491,7 @@ def create_web_server(
             *controller.queue.managed_paths(),
             *journal.managed_paths(),
             *run_records.managed_paths(),
+            *scan_cache.managed_paths(),
             config_directory / "backups",
             *active_junk_library.managed_paths(),
             *active_netdisk_controller.history.managed_paths(),
@@ -3438,7 +3524,7 @@ def create_web_server(
     )
     active_folder_tools = folder_tool_service or FolderToolService(journal=journal)
     local_tools = LocalFileTools(journal, active_junk_library.get_quarantine_directory,
-                                excluded=(*nas_managed, *config.managed_paths(), *journal.managed_paths(), *run_records.managed_paths(), *controller.queue.managed_paths(), *controller.password_statistics_paths(),
+                                excluded=(*nas_managed, *config.managed_paths(), *journal.managed_paths(), *run_records.managed_paths(), *scan_cache.managed_paths(), *controller.queue.managed_paths(), *controller.password_statistics_paths(),
                                           *active_history.managed_paths(), *active_monitor_repository.managed_paths(), *active_junk_library.managed_paths(),
                                           *active_netdisk_controller.history.managed_paths(), *account_managed_paths,
                                           config_directory / "backups", settings.password_file,

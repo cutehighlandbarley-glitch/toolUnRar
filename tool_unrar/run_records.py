@@ -102,6 +102,8 @@ def _outcome(action: str, status: int, result: Mapping) -> tuple[str, dict, str]
         state = "completed"
     # 网页解析返回的数据带有提取码和解压密码，只记数量和状态。
     message = "" if action.startswith("/api/netdisk/") else str(result.get("error") or result.get("message") or "")[:750]
+    if not message and result.get("cached"):
+        message = "目录无变更，已复用上次扫描结果（跳过重复扫描）"
     if status >= 400 and not message:
         message = "操作未完成，请查看详细记录。"
     return state, counts, message

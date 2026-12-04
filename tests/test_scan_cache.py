@@ -1,0 +1,104 @@
+"""验证目录扫描缓存与扫描历史：无变更跳过、变更后自动重扫、重启后持久复用。"""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from tool_unrar.models import AppSettings
+from tool_unrar.scan_cache import ScanCache, compute_tree_fingerprint
+from tool_unrar.scanner import ArchiveScanner
+from tool_unrar.service import scan_configured_targets
+
+
+class CountingScanner(ArchiveScanner):
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls = 0
+
+    def scan(self, *args, **kwargs):
+        self.calls += 1
+        return super().scan(*args, **kwargs)
+
+
+class ScanCacheTests(unittest.TestCase):
+    def test_unchanged_directory_skips_rescan_and_records_history(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "downloads"
+            nested = target / "sub"
+            nested.mkdir(parents=True)
+            archive = nested / "demo.zip"
+            archive.write_bytes(b"PK\x03\x04dummy")
+
+            cache = ScanCache(root / "scan_history.sqlite3")
+            scanner = CountingScanner()
+            settings = AppSettings(
+                target_path=target,
+                target_paths=(target,),
+                extensions=(".zip", ".rar", ".7z"),
+                password_file=root / "passwords.txt",
+            )
+
+            first = scan_configured_targets(settings, scanner=scanner, scan_cache=cache)
+            self.assertFalse(first.cached)
+            self.assertEqual(scanner.calls, 1)
+            self.assertEqual(len(first.archives), 1)
+
+            # 无变更再次扫描：直接复用，不再调用底层扫描器
+            second = scan_configured_targets(settings, scanner=scanner, scan_cache=cache)
+            self.assertTrue(second.cached)
+            self.assertEqual(scanner.calls, 1)
+            self.assertEqual(second.archives, first.archives)
+
+            # 模拟服务重启：新 ScanCache 实例读取同一 SQLite 仍命中缓存
+            reloaded = ScanCache(root / "scan_history.sqlite3")
+            third = scan_configured_targets(settings, scanner=scanner, scan_cache=reloaded)
+            self.assertTrue(third.cached)
+            self.assertEqual(scanner.calls, 1)
+
+            history = reloaded.recent_history(limit=10, kind="extract")
+            self.assertEqual(len(history), 3)
+            self.assertEqual(sum(1 for item in history if item["cached"]), 2)
+
+            # 目录内新增文件后：指纹变化，自动触发重新扫描
+            (nested / "added.rar").write_bytes(b"Rar!\x1a\x07\x00dummy")
+            fourth = scan_configured_targets(settings, scanner=scanner, scan_cache=reloaded)
+            self.assertFalse(fourth.cached)
+            self.assertEqual(scanner.calls, 2)
+            self.assertEqual(len(fourth.archives), 2)
+
+    def test_options_change_and_disabled_paths_invalidate_fingerprint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "data"
+            ignored = target / "ignored"
+            ignored.mkdir(parents=True)
+            (target / "a.txt").write_text("hello", encoding="utf-8")
+            (ignored / "b.txt").write_text("world", encoding="utf-8")
+
+            fp_all, _, ok1 = compute_tree_fingerprint([target])
+            fp_excluded, _, ok2 = compute_tree_fingerprint([target], disabled_paths=[ignored])
+            self.assertTrue(ok1 and ok2)
+            self.assertNotEqual(fp_all, fp_excluded)
+
+            # 修改被排除目录中的文件不应影响排除后的指纹
+            (ignored / "c.txt").write_text("new", encoding="utf-8")
+            fp_excluded_after, _, ok3 = compute_tree_fingerprint([target], disabled_paths=[ignored])
+            self.assertTrue(ok3)
+            self.assertEqual(fp_excluded, fp_excluded_after)
+
+            # 选项变化时缓存不会误命中
+            fp_current, _, ok4 = compute_tree_fingerprint([target])
+            self.assertTrue(ok4)
+            cache = ScanCache(root / "scan_history.sqlite3")
+            cache.store("cleanup", [target], {"mode": "a"}, fp_current, 4, {"total_count": 0})
+            hit_same, _, _, _ = cache.lookup("cleanup", [target], {"mode": "a"})
+            hit_diff, _, _, _ = cache.lookup("cleanup", [target], {"mode": "b"})
+            self.assertIsNotNone(hit_same)
+            self.assertIsNone(hit_diff)
+
+
+if __name__ == "__main__":
+    unittest.main()

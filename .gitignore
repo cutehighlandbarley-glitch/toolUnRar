@@ -28,6 +28,8 @@ file_operations.sqlite3
 file_operations.sqlite3-*
 run_records.sqlite3
 run_records.sqlite3-*
+scan_history.sqlite3
+scan_history.sqlite3-*
 .session_token
 remote_hosts.json
 config.json

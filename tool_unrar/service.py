@@ -23,6 +23,7 @@ from .models import (
 )
 from .passwords import PasswordBook
 from .password_stats import PasswordRanking, PasswordStatistics, PasswordStatisticsError
+from .scan_cache import ScanCache
 from .scanner import ArchiveScanner, ArchiveScanProgress, ScanResult, archive_base_name
 from .local_tools import file_snapshot
 from .path_selection import PathExclusions
@@ -50,12 +51,47 @@ def scan_configured_targets(
     scanner: Optional[ArchiveScanner] = None,
     cancellation: Optional[CancellationToken] = None,
     progress: Optional[ArchiveScanProgress] = None,
+    scan_cache: Optional[ScanCache] = None,
 ) -> ScanResult:
-    """按配置顺序扫描多个路径，并对重复压缩包和警告去重。"""
+    """按配置顺序扫描多个路径，并对重复压缩包和警告去重；目录无变更时复用上次扫描结果。"""
 
     targets = settings.scan_targets
     if not targets:
         raise ValueError("请至少添加并启用一个待扫描路径")
+
+    cache_options = {
+        "extensions": [ext.casefold() for ext in settings.extensions],
+        "excluded_extensions": [ext.casefold() for ext in settings.excluded_extensions],
+        "include_extensionless_files": bool(settings.include_extensionless_files),
+        "recursive": bool(settings.recursive),
+        "follow_symlinks": bool(settings.follow_symlinks),
+        "disabled_target_paths": sorted(str(p) for p in settings.disabled_target_paths),
+    }
+    fingerprint = ""
+    entry_count = 0
+    complete = False
+    if scan_cache is not None:
+        hit, fingerprint, entry_count, complete = scan_cache.lookup(
+            "extract",
+            targets,
+            cache_options,
+            disabled_paths=settings.disabled_target_paths,
+            recursive=settings.recursive,
+            follow_symlinks=settings.follow_symlinks,
+            allow_persisted=True,
+        )
+        if hit is not None and isinstance(hit.payload, dict):
+            cached_archives = tuple(Path(item) for item in hit.payload.get("archives", ()))
+            if all(path.exists() for path in cached_archives):
+                if progress is not None:
+                    for archive in cached_archives:
+                        progress.checked(archive, archive, count=0)
+                    progress.finish()
+                return ScanResult(
+                    cached_archives,
+                    tuple(str(w) for w in hit.payload.get("warnings", ())),
+                    cached=True,
+                )
 
     active_scanner = scanner or ArchiveScanner()
     archives: List[Path] = []
@@ -94,6 +130,18 @@ def scan_configured_targets(
         if result.cancelled:
             return ScanResult(tuple(archives), tuple(warnings), cancelled=True)
 
+    if scan_cache is not None and complete and fingerprint:
+        scan_cache.store(
+            "extract",
+            targets,
+            cache_options,
+            fingerprint,
+            entry_count,
+            {"archives": [str(item) for item in archives], "warnings": list(warnings)},
+            item_count=len(archives),
+            message="找到 {0} 个压缩包".format(len(archives)),
+        )
+
     return ScanResult(tuple(archives), tuple(warnings))
 
 
@@ -106,11 +154,13 @@ class BatchExtractionService:
         scanner: Optional[ArchiveScanner] = None,
         password_statistics: Optional[PasswordStatistics] = None,
         config_path: Optional[Path] = None,
+        scan_cache: Optional[ScanCache] = None,
     ) -> None:
         self._backend = backend
         self._scanner = scanner or ArchiveScanner()
         self._password_statistics = password_statistics
         self._config_path = config_path
+        self._scan_cache = scan_cache
 
     def scan(
         self,
@@ -123,6 +173,7 @@ class BatchExtractionService:
             scanner=self._scanner,
             cancellation=cancellation,
             progress=progress,
+            scan_cache=self._scan_cache,
         )
 
     @staticmethod
@@ -182,7 +233,11 @@ class BatchExtractionService:
             callback,
             ExtractionEvent(
                 EventKind.SCAN_COMPLETED,
-                message="找到 {0} 个压缩包".format(total),
+                message=(
+                    "目录无变更，跳过重复扫描，复用上次结果（找到 {0} 个压缩包）".format(total)
+                    if scan_result.cached
+                    else "找到 {0} 个压缩包".format(total)
+                ),
                 total=total,
             ),
         )
