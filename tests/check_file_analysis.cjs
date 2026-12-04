@@ -33,8 +33,10 @@ async function main() {
     await page.goto(data.url);
     await page.waitForFunction(() => applicationStarted);
     assert.equal(await page.locator("#file-analysis-panel").isVisible(), false, "默认显示当前工具的结果");
-    await page.locator("#workspace-mode").selectOption("tools");
+    await page.locator('[data-workspace-tab="tools"]').click();
     await page.locator("#local-tools-mode").selectOption("analysis");
+    assert.equal(await page.locator(".folder-tool-results").isVisible(), false, "切换到空间分析后应隐藏移动预览");
+    assert.equal(await page.locator("#file-analysis-panel").isVisible(), true, "切换到空间分析后应显示空间分析面板");
     const closedPath = path.join(data.tools, "关闭分析");
     await page.locator("#folder-tool-targets-add-input").fill(data.tools + "\n" + closedPath);
     await page.locator("#folder-tool-targets-add-input").press("Enter");

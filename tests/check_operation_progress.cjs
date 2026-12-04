@@ -95,7 +95,7 @@ async function main() {
       await route.continue();
     });
     await page.waitForRequest((request) => request.url().includes("/api/run-records?scope=cleanup&"));
-    await page.locator("#workspace-mode").selectOption("tools");
+    await page.locator('[data-workspace-tab="tools"]').click();
     await page.locator("#local-tools-mode").selectOption("analysis");
     await recordList.getByText("分析目录空间", { exact: true }).waitFor();
     const previousResponse = page.waitForResponse((response) => response.url().includes("/api/run-records?scope=cleanup&"));
@@ -111,7 +111,7 @@ async function main() {
     await page.setViewportSize({ width: 360, height: 800 });
     await page.reload();
     await page.waitForFunction(() => applicationStarted);
-    await page.locator("#workspace-mode").selectOption("cleanup");
+    await page.locator('[data-workspace-tab="cleanup"]').click();
     await results.click();
     await recordList.getByText("清理选中项", { exact: true }).waitFor();
     assert.equal(await page.locator("#workspace-run-records").evaluate((element) => element.scrollWidth <= element.clientWidth + 1), true);

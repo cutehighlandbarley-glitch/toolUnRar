@@ -31,12 +31,12 @@ async function main() {
     page.on("request", (request) => { if (request.method() === "POST" && new URL(request.url()).pathname !== "/api/workspace-settings") posts.push(new URL(request.url()).pathname); });
     await page.goto(data.url);
     await page.waitForFunction(() => applicationStarted);
-    const mode = page.getByRole("combobox", { name: "任务类型" });
-    await mode.selectOption("tools");
+    const tablist = page.getByRole("tablist", { name: "任务类型" });
+    await tablist.getByRole("tab", { name: "文件工具" }).click();
     assert.equal(await page.evaluate(() => activeFeatureName()), "tools");
-    await mode.selectOption("extract");
+    await tablist.getByRole("tab", { name: "批量解压" }).click();
     assert.equal(await page.evaluate(() => activeFeatureName()), "extract");
-    assert.equal(await page.locator("#workspace-mode").count(), 1);
+    assert.equal(await page.locator("#workspace-tabs [role=\"tab\"]").count(), 4);
     assert.equal(await page.locator("dialog[open]").count(), 0);
 
     // 四种目录列表使用同一个只读复制入口，停用路径同样可以复制。

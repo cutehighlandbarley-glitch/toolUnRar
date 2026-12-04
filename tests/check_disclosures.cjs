@@ -56,22 +56,33 @@ async function main() {
           const workspace = page.locator("#file-workspace");
           const before = await workspace.boundingBox();
           await trigger.press("Enter");
-          assert.deepEqual(await popup.locator("[data-workspace-tool-option]:visible").evaluateAll(
-            (buttons) => buttons.map((button) => button.dataset.workspaceToolOption)), ids);
-          for (const id of ids) {
-            const option = popup.locator(`[data-workspace-tool-option="${id}"]`);
-            await option.press("Space");
+          if (ids.length === 1) {
+            const [id] = ids;
             assert.equal(await popup.locator(`#${id}`).isVisible(), true);
+            assert.equal(await page.locator("#workspace-tool-back").isVisible(), false);
             const bounds = await popup.boundingBox();
             assert.ok(bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= width + 1
               && bounds.y + bounds.height <= height + 1, `${id} 弹窗应位于视口内`);
             const overflow = await popup.locator(".workspace-tool-dialog-scroll").evaluate((node) => node.scrollWidth > node.clientWidth + 1);
             assert.equal(overflow, false, `${id} 在 ${width} 像素下不能横向溢出`);
-            if (!desktop && [1440, 360].includes(width) && id === "extraction-queue-panel") {
-              await popup.screenshot({ path: path.join(output, `workspace-dialog-queue-${width}.png`) });
+          } else {
+            assert.deepEqual(await popup.locator("[data-workspace-tool-option]:visible").evaluateAll(
+              (buttons) => buttons.map((button) => button.dataset.workspaceToolOption)), ids);
+            for (const id of ids) {
+              const option = popup.locator(`[data-workspace-tool-option="${id}"]`);
+              await option.press("Space");
+              assert.equal(await popup.locator(`#${id}`).isVisible(), true);
+              const bounds = await popup.boundingBox();
+              assert.ok(bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= width + 1
+                && bounds.y + bounds.height <= height + 1, `${id} 弹窗应位于视口内`);
+              const overflow = await popup.locator(".workspace-tool-dialog-scroll").evaluate((node) => node.scrollWidth > node.clientWidth + 1);
+              assert.equal(overflow, false, `${id} 在 ${width} 像素下不能横向溢出`);
+              if (!desktop && [1440, 360].includes(width) && id === "extraction-queue-panel") {
+                await popup.screenshot({ path: path.join(output, `workspace-dialog-queue-${width}.png`) });
+              }
+              await page.locator("#workspace-tool-back").press("Enter");
+              assert.equal(await option.evaluate((node) => node === document.activeElement), true);
             }
-            await page.locator("#workspace-tool-back").press("Enter");
-            assert.equal(await option.evaluate((node) => node === document.activeElement), true);
           }
           await page.keyboard.press("Escape");
           assert.equal(await popup.isVisible(), false);

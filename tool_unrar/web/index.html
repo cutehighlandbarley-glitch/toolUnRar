@@ -45,7 +45,7 @@
             </span>
             <span>
               <strong>toolUnRar</strong>
-              <small id="workspace-location" class="workspace-location" aria-live="polite">本机</small>
+              <small id="workspace-location" class="workspace-location" aria-live="polite">本机模式</small>
             </span>
             <button id="compact-mode-button" class="compact-mode-button" type="button" aria-pressed="false">紧凑模式</button>
             <button id="ssh-workspace-button" class="button button-secondary ssh-workspace-button" type="button" aria-expanded="false" aria-controls="ssh-workspace-settings">
@@ -117,17 +117,27 @@
       </nav>
 
       <main id="file-workspace" class="file-workspace" aria-label="任务工作台" data-workspace-pane="input">
+        <div id="ssh-mode-banner" class="ssh-mode-banner" role="status" aria-live="polite" hidden>
+          <div class="ssh-mode-banner-copy">
+            <span class="ssh-mode-badge"><i aria-hidden="true"></i>SSH 远端模式</span>
+            <strong id="ssh-mode-host">SSH 工作台</strong>
+            <small id="ssh-mode-detail">所有目录、密码本、任务和运行记录均在远端主机执行</small>
+          </div>
+          <div class="ssh-mode-banner-actions">
+            <button id="ssh-mode-manage" class="button button-secondary" type="button">切换 / 管理</button>
+            <button id="ssh-mode-local" class="button button-quiet" type="button">返回本机模式</button>
+          </div>
+        </div>
         <header class="workspace-entry">
           <div class="workspace-task-controls">
-            <label id="workspace-mode-label" class="sr-only" for="workspace-mode">任务类型</label>
-            <select id="workspace-mode">
-              <option value="extract">批量解压</option>
-              <option value="cleanup">垃圾清理</option>
-              <option value="netdisk">网盘转存</option>
-              <option value="tools">文件工具</option>
-            </select>
+            <div id="workspace-tabs" class="workspace-tabs" role="tablist" aria-label="任务类型">
+              <button class="workspace-tab is-active" role="tab" type="button" data-workspace-tab="extract" aria-selected="true" aria-controls="extract-view">批量解压</button>
+              <button class="workspace-tab" role="tab" type="button" data-workspace-tab="cleanup" aria-selected="false" aria-controls="cleanup-view" tabindex="-1">垃圾清理</button>
+              <button class="workspace-tab" role="tab" type="button" data-workspace-tab="netdisk" aria-selected="false" aria-controls="netdisk-view" tabindex="-1">网盘转存</button>
+              <button class="workspace-tab" role="tab" type="button" data-workspace-tab="tools" aria-selected="false" aria-controls="tools-view" tabindex="-1">文件工具</button>
+            </div>
             <button id="workspace-more-button" class="button button-quiet" type="button" aria-haspopup="dialog" aria-controls="workspace-tool-dialog" aria-expanded="false" aria-label="更多操作">
-              <span aria-hidden="true">···</span> 更多
+              <span class="workspace-more-icon" aria-hidden="true">···</span> <span id="workspace-more-label">更多</span>
             </button>
           </div>
           <div id="workspace-activity" class="workspace-activity" aria-label="任务进度" hidden></div>
@@ -144,7 +154,7 @@
               <div class="heading-copy">
                 <span class="step-number">01</span>
                 <span class="heading-text">
-                  <h2 id="extraction-input-title" tabindex="-1">批量解压</h2>
+                  <h2 id="extraction-input-title" tabindex="-1">解压目录与执行</h2>
                   <small>选择目录，使用已保存的设置执行</small>
                 </span>
               </div>
@@ -203,8 +213,8 @@
                     <label>默认目录<input id="remote-host-default-path" type="text" value="~" autocomplete="off" spellcheck="false" /></label>
                     <label>远端输出目录（可选）<input id="remote-host-output-directory" type="text" autocomplete="off" spellcheck="false" placeholder="留空时在源包旁解压" /></label>
                     <label>远端工具路径（可选）<input id="remote-host-tool-path" type="text" autocomplete="off" spellcheck="false" placeholder="例如 /usr/bin/7z；留空自动检测" /></label>
-                    <label class="remote-span">原生工作台目录<input id="remote-host-native-root" type="text" autocomplete="off" spellcheck="false" placeholder="例如 ~/.toolunrar-workspace，留空连接已有服务" /></label>
-                    <label class="remote-check remote-span"><input id="remote-host-workspace-autostart" type="checkbox"> 连接时自动启动已有飞牛服务</label>
+                    <label class="remote-span">原生工作台目录<input id="remote-host-native-root" type="text" autocomplete="off" spellcheck="false" placeholder="留空时优先连已有端口，无服务则自动部署原生工作台" /></label>
+                    <label class="remote-check remote-span"><input id="remote-host-workspace-autostart" type="checkbox"> 连接时自动启动已有常驻服务（systemd）</label>
                     <label class="remote-check remote-span"><input id="remote-host-auto-install" type="checkbox" checked /> 远端没有工具时自动上传并安装 7zzs（Linux x64）</label>
                     <label id="remote-host-tool-dir-field">工具安装目录<input id="remote-host-tool-dir" type="text" value="~/.local/bin" autocomplete="off" spellcheck="false" /></label>
                   </div>
@@ -586,7 +596,7 @@
                   <div class="monitor-option-grid">
                     <label class="check-option monitor-option">
                       <input id="monitor-enabled" type="checkbox">
-                      <span><strong>启用文件夹监控</strong><small>使用上方待扫描文件夹列表</small></span>
+                      <span><strong>启用文件夹监控</strong><small>使用“批量解压”中的待扫描文件夹列表</small></span>
                     </label>
                     <label class="check-option monitor-option warning-option">
                       <input id="monitor-auto-extract" type="checkbox">
@@ -680,7 +690,7 @@
               <div class="heading-copy">
                 <span class="step-number">01</span>
                 <span class="heading-text">
-                  <h2 id="cleanup-rules-title" tabindex="-1">垃圾清理</h2>
+                  <h2 id="cleanup-rules-title" tabindex="-1">清理目录与扫描</h2>
                   <small>添加目录，扫描预览后选择需要清理的文件</small>
                 </span>
               </div>
@@ -695,7 +705,7 @@
                 <button id="scan-cleanup-button" class="button button-primary" type="button">扫描垃圾文件</button>
                 <button id="preview-download-junk" class="button button-secondary" type="button" title="默认启用全部下载附带识别方式；只预览，不移动文件">仅预览下载附带垃圾</button>
               </div>
-              <p class="primary-action-hint">扫描只生成预览，不修改文件；需要调整规则时展开“识别设置”。</p>
+              <p class="primary-action-hint">扫描只生成预览，不修改文件；需要调整规则或样本库时，点击上方“更多”。</p>
               <a class="workspace-jump" href="#cleanup-results-title">查看扫描结果 ↓</a>
             </div>
 
@@ -1336,7 +1346,7 @@
               <div class="heading-copy">
                 <span class="step-number">01</span>
                 <span class="heading-text">
-                  <h2 id="folder-tool-title" tabindex="-1">文件工具</h2>
+                  <h2 id="folder-tool-title" tabindex="-1">整理目录与工具</h2>
                 </span>
               </div>
             </div>
@@ -1428,6 +1438,7 @@
               <span id="folder-tool-count" class="state-pill" data-state="idle">0 项</span>
               <a class="workspace-jump" href="#folder-tool-title">回到操作 ↑</a>
             </div>
+            <section id="folder-tool-progress" class="operation-progress" aria-label="文件夹扫描与提取进度" hidden></section>
             <div class="selection-toolbar">
               <label class="select-all-option" for="folder-tool-select-all">
                 <input id="folder-tool-select-all" type="checkbox" disabled>
@@ -1436,7 +1447,6 @@
               <span id="folder-tool-selection">已选择 0 项</span>
               <span data-workspace-action-compact="folder-tool-apply"></span>
             </div>
-            <section id="folder-tool-progress" class="operation-progress" aria-label="文件夹扫描与提取进度" hidden></section>
             <div id="folder-tool-list" class="candidate-list folder-tool-list" aria-live="polite">
               <div class="candidate-empty"><strong>尚未扫描</strong><span>扫描后将在这里显示原路径和移动目标。</span></div>
             </div>
@@ -1444,9 +1454,9 @@
           </section>
           <section id="batch-tools-panel" class="panel task-panel local-tools-panel" data-file-tool-result="batch" aria-labelledby="local-tools-title" hidden>
             <div class="section-heading task-heading"><h2 id="local-tools-title" tabindex="-1">批量预览</h2><span id="local-tools-state" class="state-pill">等待预览</span></div>
+            <section id="local-tools-progress" class="operation-progress" aria-label="批量文件工具进度" hidden></section>
             <div class="workbench-actions"><button id="local-tools-select-all" class="button button-secondary" type="button">选择当前预览</button><span data-workspace-action-compact="local-tools-apply"></span></div>
             <p id="local-tools-summary" role="status">扫描只生成预览，不修改文件。</p>
-            <section id="local-tools-progress" class="operation-progress" aria-label="批量文件工具进度" hidden></section>
             <div id="local-tools-preview" class="workbench-list" aria-live="polite"></div><button id="local-tools-more" class="button button-quiet" type="button" hidden>显示更多</button>
             <details class="workbench-details"><summary>整理记录与撤销 <span>只撤销未被后续修改的移动和重命名</span></summary><div class="workbench-content"><button id="local-history-refresh" class="button button-quiet" type="button">刷新记录</button><div id="local-history-list" class="workbench-list"></div></div></details>
           </section>
@@ -1505,9 +1515,9 @@
         <div class="extension-heading"><label></label><span class="extension-count"></span></div>
         <ul class="extension-list folder-path-list"></ul>
         <div class="folder-path-add-action">
-          <textarea class="extension-add-input" rows="2" spellcheck="false" maxlength="65536" placeholder="输入或粘贴文件夹路径，回车添加"></textarea>
-          <button class="button button-secondary extension-add-button" type="button">添加路径</button>
+          <textarea class="extension-add-input" rows="2" spellcheck="false" maxlength="65536" placeholder="输入或粘贴文件夹路径（支持多行），回车添加"></textarea>
           <button class="button button-secondary picker-button" data-kind="target" data-append-lines="true" type="button">浏览添加</button>
+          <button class="button button-secondary extension-add-button" type="button">添加路径</button>
         </div>
         <p class="extension-state" role="status"></p>
       </template>

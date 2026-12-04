@@ -67,7 +67,7 @@ const WorkspaceLayout = (() => {
       const availableBelowHeader = innerHeight - workspaceEntry.getBoundingClientRect().bottom - scrollY - 16;
       workspace.style.setProperty("--workspace-pane-height", `${Math.max(200, Math.floor(availableBelowHeader))}px`);
       for (const { workspace, panel, list } of fittedPanels) {
-        if (!workspace.getClientRects().length) continue;
+        if (!workspace.getClientRects().length || panel.hidden) continue;
         if (!splitViewport.matches) {
           panel.removeAttribute("data-viewport-fit");
           panel.style.removeProperty("--workspace-panel-height");
@@ -199,7 +199,27 @@ const WorkspaceLayout = (() => {
       button.addEventListener("click", () => showTool(panel));
       toolsMenu.append(button);
     }
-    tools.set(panel, { feature, title, button });
+    tools.set(panel, { feature, title, button, label });
+  }
+
+  function toolsForFeature(feature) {
+    return [...tools.entries()].filter(([, meta]) => meta.feature === feature && meta.button);
+  }
+
+  function updateToolsTrigger(feature = document.body.dataset.activeFeature || "extract") {
+    const items = toolsForFeature(feature);
+    const labelNode = byId("workspace-more-label");
+    const iconNode = toolsTrigger.querySelector(".workspace-more-icon");
+    if (items.length === 1) {
+      const text = items[0][1].label;
+      if (labelNode) labelNode.textContent = text;
+      if (iconNode) iconNode.textContent = "⚙";
+      toolsTrigger.setAttribute("aria-label", text);
+    } else {
+      if (labelNode) labelNode.textContent = "更多";
+      if (iconNode) iconNode.textContent = "···";
+      toolsTrigger.setAttribute("aria-label", "更多操作");
+    }
   }
 
   function prepareTools() {
@@ -227,7 +247,12 @@ const WorkspaceLayout = (() => {
     registerTool("tools", folder, "命名与冲突设置", "设置上移命名和同名处理");
 
     byId("workspace-browser").before(pickerAnchor);
-    toolsTrigger.addEventListener("click", () => showTools(document.body.dataset.activeFeature || "extract"));
+    toolsTrigger.addEventListener("click", () => {
+      const feature = document.body.dataset.activeFeature || "extract";
+      const items = toolsForFeature(feature);
+      if (items.length === 1) showTool(items[0][0], { direct: true });
+      else showTools(feature);
+    });
     toolsBack.addEventListener("click", () => showTools(toolsDialog.dataset.feature));
     byId("workspace-tool-close").addEventListener("click", closeTools);
     toolsDialog.addEventListener("cancel", (event) => {
@@ -278,7 +303,7 @@ const WorkspaceLayout = (() => {
     else toolsTitle.focus({ preventScroll: true });
   }
 
-  function showTool(panel) {
+  function showTool(panel, { direct = false } = {}) {
     const { feature, title } = tools.get(panel);
     if (activeTool !== panel) {
       NasIntegration.closeBrowser();
@@ -288,7 +313,7 @@ const WorkspaceLayout = (() => {
       toolsContent.hidden = false;
       toolsMenu.hidden = true;
       toolsTitle.hidden = true;
-      toolsBack.hidden = false;
+      toolsBack.hidden = direct || toolsForFeature(feature).length <= 1;
       toolsDialog.dataset.view = "detail";
       toolsDialog.setAttribute("aria-labelledby", title.id);
       openTools(feature);
@@ -352,6 +377,7 @@ const WorkspaceLayout = (() => {
   }
 
   function showResults(feature, scope) {
+    updateToolsTrigger(feature);
     if (resultContent.dataset.scope === scope) return;
     resultContent.dataset.scope = scope;
     for (const view of recordViews) view.hidden = view.dataset.workspaceRecords !== feature;
@@ -420,7 +446,7 @@ const WorkspaceLayout = (() => {
       summary.setAttribute("aria-label", "使用提示与快捷定位");
       summary.title = "使用提示与快捷定位";
       const name = document.createElement("strong");
-      name.textContent = "!";
+      name.textContent = "?";
       name.setAttribute("aria-hidden", "true");
       summary.append(name);
       details.append(summary, navigation);
@@ -437,6 +463,7 @@ const WorkspaceLayout = (() => {
       });
     }
     prepareTools();
+    updateToolsTrigger(document.body.dataset.activeFeature || "extract");
     arrangeRecords();
     placeCompactActions();
     splitViewport.addEventListener("change", placeCompactActions);

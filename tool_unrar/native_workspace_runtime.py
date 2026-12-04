@@ -52,6 +52,12 @@ def version_parts(version):
 def private_directory(path):
     path.mkdir(mode=0o700, exist_ok=True)
     status = path.lstat()
+    if stat.S_ISDIR(status.st_mode) and status.st_uid == os.getuid() and (status.st_mode & 0o022):
+        try:
+            os.chmod(path, 0o700)
+            status = path.lstat()
+        except OSError:
+            pass
     if not stat.S_ISDIR(status.st_mode) or status.st_uid != os.getuid() or status.st_mode & 0o022:
         raise ValueError(f"原生工作台目录需要由 SSH 用户管理：{path}")
     return path
@@ -68,20 +74,67 @@ def workspace_lock(root):
         yield
 
 
+def _discover_nas_user_dirs():
+    uid = str(os.getuid())
+    found = []
+    try:
+        for entry in sorted(Path("/").iterdir(), key=lambda item: item.name):
+            if not entry.name.startswith("vol") or not entry.is_dir():
+                continue
+            candidate = entry / uid
+            if candidate.is_dir() and os.access(candidate, os.R_OK | os.W_OK | os.X_OK):
+                found.append(candidate.resolve())
+    except OSError:
+        pass
+    return found
+
+
+def auto_discover_root(download_hint=""):
+    home = Path.home()
+    hint_path = None
+    if download_hint and download_hint != "~":
+        try:
+            candidate = Path(download_hint).expanduser()
+            if candidate.is_absolute() and candidate.is_dir():
+                hint_path = candidate.resolve()
+        except OSError:
+            pass
+    if home.is_dir() and os.access(home, os.R_OK | os.W_OK | os.X_OK):
+        home_root = (home / ".toolunrar-workspace").resolve()
+        if hint_path is None or not (hint_path == home_root or hint_path in home_root.parents or home_root in hint_path.parents):
+            return home_root
+    uid = os.getuid()
+    for base in (Path("/var/tmp"), Path("/tmp")):
+        if base.is_dir() and os.access(base, os.R_OK | os.W_OK | os.X_OK):
+            return (base / f"toolunrar-workspace-{uid}").resolve()
+    raise ValueError("远端未找到当前 SSH 用户可写的工作台目录，请在主机设置中手动指定原生工作台目录")
+
+
 def configured_roots(root, download):
     data = private_directory(root / "data")
     output = private_directory(root / "output")
     junk = private_directory(root / "junk")
+    candidates = []
     if download and download != "~":
-        downloads = Path(download).expanduser()
-        if not downloads.is_absolute() or not downloads.is_dir():
-            raise ValueError(f"远端待扫描目录不存在或尚未挂载：{download}")
-        downloads = downloads.resolve()
-        if downloads == root or downloads in root.parents or root in downloads.parents:
-            raise ValueError("待扫描目录与原生工作台目录需要独立")
-        if not os.access(downloads, os.R_OK | os.W_OK | os.X_OK):
-            raise ValueError(f"SSH 用户无法读写待扫描目录：{downloads}")
-    else:
+        candidates.append(Path(download).expanduser())
+    candidates.extend(_discover_nas_user_dirs())
+    home = Path.home()
+    if home.is_dir():
+        candidates.append(home)
+    downloads = None
+    for candidate in candidates:
+        try:
+            if not candidate.is_absolute() or not candidate.is_dir():
+                continue
+            resolved = candidate.resolve()
+            if resolved == root or resolved in root.parents or root in resolved.parents:
+                continue
+            if os.access(resolved, os.R_OK | os.W_OK | os.X_OK):
+                downloads = resolved
+                break
+        except OSError:
+            continue
+    if downloads is None:
         downloads = private_directory(root / "downloads")
     return data, downloads, output, junk
 
@@ -221,9 +274,12 @@ def main():
     if not 1024 <= args.port <= 65535:
         raise ValueError("原生工作台端口应在 1024 和 65535 之间")
     local_version = version_parts(args.version)
-    root = Path(args.root).expanduser()
-    if not root.is_absolute() or root == root.parent or not root.parent.is_dir():
-        raise ValueError("请在 SSH 主机设置中指定有效的原生工作台绝对路径，其上级目录需要已存在")
+    if args.root == "auto":
+        root = auto_discover_root(args.downloads)
+    else:
+        root = Path(args.root).expanduser()
+        if not root.is_absolute() or root == root.parent or not root.parent.is_dir():
+            raise ValueError("请在 SSH 主机设置中指定有效的原生工作台绝对路径，其上级目录需要已存在")
     root = private_directory(root.resolve())
     identity = hashlib.sha256(os.fsencode(root)).hexdigest()
     releases = private_directory(root / "releases")

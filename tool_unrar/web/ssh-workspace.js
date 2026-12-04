@@ -34,14 +34,33 @@ window.SshWorkspace = (() => {
   }
 
   function updateConnectionDisplay() {
-    byId("label").textContent = !active ? "SSH 连接" : online && current ? "管理连接" : "重新连接";
+    byId("label").textContent = !active ? "SSH 连接" : online && current ? `SSH · ${current.name}` : "重新连接";
     byId("button").dataset.connected = String(Boolean(online && current));
     byId("button").title = current ? `${current.name} · ${current.origin}` : "";
+    const runtimeLabel = current?.runtime === "native"
+      ? `原生工作台 v${current.version}${current.update_deferred ? "（更新待重连）" : ""}`
+      : "常驻工作台";
     const native = current?.runtime === "native"
       ? ` · 原生工作台 ${current.version}${current.update_deferred ? " · 更新待重连" : ""}` : "";
     byId("current").textContent = current && online ? `已连接 ${current.name}${native}` :
       active ? "当前连接暂不可用，可重新连接。" : "当前工作台尚未连接 SSH。";
     connect.textContent = active ? "重新连接 SSH 工作台" : "连接 SSH 工作台";
+    const banner = document.getElementById("ssh-mode-banner");
+    const bannerHost = document.getElementById("ssh-mode-host");
+    const bannerDetail = document.getElementById("ssh-mode-detail");
+    if (banner) {
+      banner.hidden = !active;
+      banner.dataset.state = online && current ? "connected" : "offline";
+    }
+    if (active && bannerHost && bannerDetail) {
+      bannerHost.textContent = current ? `${current.name}${current.address ? ` (${current.address})` : ""}` : "SSH 工作台";
+      bannerDetail.textContent = current && online
+        ? `${runtimeLabel} · 目录、密码本与任务均在远端运行`
+        : "远端连接暂不可用，可点击重新连接或返回本机模式";
+    }
+    document.title = active
+      ? `[SSH · ${current?.name || "远端"}] toolUnRar`
+      : "toolUnRar · 文件处理工作台（本机）";
   }
 
   function selectPort() {
@@ -236,7 +255,17 @@ window.SshWorkspace = (() => {
   if (active) {
     byId("label").textContent = "SSH 工作台";
     WorkspaceLayout.setLocation("SSH 工作台");
+    const banner = document.getElementById("ssh-mode-banner");
+    if (banner) banner.hidden = false;
+    document.title = "[SSH · 远端] toolUnRar";
+  } else {
+    document.title = "toolUnRar · 文件处理工作台（本机）";
   }
+  document.getElementById("ssh-mode-manage")?.addEventListener("click", () => {
+    if (settings.hidden) open();
+    else if (!busy) showSettings(false);
+  });
+  document.getElementById("ssh-mode-local")?.addEventListener("click", () => disconnectWorkspace(true));
   function showSettings(visible) {
     settings.hidden = !visible;
     byId("button").setAttribute("aria-expanded", String(visible));

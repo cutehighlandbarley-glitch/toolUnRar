@@ -9,6 +9,7 @@ async function expandSecondaryPanels(page) {
 async function openWorkspaceTool(page, id) {
   if (await page.locator(`#${id}`).isVisible()) return;
   if (!(await page.locator("#workspace-tool-dialog").isVisible())) await page.locator("#workspace-more-button").click();
+  if (await page.locator(`#${id}`).isVisible()) return;
   if (await page.locator("#workspace-tool-back").isVisible()) await page.locator("#workspace-tool-back").click();
   await page.locator(`[data-workspace-tool-option="${id}"]`).click();
 }

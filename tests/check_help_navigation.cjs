@@ -79,7 +79,7 @@ async function main() {
     assert.equal(await page.locator("#password-statistics-list").isVisible(), true);
     await page.locator("#workspace-tool-close").click();
     await icon.click();
-    await page.locator("#workspace-mode").selectOption("cleanup");
+    await page.locator('[data-workspace-tab="cleanup"]').click();
     assert.equal(await page.locator("#workspace-navigation").evaluate((node) => node.open), false);
     assert.deepEqual(await page.evaluate(() => readSettings()), before);
     assert.deepEqual(writes, [], "打开提示、定位和展开内容不能写配置或启动任务");

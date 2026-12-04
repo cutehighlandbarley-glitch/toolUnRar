@@ -167,6 +167,8 @@ function renderFileToolMode() {
     panel.hidden = (panel.dataset.fileToolInput || panel.dataset.fileToolResult) !== group;
   });
   document.getElementById("workspace-more-button").hidden = feature === "tools" && group !== "flatten";
+  const resultContent = document.querySelector("#workspace-records .workspace-result-content");
+  if (resultContent) resultContent.scrollTop = 0;
   WorkspaceLayout.showResults(feature, feature === "tools" ? group : feature);
   WorkspaceLayout.refreshViewport();
 }
@@ -231,6 +233,8 @@ function updateWorkbenchTools() {
   fileToolSelector.disabled = workbench.busy || folderToolBusy || analysisBusy;
   workbenchNode("local-history-list").querySelectorAll(".local-undo-button").forEach((button) => { button.disabled = workbench.busy || extractionRunning; });
   if (typeof updateFileAnalysisControls === "function") updateFileAnalysisControls();
+  const backupOpen = workbenchNode("backup-open");
+  if (backupOpen) backupOpen.hidden = Boolean(window.SshWorkspace?.active);
 }
 
 function renderLocalToolPreview() {

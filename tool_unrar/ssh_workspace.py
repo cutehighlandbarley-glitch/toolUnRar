@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import http.client
 import json
 import re
 import shlex
 import threading
 import time
-import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from http.cookies import CookieError, SimpleCookie
@@ -118,6 +118,7 @@ class SshWorkspace:
 
     def metadata(self) -> dict:
         return {"id": self.session_id, "host_id": self.host.host_id, "name": self.host.name,
+                "address": self.host.address,
                 "origin": self.origin, "port": self.port, "runtime": self.runtime,
                 "version": self.version, "update_deferred": self.update_deferred}
 
@@ -170,39 +171,69 @@ class SshWorkspaces:
         report_progress("正在登录 SSH")
         connection = self.connector(host).connect()
         try:
-            native = {}
-            if host.workspace_native_root:
-                native = ensure_native_workspace(connection, host, port)
-                address = "127.0.0.1"
-                rpc_path = native.get("rpc_path", "")
-                if not isinstance(rpc_path, str) or not rpc_path.startswith("/") or not rpc_path.endswith("/rpc.py"):
-                    raise RemoteError("远端原生工作台接口入口无效")
-                cookie = self._verify_service(connection, address, port, rpc_path)
-            else:
-                address, cookie = self._connect_endpoint(connection, host, port)
-                rpc_path = ""
+            address, actual_port, cookie, runtime, version, update_deferred, rpc_path = self._establish_workspace(
+                connection, host, port
+            )
             verified_host = replace(host, fingerprint=connection.fingerprint())
-            workspace = SshWorkspace(uuid.uuid4().hex, verified_host, address, port, connection, cookie,
-                                     "native" if native else "existing", str(native.get("version", "")),
-                                     bool(native.get("deferred") or native.get("rollback")), rpc_path)
+            stable_id = hashlib.sha256(f"{host.host_id}:{actual_port}".encode("utf-8")).hexdigest()[:32]
+            workspace = SshWorkspace(stable_id, verified_host, address, actual_port, connection, cookie,
+                                     runtime, version, update_deferred, rpc_path)
             with self._lock:
                 if self._closed:
                     raise RemoteError("本机工作台正在关闭")
-                previous = self._workspaces.get(previous_id)
-                if len(self._workspaces) >= MAX_WORKSPACES and previous is None:
+                previous = self._workspaces.get(previous_id) if previous_id != stable_id else None
+                replaced_same = self._workspaces.get(stable_id)
+                if len(self._workspaces) >= MAX_WORKSPACES and previous is None and replaced_same is None:
                     raise RemoteError("SSH 工作台连接数已满，请先断开闲置连接")
                 if not host.fingerprint:
                     self.store.set_fingerprint(host.host_id, verified_host.fingerprint)
                 if remember is not None:
                     self.store.save_startup_workspace(host_id, port, remember)
                 self._workspaces[workspace.session_id] = workspace
-                self._workspaces.pop(previous_id, None)
+                if previous_id and previous_id != stable_id:
+                    self._workspaces.pop(previous_id, None)
         except BaseException:
             connection.close()
             raise
         if previous is not None:
             previous.connection.close()
+        if replaced_same is not None and replaced_same is not previous:
+            replaced_same.connection.close()
         return workspace
+
+    def _establish_workspace(self, connection: ParamikoConnection, host: RemoteHost,
+                             port: int) -> tuple[str, int, str, str, str, bool, str]:
+        native = {}
+        actual_port = port
+        if host.workspace_native_root:
+            native = ensure_native_workspace(connection, host, port)
+            address = "127.0.0.1"
+            rpc_path = native.get("rpc_path", "")
+            if not isinstance(rpc_path, str) or not rpc_path.startswith("/") or not rpc_path.endswith("/rpc.py"):
+                raise RemoteError("远端原生工作台接口入口无效")
+            cookie = self._verify_service(connection, address, port, rpc_path)
+        else:
+            try:
+                address, cookie = self._connect_endpoint(connection, host, port)
+                rpc_path = ""
+            except WorkspaceEndpointUnavailable:
+                # 远端未运行常驻服务时，自动部署原生工作台，提高各类 Linux/NAS 的普适性。
+                actual_port = port if port >= 1024 else 18765
+                native = ensure_native_workspace(connection, host, actual_port)
+                address = "127.0.0.1"
+                rpc_path = native.get("rpc_path", "")
+                if not isinstance(rpc_path, str) or not rpc_path.startswith("/") or not rpc_path.endswith("/rpc.py"):
+                    raise RemoteError("远端原生工作台接口入口无效")
+                cookie = self._verify_service(connection, address, actual_port, rpc_path)
+        return (
+            address,
+            actual_port,
+            cookie,
+            "native" if native else "existing",
+            str(native.get("version", "")),
+            bool(native.get("deferred") or native.get("rollback")),
+            rpc_path,
+        )
 
     def _connect_endpoint(self, connection: ParamikoConnection, host: RemoteHost, port: int) -> tuple[str, str]:
         def probe() -> tuple[str, str]:
@@ -263,11 +294,29 @@ class SshWorkspaces:
             if not connection.is_connected():
                 connection = self.connector(workspace.host).connect()
             try:
-                cookie = self._verify_service(connection, workspace.address, workspace.port, workspace.rpc_path)
+                try:
+                    cookie = self._verify_service(connection, workspace.address, workspace.port, workspace.rpc_path)
+                    updated = replace(workspace, connection=connection, service_cookie=cookie)
+                except (RemoteError, OSError, http.client.HTTPException):
+                    # 远端主机重启、原生工作台退出或端口状态变化时，重新探测或拉起远端工作台。
+                    address, actual_port, cookie, runtime, version, update_deferred, rpc_path = self._establish_workspace(
+                        connection, workspace.host, workspace.port
+                    )
+                    updated = replace(
+                        workspace,
+                        address=address,
+                        port=actual_port,
+                        connection=connection,
+                        service_cookie=cookie,
+                        runtime=runtime,
+                        version=version,
+                        update_deferred=update_deferred,
+                        rpc_path=rpc_path,
+                    )
                 with self._lock:
                     if self._workspaces.get(session_id) is not workspace:
                         raise WorkspaceDisconnected("SSH 工作台连接已结束，请在顶部重新连接")
-                    self._workspaces[session_id] = replace(workspace, connection=connection, service_cookie=cookie)
+                    self._workspaces[session_id] = updated
             except BaseException:
                 if connection is not workspace.connection:
                     connection.close()

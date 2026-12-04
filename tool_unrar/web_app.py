@@ -3404,7 +3404,23 @@ def create_web_server(
             *account_managed_paths,
         ),
     )
-    session_token = secrets.token_urlsafe(32)
+    session_token_path = config_directory / ".session_token"
+    session_token = ""
+    try:
+        saved_token = session_token_path.read_text(encoding="utf-8").strip()
+        if len(saved_token) >= 24:
+            session_token = saved_token
+    except OSError:
+        pass
+    if not session_token:
+        session_token = secrets.token_urlsafe(32)
+        try:
+            session_token_path.parent.mkdir(parents=True, exist_ok=True)
+            session_token_path.write_text(session_token + "\n", encoding="utf-8")
+            if os.name != "nt":
+                os.chmod(session_token_path, 0o600)
+        except OSError:
+            pass
     remote_controller = RemoteWebController(
         RemoteHostStore(config.section("ssh")),
         settings_provider=controller.get_settings_model,
@@ -3419,7 +3435,7 @@ def create_web_server(
                                           config_directory / "backups", settings.password_file,
                                           config_directory / "desktop_profile", config_directory / "_desktop_runtime",
                                           config_directory / "backup_settings.json", config_directory / "pending_restore.json",
-                                          *(config_directory / name for name in ("toolUnRar-Desktop.exe", "toolUnRar-Launcher.exe", "7z.exe", "7z.dll", "7zzs", "desktop.instance", "desktop_state.json", "desktop.log", "tool_unrar", "build", "tests", "scripts", "dist")),
+                                          *(config_directory / name for name in (".session_token", "toolUnRar-Desktop.exe", "toolUnRar-Launcher.exe", "7z.exe", "7z.dll", "7zzs", "desktop.instance", "desktop_state.json", "desktop.log", "tool_unrar", "build", "tests", "scripts", "dist")),
                                           active_netdisk_controller.settings_store.path))
     controller.after_extraction = OutputWorkflow(cleanup_controller, active_folder_tools, local_tools).run
     active_folder_tools.excluded_paths = tuple(dict.fromkeys((*active_folder_tools.excluded_paths, *local_tools.protected_paths)))

@@ -53,7 +53,7 @@ def ensure_native_workspace(connection: ParamikoConnection, host: RemoteHost, po
         script = script_path.read_bytes()
     except OSError as error:
         raise RemoteError("安装包缺少原生工作台启动程序") from error
-    arguments = [host.workspace_native_root, host.default_path, str(port), __version__]
+    arguments = [host.workspace_native_root or "auto", host.default_path, str(port), __version__]
 
     def run(action, *extra):
         command = shlex.join(["python3", "-", action, *arguments, *extra])

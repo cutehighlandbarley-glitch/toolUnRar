@@ -2,7 +2,7 @@ const desktopMode = new URLSearchParams(window.location.search).get("desktop") =
 document.body.classList.toggle("is-desktop", desktopMode);
 
 const elements = {
-  workspaceMode: document.getElementById("workspace-mode"),
+  workspaceTabs: Array.from(document.querySelectorAll("[data-workspace-tab]")),
   featureViews: Array.from(document.querySelectorAll(".feature-view")),
   connectionBanner: document.querySelector("#connection-banner"),
   connectionBannerTitle: document.querySelector("#connection-banner-title"),
@@ -638,7 +638,12 @@ function switchFeature(viewName) {
     WorkspaceLayout.showPane("input");
   }
   document.body.dataset.activeFeature = viewName;
-  elements.workspaceMode.value = viewName;
+  elements.workspaceTabs.forEach((tab) => {
+    const active = tab.dataset.workspaceTab === viewName;
+    tab.classList.toggle("is-active", active);
+    tab.setAttribute("aria-selected", String(active));
+    tab.tabIndex = active ? 0 : -1;
+  });
   elements.featureViews.forEach((view) => {
     const active = view.id === `${viewName}-view`;
     view.classList.toggle("is-active", active);
@@ -674,7 +679,8 @@ function setCompactMode(enabled) {
   const changed = document.body.classList.contains("is-compact") !== enabled;
   document.body.classList.toggle("is-compact", enabled);
   elements.compactModeButton.setAttribute("aria-pressed", String(enabled));
-  elements.compactModeButton.textContent = enabled ? "标准模式" : "紧凑模式";
+  elements.compactModeButton.textContent = "紧凑模式";
+  elements.compactModeButton.title = enabled ? "当前为紧凑模式，点击切换为标准视图" : "当前为标准视图，点击切换为紧凑模式";
   WorkspaceLayout.refreshViewport();
   if (applicationStarted && changed) saveInterfaceSettings({ compact: enabled });
 }
@@ -3823,7 +3829,21 @@ function followNetdiskTask(taskId) {
   pollNetdiskTask();
 }
 
-elements.workspaceMode.addEventListener("change", () => switchFeature(elements.workspaceMode.value));
+elements.workspaceTabs.forEach((tab, index) => {
+  tab.addEventListener("click", () => switchFeature(tab.dataset.workspaceTab));
+  tab.addEventListener("keydown", (event) => {
+    let next = -1;
+    if (event.key === "ArrowRight") next = (index + 1) % elements.workspaceTabs.length;
+    else if (event.key === "ArrowLeft") next = (index - 1 + elements.workspaceTabs.length) % elements.workspaceTabs.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = elements.workspaceTabs.length - 1;
+    if (next < 0) return;
+    event.preventDefault();
+    const target = elements.workspaceTabs[next];
+    target.focus();
+    switchFeature(target.dataset.workspaceTab);
+  });
+});
 
 elements.connectionRetryButton.addEventListener("click", () => {
   checkServiceHealth(true);
@@ -4171,7 +4191,8 @@ document.addEventListener("keydown", async (event) => {
   const key = event.key.toLocaleLowerCase();
   if (event.altKey && !event.ctrlKey && !event.metaKey && ["1", "2", "3", "4"].includes(key)) {
     event.preventDefault();
-    elements.workspaceMode.focus();
+    const targetTab = elements.workspaceTabs[Number(key) - 1];
+    targetTab?.focus();
     switchFeature(["extract", "cleanup", "netdisk", "tools"][Number(key) - 1]);
     return;
   }
