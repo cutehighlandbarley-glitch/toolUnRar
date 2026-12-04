@@ -283,7 +283,7 @@ class SshWorkspaces:
         with workspace.recovery_lock:
             workspace = self.get(session_id)
             try:
-                with workspace.request("GET", "/api/nas", {}, timeout=3) as response:
+                with workspace.request("GET", "/api/nas", {}, timeout=10) as response:
                     if response.status == 200:
                         response.read()
                         return
@@ -328,7 +328,7 @@ class SshWorkspaces:
     def _verify_service(connection: ParamikoConnection, address: str, port: int, rpc_path: str = "") -> str:
         def read(path: str, cookie: str = "") -> tuple[bytes, str]:
             try:
-                with workspace_response(connection, address, port, 5, "GET", path,
+                with workspace_response(connection, address, port, 10, "GET", path,
                                         {"Cookie": cookie} if cookie else {}, rpc_path=rpc_path) as response:
                     status = response.status
                     body = response.read(512 * 1024) if status == 200 else b""

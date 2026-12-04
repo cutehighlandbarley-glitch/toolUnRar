@@ -21,7 +21,7 @@ window.WorkspaceRunRecords = (() => {
     tools: () => loadLocalOperationHistory(),
     monitor: () => loadFolderMonitor(),
   };
-  let runs = [], limit = 30, scope = "", request = 0, activeRequest = "", previous = "";
+  let runs = [], limit = 30, scope = "", request = 0, activeRequest = "", previous = "", supported = true;
 
   function node(tag, text, className = "") {
     const element = document.createElement(tag);
@@ -121,7 +121,7 @@ window.WorkspaceRunRecords = (() => {
   }
 
   async function refresh() {
-    if (!applicationStarted || !scope || document.hidden || !list.getClientRects().length) return;
+    if (!applicationStarted || !scope || !supported || document.hidden || !list.getClientRects().length) return;
     const key = `${scope}&limit=${limit}`;
     if (activeRequest === key) return;
     activeRequest = key;
@@ -140,8 +140,13 @@ window.WorkspaceRunRecords = (() => {
       more.hidden = !data.has_more || limit >= 200;
     } catch (error) {
       if (id !== request) return;
-      feedback.textContent = error.status === 404 ? "当前服务未提供任务摘要" : error.message;
-      if (error.status === 404 && !details.hidden) details.open = true;
+      if (error.status === 404) {
+        supported = false;
+        feedback.textContent = "远端版本暂未提供任务摘要，请查看下方详细日志";
+        if (!details.hidden) details.open = true;
+      } else {
+        feedback.textContent = error.message;
+      }
     } finally {
       if (id === request) activeRequest = "";
     }

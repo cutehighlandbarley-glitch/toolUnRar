@@ -3008,23 +3008,32 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
                     headers["X-File-Name"] = self.headers.get("X-File-Name", "")
                 body = self._workspace_body(length)
             request_path = endpoint + ("?" + query if query else "")
-            with workspace.request(self.command, request_path, headers, body) as response:
-                if endpoint == "/api/workspace-activity" and response.status == HTTPStatus.NOT_FOUND:
-                    self._send_error_json(HTTPStatus.NOT_FOUND, "远端版本暂未提供已有任务查询")
-                    return
-                content_type = response.getheader("Content-Type", "").split(";", 1)[0].strip().lower()
-                if content_type not in ("application/json", "image/jpeg", "application/zip"):
-                    raise RemoteError("远端服务返回了无法识别的响应")
-                self.send_response(response.status)
-                for name in ("Content-Type", "Content-Length", "Content-Disposition"):
-                    value = response.getheader(name)
-                    if value:
-                        self.send_header(name, value)
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("X-Content-Type-Options", "nosniff")
-                response_started = True
-                self.end_headers()
-                shutil.copyfileobj(response, self.wfile, length=64 * 1024)
+            attempts = 2 if self.command == "GET" else 1
+            for attempt in range(attempts):
+                try:
+                    with workspace.request(self.command, request_path, headers, body) as response:
+                        content_type = response.getheader("Content-Type", "").split(";", 1)[0].strip().lower()
+                        if response.status == HTTPStatus.NOT_FOUND and content_type not in ("application/json", "image/jpeg", "application/zip"):
+                            self._send_error_json(HTTPStatus.NOT_FOUND, "远端版本暂未提供此接口")
+                            return
+                        if content_type not in ("application/json", "image/jpeg", "application/zip"):
+                            raise RemoteError("远端服务返回了无法识别的响应")
+                        self.send_response(response.status)
+                        for name in ("Content-Type", "Content-Length", "Content-Disposition"):
+                            value = response.getheader(name)
+                            if value:
+                                self.send_header(name, value)
+                        self.send_header("Cache-Control", "no-store")
+                        self.send_header("X-Content-Type-Options", "nosniff")
+                        response_started = True
+                        self.end_headers()
+                        shutil.copyfileobj(response, self.wfile, length=64 * 1024)
+                    break
+                except (RemoteError, WorkspaceSessionExpired, OSError, http.client.HTTPException):
+                    if response_started or attempt + 1 >= attempts:
+                        raise
+                    self.server.ssh_workspaces.check_health(session_id)
+                    workspace = self.server.ssh_workspaces.get(session_id)
         except WorkspaceDisconnected as error:
             self._send_json(HTTPStatus.GONE, {"error": str(error), "ssh_workspace_error": True})
         except WorkspaceSessionExpired as error:

@@ -489,7 +489,7 @@ async function api(path, { localWorkspace = false, ...options } = {}) {
     setConnectionState(false, response.status === 410 ? "当前 SSH 会话已结束，可重连或返回本机。" : payload.error, response.status !== 410);
   } else if (!localWorkspace && SshWorkspace.active && response.status === 403 && payload.error?.startsWith("本机会话无效")) {
     setConnectionState(false, "本机服务会话已更新，可重连 SSH 或返回本机。", false);
-  } else if (!localWorkspace && !SshWorkspace.active && !serviceOnline && response.ok) {
+  } else if (!localWorkspace && !serviceOnline && response.ok) {
     setConnectionState(true);
   }
   if (!response.ok) {
