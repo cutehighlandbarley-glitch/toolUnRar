@@ -932,12 +932,47 @@ details[open] > summary > .disclosure-indicator::after { transform: translateY(2
 .run-record-body :is(p, code) { margin: 0; overflow-wrap: anywhere; }
 .run-record-body button { justify-self: start; }
 .run-record-empty { padding: 8px 10px; color: var(--muted); }
-.run-record-details { flex: 0 0 auto; margin-top: 5px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 9px; }
-.run-record-details[open] { flex: 1 0 80px; overflow-y: auto; overscroll-behavior: contain; }
-.run-record-details summary { cursor: pointer; }
-.run-record-details[hidden], .run-record-detail-group[hidden] { display: none; }
-.run-record-detail-group { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
-.run-record-detail-group > summary { font-weight: 650; margin-bottom: 6px; }
+.run-record-details { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 2px 0 0; border: 0; }
+.run-record-details[hidden], .run-record-detail-group[hidden], .run-record-list[hidden], .run-record-options[hidden], .run-record-tab[hidden] { display: none !important; }
+.run-record-detail-group { border: 0; margin: 0; padding: 0; }
+.run-record-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--brand-pale);
+  max-width: 100%;
+}
+.run-record-tab {
+  min-height: 28px;
+  padding: 3px 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--label);
+  font-size: .8125rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.run-record-tab:hover { color: var(--brand-dark); background: rgba(255, 255, 255, .65); }
+.run-record-tab.is-active,
+.run-record-tab[aria-selected="true"] {
+  background: var(--surface-solid);
+  border-color: var(--line);
+  color: var(--brand-dark);
+  font-weight: 700;
+  box-shadow: 0 1px 2px rgba(22, 43, 82, .06);
+}
+body.is-ssh-workspace .run-record-tabs { border-color: #b6e3d8; background: #e6f6f2; }
+body.is-ssh-workspace .run-record-tab.is-active,
+body.is-ssh-workspace .run-record-tab[aria-selected="true"] { border-color: #99d5c9; color: #0f6b5f; }
+.workspace-run-records[data-record-tab]:not([data-record-tab="summary"]) {
+  height: min(clamp(260px, 58vh, 540px), max(240px, calc(var(--workspace-pane-height, 540px) * .8)));
+}
 .run-record-detail-group :is(.event-log, .netdisk-task-log, .extraction-history-list) { max-height: min(460px, 52vh); overflow-y: auto; }
 @media(max-width: 540px) {
   .workspace-run-records[data-has-records] {

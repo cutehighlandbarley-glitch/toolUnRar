@@ -1502,10 +1502,13 @@
           </div>
           <section id="workspace-run-records" class="workspace-run-records" aria-labelledby="workspace-run-records-title">
             <div class="run-record-heading">
-              <h3 id="workspace-run-records-title">运行记录</h3>
+              <h3 id="workspace-run-records-title" class="sr-only">运行记录</h3>
+              <div id="run-record-tabs" class="run-record-tabs" role="tablist" aria-label="运行记录与详细日志切换">
+                <button class="run-record-tab is-active" type="button" role="tab" aria-selected="true" data-run-record-tab="summary">运行记录</button>
+              </div>
               <p id="run-record-feedback" class="field-note" role="status"></p>
             </div>
-            <details class="run-record-options">
+            <details id="run-record-options" class="run-record-options">
               <summary>筛选记录</summary>
               <div class="run-record-filters">
                 <input id="run-record-search" type="search" aria-label="搜索运行记录" placeholder="搜索操作、路径或错误">
@@ -1518,10 +1521,9 @@
             <div class="run-record-content">
               <div id="run-record-list" class="run-record-list" aria-label="按时间排序的任务"></div>
               <button id="run-record-more" class="button button-quiet" type="button" hidden>加载更早的记录</button>
-              <details id="run-record-details" class="run-record-details">
-                <summary>详细日志与历史</summary>
+              <div id="run-record-details" class="run-record-details" hidden>
                 <div id="run-record-legacy"></div>
-              </details>
+              </div>
             </div>
           </section>
         </section>

@@ -8,7 +8,11 @@ window.WorkspaceRunRecords = (() => {
   const feedback = byId("run-record-feedback");
   const more = byId("run-record-more");
   const details = byId("run-record-details");
+  const tabsBar = byId("run-record-tabs");
+  const options = byId("run-record-options");
   const groups = new Map();
+  const groupTabs = new Map();
+  let activeTab = "summary";
   const statuses = {
     preparing: "准备中", queued: "排队中", running: "运行中", paused: "已暂停", pausing: "即将暂停",
     completed: "已完成", warning: "需查看", failed: "失败", error: "失败", cancelled: "已停止", interrupted: "已中断",
@@ -30,28 +34,64 @@ window.WorkspaceRunRecords = (() => {
     return element;
   }
 
+  function isGroupInScope(name) {
+    return name === scope || (scope === "extract" && name === "monitor")
+      || (name === "tools" && ["batch", "flatten"].includes(scope));
+  }
+
+  function activateTab(tabName) {
+    activeTab = tabName;
+    const isSummary = tabName === "summary";
+    panel.dataset.recordTab = tabName;
+    list.hidden = !isSummary;
+    if (options) options.hidden = !isSummary;
+    more.hidden = !isSummary || !more.dataset.canLoadMore;
+    details.hidden = isSummary;
+    for (const tab of tabsBar.querySelectorAll("[data-run-record-tab]")) {
+      const selected = tab.dataset.runRecordTab === tabName;
+      tab.classList.toggle("is-active", selected);
+      tab.setAttribute("aria-selected", String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+    }
+    for (const [name, group] of groups) {
+      group.hidden = isSummary || name !== tabName;
+    }
+    if (!isSummary && groups.has(tabName)) {
+      if (tabName === "extract") scrollLiveLogToLatest();
+      if (tabName === "netdisk") scrollNetdiskLogToEnd();
+      loaders[tabName]().catch((error) => toast(error.message, "error"));
+    }
+  }
+
+  tabsBar.querySelector('[data-run-record-tab="summary"]')?.addEventListener("click", () => activateTab("summary"));
+
   function addDetails(name, label, ...content) {
-    const group = document.createElement("details");
+    const group = document.createElement("section");
     group.className = "run-record-detail-group";
     group.dataset.runRecordGroup = name;
-    group.append(node("summary", label), ...content);
+    group.hidden = true;
+    group.append(...content);
     byId("run-record-legacy").append(group);
     groups.set(name, group);
-    group.addEventListener("toggle", () => {
-      if (!group.open) return;
-      if (name === "extract") scrollLiveLogToLatest();
-      if (name === "netdisk") scrollNetdiskLogToEnd();
-      loaders[name]().catch((error) => toast(error.message, "error"));
-    });
+
+    const tab = document.createElement("button");
+    tab.type = "button";
+    tab.className = "run-record-tab";
+    tab.setAttribute("role", "tab");
+    tab.setAttribute("aria-selected", "false");
+    tab.tabIndex = -1;
+    tab.dataset.runRecordTab = name;
+    tab.textContent = label;
+    tab.hidden = true;
+    tab.addEventListener("click", () => activateTab(name));
+    tabsBar.append(tab);
+    groupTabs.set(name, tab);
   }
 
   function showDetails(name) {
-    const group = groups.get(name);
-    if (!group) return;
-    details.open = true;
-    group.open = true;
-    group.querySelector("summary").focus({ preventScroll: true });
-    group.querySelector("summary").scrollIntoView({ block: "nearest" });
+    if (!groups.has(name)) return;
+    activateTab(name);
+    groupTabs.get(name)?.focus({ preventScroll: true });
   }
 
   function includesScope(run) {
@@ -104,7 +144,7 @@ window.WorkspaceRunRecords = (() => {
       if (run.execution_host) body.append(node("p", `执行位置 ${run.execution_host}`));
       for (const path of run.targets || []) body.append(node("code", path));
       if (run.message) body.append(node("p", run.message));
-      if (groups.get(run.category)?.hidden === false) {
+      if (groups.has(run.category) && isGroupInScope(run.category)) {
         const button = node("button", "查看详细日志", "button button-quiet");
         button.type = "button";
         button.addEventListener("click", () => showDetails(run.category));
@@ -137,13 +177,15 @@ window.WorkspaceRunRecords = (() => {
         render();
       }
       feedback.textContent = data.partial ? "部分历史暂时无法读取。" : runs.length ? `最近 ${runs.length} 条` : "";
-      more.hidden = !data.has_more || limit >= 200;
+      more.dataset.canLoadMore = !data.has_more || limit >= 200 ? "" : "1";
+      more.hidden = activeTab !== "summary" || !more.dataset.canLoadMore;
     } catch (error) {
       if (id !== request) return;
       if (error.status === 404) {
         supported = false;
-        feedback.textContent = "远端版本暂未提供任务摘要，请查看下方详细日志";
-        if (!details.hidden) details.open = true;
+        feedback.textContent = "远端版本暂未提供任务摘要，已切换至详细日志";
+        const firstGroup = [...groups.keys()].find(isGroupInScope);
+        if (firstGroup) activateTab(firstGroup);
       } else {
         feedback.textContent = error.message;
       }
@@ -166,14 +208,12 @@ window.WorkspaceRunRecords = (() => {
     previous = "";
     search.value = state.value = "";
     feedback.textContent = "";
+    more.dataset.canLoadMore = "";
     more.hidden = true;
-    details.open = false;
-    for (const [name, group] of groups) {
-      group.hidden = name !== scope && !(scope === "extract" && name === "monitor")
-        && !(name === "tools" && ["batch", "flatten"].includes(scope));
-      if (group.hidden) group.open = false;
+    for (const [name, tab] of groupTabs) {
+      tab.hidden = !isGroupInScope(name);
     }
-    details.hidden = [...groups.values()].every((group) => group.hidden);
+    activateTab("summary");
     list.scrollTop = details.scrollTop = 0;
     render();
     refresh();

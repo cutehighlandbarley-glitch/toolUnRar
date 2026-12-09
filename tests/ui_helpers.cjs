@@ -20,10 +20,7 @@ async function closeWorkspaceTool(page) {
 
 async function openRunRecordDetails(page, category) {
   if (!(await page.locator("#workspace-run-records").isVisible())) await page.locator('[data-workspace-pane-target="results"]').click();
-  const details = page.locator("#run-record-details");
-  if (await details.getAttribute("open") === null) await details.locator(":scope > summary").click();
-  const group = details.locator(`[data-run-record-group="${category}"]`);
-  if (await group.getAttribute("open") === null) await group.locator(":scope > summary").click();
+  await page.locator(`[data-run-record-tab="${category}"]`).click();
 }
 
 module.exports = { expandSecondaryPanels, openWorkspaceTool, closeWorkspaceTool, openRunRecordDetails };
