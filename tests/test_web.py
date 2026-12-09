@@ -408,7 +408,7 @@ class LocalWebServerTests(unittest.TestCase):
         self.assertIn("勾选扫描结果后可直接清理", page)
         self.assertIn('id="toast-region"', page)
         self.assertIn('role="status"', page)
-        self.assertIn('data-folder-label="待扫描文件夹"', page)
+        self.assertIn('data-folder-label="任务目录（全局共享）"', page)
         self.assertIn('data-append-lines="true"', page)
         self.assertIn('id="extraction-history-list"', page)
         self.assertIn('id="refresh-history-button"', page)
