@@ -1268,3 +1268,174 @@ body.is-ssh-workspace .ssh-workspace-button[data-connected="true"] {
   .nas-path-navigation input { order: -1; }
   .nas-path-navigation .button { flex: 1 1 auto; }
 }
+
+/* ==================== 全局 UI 归一化与复用组件增强 ==================== */
+
+/* 1. 主容器水平居中，统一顶栏胶囊高度与基线 */
+.page-shell { margin-inline: auto; }
+.brand-lockup .workspace-location { width: fit-content; }
+.hero { align-items: center; }
+.brand-lockup { align-items: center; }
+.compact-mode-button,
+.ssh-workspace-button,
+.secondary-navigation > summary { min-height: 32px; height: 32px; padding-block: 0; }
+.hero .system-card,
+body.is-compact .hero .system-card {
+  height: 32px;
+  min-height: 32px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+}
+.hero .system-status { min-height: 0; padding: 0; line-height: 1; }
+
+/* 2. SSH 连接弹窗复用统一模态框规范 */
+.ssh-workspace-dialog { width: min(560px, calc(100% - 28px)); }
+.ssh-workspace-dialog-body { display: grid; gap: 12px; padding: var(--panel-padding); }
+.ssh-workspace-current { margin: 0; font-size: .875rem; font-weight: 600; color: var(--label); }
+
+/* 3. 直达弹窗单行头部去重（标题在弹窗顶栏，隐藏内部重复标题） */
+.workspace-tool-dialog[data-direct="true"] .workspace-tool-content > .panel > .section-heading:first-child { display: none; }
+.workspace-tool-dialog[data-direct="true"] .workspace-tool-content > .panel { padding-top: 14px; }
+
+/* 4. 密码与解压设置子 Tab 分页，消除双层滚动 */
+.modal-subtabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 3px;
+  margin-bottom: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--brand-pale);
+}
+.modal-subtab {
+  min-height: 32px;
+  padding: 4px 14px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--label);
+  font-size: .875rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.modal-subtab:hover { color: var(--brand-dark); background: rgba(255, 255, 255, .65); }
+.modal-subtab.is-active,
+.modal-subtab[aria-selected="true"] {
+  background: var(--surface-solid);
+  border-color: var(--line);
+  color: var(--brand-dark);
+  font-weight: 700;
+  box-shadow: 0 1px 2px rgba(22, 43, 82, .06);
+}
+[data-settings-pane][hidden] { display: none !important; }
+details[data-settings-pane] { border: 0; background: transparent; padding: 0; margin: 0; }
+details[data-settings-pane] > summary { display: none; }
+details[data-settings-pane] > .settings-section-body,
+details[data-settings-pane] > .workbench-content { padding: 0; border: 0; }
+.password-statistics-list { max-height: min(44vh, 360px); }
+.password-stat-item { padding: 8px 10px; gap: 4px; }
+
+/* 5. 文件工具 6 子工具分段按钮组与重命名字段排版 */
+.file-tool-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--brand-pale);
+}
+.file-tool-tab {
+  min-height: 32px;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--label);
+  font-size: .8125rem;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: background-color .15s ease, color .15s ease, border-color .15s ease;
+}
+.file-tool-tab:hover:not(:disabled) { color: var(--brand-dark); background: rgba(255, 255, 255, .7); }
+.file-tool-tab.is-active,
+.file-tool-tab[aria-selected="true"] {
+  background: var(--surface-solid);
+  border-color: var(--line);
+  color: var(--brand-dark);
+  font-weight: 700;
+  box-shadow: 0 1px 2px rgba(22, 43, 82, .06);
+}
+body.is-ssh-workspace .file-tool-tabs { border-color: #b6e3d8; background: #e6f6f2; }
+body.is-ssh-workspace .file-tool-tab.is-active,
+body.is-ssh-workspace .file-tool-tab[aria-selected="true"] { border-color: #99d5c9; color: #0f6b5f; }
+.local-rename-fields {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fafcff;
+  display: grid;
+  gap: 8px;
+}
+.local-rename-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.local-rename-grid label { display: grid; gap: 4px; font-size: .75rem; font-weight: 650; color: var(--label); margin: 0; }
+.local-rename-grid input { margin-top: 0; min-height: 34px; padding: 4px 8px; font-size: .8125rem; }
+@media (max-width: 520px) {
+  .file-tool-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .local-rename-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* 6. 全局目录组件按钮主次区分（高频“浏览添加”浅蓝高亮）与中性文本色 */
+.folder-path-add-action .picker-button {
+  border-color: #bcd4f6;
+  background: var(--brand-pale);
+  color: var(--brand-dark);
+  font-weight: 650;
+}
+.folder-path-add-action .picker-button:hover:not(:disabled) {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+}
+body.is-ssh-workspace .folder-path-add-action .picker-button {
+  border-color: #99d5c9;
+  background: #e6f6f2;
+  color: #0f6b5f;
+}
+.folder-path-item code { color: var(--ink); }
+
+/* 7. 垃圾样本库、识别设置与文件夹监控弹窗栅格修复 */
+.cleanup-library-panel .junk-library-layout,
+.cleanup-library-panel .library-grid,
+.cleanup-library-panel .library-layout { grid-template-columns: minmax(0, 1fr); }
+.cleanup-library-panel .library-view-panel.is-active { width: 100%; }
+@media (min-width: 720px) {
+  .download-rule-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+.monitor-facts dt { white-space: nowrap; }
+
+/* 8. 窄屏主按钮撑满、安全提示统一左对齐 */
+.safety-note { text-align: left; }
+@media (max-width: 959px) {
+  .panel-primary-toolbar .primary-action-buttons,
+  .panel-primary-toolbar .task-actions {
+    display: flex;
+    flex-wrap: wrap;
+    width: 100%;
+    flex: 1 1 100%;
+  }
+  .panel-primary-toolbar .primary-action-buttons .button-primary {
+    flex: 1 1 100%;
+    width: 100%;
+    justify-content: center;
+  }
+}

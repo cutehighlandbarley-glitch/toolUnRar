@@ -313,12 +313,14 @@ let extractionHistoryData = null;
 let checkedSevenZipPath = null;
 const loadedFeatures = new Set();
 const loadingFeatures = new Map();
+const sharedFolderEditor = new FolderListEditor(document.querySelector("#target-path-editor"), { onChange: () => syncSharedFolderTargets() });
 const folderEditors = {
-  extract: new FolderListEditor(document.querySelector("#target-path-editor"), { onChange: () => syncSharedFolderTargets("extract") }),
-  cleanup: new FolderListEditor(document.querySelector("#cleanup-target-paths-editor"), { onChange: () => { invalidateCleanupPreview(); scheduleCleanupAutoSave(250); } }),
-  tools: new FolderListEditor(document.querySelector("#folder-tool-targets-editor"), { onChange: () => syncSharedFolderTargets("tools") }),
+  extract: sharedFolderEditor,
+  cleanup: sharedFolderEditor,
+  tools: sharedFolderEditor,
   queue: new FolderListEditor(document.querySelector("#queue-targets-editor"), { onChange: () => saveQueuePathDraft() }),
 };
+let legacyCleanupPaths = { target_paths: [], disabled_target_paths: [] };
 let localToolsBusy = false;
 let analysisBusy = false;
 let queuePathsBusy = false;
@@ -327,21 +329,32 @@ function folderEditorFor(control) {
   return Object.values(folderEditors).find((editor) => editor.list === control);
 }
 
+function mountSharedFolderEditor(viewName = activeFeatureName()) {
+  const slot = document.querySelector(`[data-shared-folder-slot="${viewName}"]`);
+  if (slot && sharedFolderEditor.root.parentElement !== slot) {
+    slot.append(sharedFolderEditor.root);
+  }
+}
+
 function updateFolderEditorControls() {
   const sharedBusy = extractionRunning || cleanupBusy || folderToolBusy || localToolsBusy || analysisBusy;
-  folderEditors.extract.setDisabled(sharedBusy);
-  folderEditors.cleanup.setDisabled(extractionRunning || cleanupBusy);
-  folderEditors.tools.setDisabled(sharedBusy);
+  sharedFolderEditor.setDisabled(sharedBusy);
   folderEditors.queue.setDisabled(cleanupBusy || queuePathsBusy);
 }
 
-function syncSharedFolderTargets(name) {
-  const source = folderEditors[name];
-  const other = folderEditors[name === "extract" ? "tools" : "extract"];
-  other.setValues(source.values, source.disabledValues);
+function updateCleanupImport() {
+  if (!elements.useExtractTargetButton) return;
+  const shared = new Set(sharedFolderEditor.values.map(FolderListEditor.key));
+  elements.useExtractTargetButton.hidden = legacyCleanupPaths.target_paths.every((path) => shared.has(FolderListEditor.key(path)));
+}
+
+function syncSharedFolderTargets() {
   updateFolderToolImport();
+  updateCleanupImport();
   invalidateFolderPreviews();
+  invalidateCleanupPreview();
   scheduleSettingsAutoSave(250);
+  if (loadedFeatures.has("cleanup")) scheduleCleanupAutoSave(250);
 }
 
 function saveQueuePathDraft() {
@@ -638,6 +651,7 @@ function switchFeature(viewName) {
     WorkspaceLayout.showPane("input");
   }
   document.body.dataset.activeFeature = viewName;
+  mountSharedFolderEditor(viewName);
   elements.workspaceTabs.forEach((tab) => {
     const active = tab.dataset.workspaceTab === viewName;
     tab.classList.toggle("is-active", active);
@@ -736,10 +750,9 @@ function fillSettings(settings) {
   const targetPaths = Array.isArray(settings.target_paths)
     ? settings.target_paths
     : parsePathLines(settings.target_path || "");
-  for (const key of ["extract", "tools"]) {
-    folderEditors[key].setValues(targetPaths, settings.disabled_target_paths || []);
-  }
+  sharedFolderEditor.setValues(targetPaths, settings.disabled_target_paths || []);
   updateFolderToolImport();
+  updateCleanupImport();
   extensionEditors.included.setValues(settings.extensions);
   extensionEditors.excluded.setValues(settings.excluded_extensions);
   elements.sevenZipPath.value = settings.seven_zip_path || "";
@@ -960,14 +973,22 @@ function readCleanupRules() {
 }
 
 function fillCleanupRules(rules) {
-  if (!folderEditors.cleanup.loaded) {
-    const configuredPaths = Array.isArray(rules.target_paths)
-      ? rules.target_paths
-      : parsePathLines(rules.target_path || "");
-    // 已保存的空数组也是有效设置，不能在刷新或删除最后一项后又补回旧目录。
-    const paths = Array.isArray(rules.target_paths) || rules.target_path ? configuredPaths : folderEditors.extract.values;
-    folderEditors.cleanup.setValues(paths, rules.disabled_target_paths || []);
+  const configuredPaths = Array.isArray(rules.target_paths)
+    ? rules.target_paths
+    : parsePathLines(rules.target_path || "");
+  if (!sharedFolderEditor.loaded) {
+    sharedFolderEditor.setValues(configuredPaths, rules.disabled_target_paths || []);
+  } else if (!sharedFolderEditor.values.length && configuredPaths.length) {
+    sharedFolderEditor.setValues(configuredPaths, rules.disabled_target_paths || []);
   }
+  const sharedKeys = new Set(sharedFolderEditor.values.map(FolderListEditor.key));
+  const importable = configuredPaths.filter((path) => !sharedKeys.has(FolderListEditor.key(path)));
+  const importableKeys = new Set(importable.map(FolderListEditor.key));
+  legacyCleanupPaths = {
+    target_paths: importable,
+    disabled_target_paths: (rules.disabled_target_paths || []).filter((path) => importableKeys.has(FolderListEditor.key(path))),
+  };
+  updateCleanupImport();
   cleanupRuleEditors.file_patterns.setValues(rules.file_patterns || []);
   cleanupRuleEditors.directory_patterns.setValues(rules.directory_patterns || []);
   elements.cleanupRecursive.checked = Boolean(rules.recursive);
@@ -4665,9 +4686,12 @@ elements.ignoreMonitorButton.addEventListener("click", async () => {
 
 elements.useExtractTargetButton.addEventListener("click", () => {
   try {
-    const paths = folderEditors.extract.values;
-    const added = folderEditors.cleanup.importFrom(folderEditors.extract);
-    toast(added ? `已添加 ${added} 个批量解压路径` : paths.length ? "这些路径已经在待清理列表中" : "批量解压路径目前为空");
+    const added = sharedFolderEditor.importFrom({
+      values: legacyCleanupPaths.target_paths,
+      disabledValues: legacyCleanupPaths.disabled_target_paths,
+    });
+    updateCleanupImport();
+    toast(added ? `已导入 ${added} 个旧清理目录到全局共享列表` : "旧清理目录已在共享列表中");
   } catch (error) { toast(error.message, "error"); }
 });
 

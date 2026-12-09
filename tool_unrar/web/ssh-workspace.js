@@ -140,7 +140,7 @@ window.SshWorkspace = (() => {
       WorkspaceLayout.setLocation(current ? `SSH · ${current.name}` : "SSH 工作台");
       execution.textContent = `运行位置：${current?.name || "SSH 工作台"}`;
     }
-    if (current && settings.hidden) return;
+    if (current && !settings.open) return;
     const previous = current?.host_id || host.value || tabConnection().host_id || lastConnection.host_id || startup.host_id || rememberedConnection().host_id;
     const prompt = new Option(hosts.length ? "选择 SSH 主机" : "尚未添加 SSH 主机", "");
     host.replaceChildren(prompt, ...hosts.map((item) => new Option(
@@ -152,7 +152,7 @@ window.SshWorkspace = (() => {
   }
 
   async function open() {
-    if (!settings.hidden) return;
+    if (settings.open) return;
     disconnect.hidden = !active;
     manage.hidden = active;
     setStatus();
@@ -228,7 +228,7 @@ window.SshWorkspace = (() => {
   async function connectOnStartup() {
     if (active || url.searchParams.has("local")) return false;
     try { await readState(); } catch { return false; }
-    if (!startup.host_id || !settings.hidden || !hosts.some((item) => item.id === startup.host_id)) return false;
+    if (!startup.host_id || settings.open || !hosts.some((item) => item.id === startup.host_id)) return false;
     host.value = startup.host_id;
     selectPort();
     showSettings(true);
@@ -261,18 +261,36 @@ window.SshWorkspace = (() => {
   } else {
     document.title = "toolUnRar · 文件处理工作台（本机）";
   }
-  document.getElementById("ssh-mode-manage")?.addEventListener("click", () => {
-    if (settings.hidden) open();
-    else if (!busy) showSettings(false);
-  });
   document.getElementById("ssh-mode-local")?.addEventListener("click", () => disconnectWorkspace(true));
   function showSettings(visible) {
-    settings.hidden = !visible;
-    byId("button").setAttribute("aria-expanded", String(visible));
-    if (visible) WorkspaceLayout.reveal(settings, { block: "nearest" });
+    if (visible) {
+      if (!settings.open) settings.showModal();
+    } else if (settings.open) {
+      settings.close();
+    }
+    byId("button").setAttribute("aria-expanded", String(Boolean(settings.open)));
   }
+  settings.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    if (!busy) showSettings(false);
+  });
+  let pressedBackdrop = false;
+  const onBackdrop = (event) => {
+    const bounds = settings.getBoundingClientRect();
+    return event.target === settings && (event.clientX < bounds.left || event.clientX > bounds.right
+      || event.clientY < bounds.top || event.clientY > bounds.bottom);
+  };
+  settings.addEventListener("pointerdown", (event) => { pressedBackdrop = onBackdrop(event); });
+  settings.addEventListener("click", (event) => {
+    if (!busy && pressedBackdrop && onBackdrop(event)) showSettings(false);
+    pressedBackdrop = false;
+  });
   byId("button").addEventListener("click", () => {
-    if (settings.hidden) open();
+    if (!settings.open) open();
+    else if (!busy) showSettings(false);
+  });
+  document.getElementById("ssh-mode-manage")?.addEventListener("click", () => {
+    if (!settings.open) open();
     else if (!busy) showSettings(false);
   });
   byId("close").addEventListener("click", () => { if (!busy) showSettings(false); });

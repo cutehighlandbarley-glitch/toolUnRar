@@ -297,8 +297,10 @@ class LocalWebServerTests(unittest.TestCase):
         self.assertIn('src="/workspace-layout.js"', page)
         self.assertIn('href="/ui-theme.css"', page)
         self.assertEqual(page.count('id="folder-list-template"'), 1)
-        for identifier in ("target-path", "remote-target-path", "cleanup-target-paths", "folder-tool-targets", "queue-targets"):
+        for identifier in ("target-path", "remote-target-path", "queue-targets"):
             self.assertIn(f'data-folder-list="{identifier}"', page)
+        for slot in ("extract", "cleanup", "tools"):
+            self.assertIn(f'data-shared-folder-slot="{slot}"', page)
         self.assertIn('id="extension-add-button"', page)
         self.assertIn('id="excluded-extension-add-button"', page)
         self.assertIn('<ul id="cleanup-file-patterns"', page)

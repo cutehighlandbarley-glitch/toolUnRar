@@ -154,7 +154,35 @@ workbenchNode("queue-resume").addEventListener("click", async () => {
 workbenchNode("queue-refresh").addEventListener("click", () => loadQueueOverview().catch((error) => toast(error.message, "error")));
 
 const fileToolSelector = workbenchNode("local-tools-mode");
+const fileToolTabButtons = [...document.querySelectorAll("[data-file-tool-tab]")];
 let batchToolMode = "duplicates";
+
+function syncFileToolTabs() {
+  const value = fileToolSelector.value;
+  for (const tab of fileToolTabButtons) {
+    const active = tab.dataset.fileToolTab === value;
+    tab.classList.toggle("is-active", active);
+    tab.setAttribute("aria-selected", String(active));
+    tab.tabIndex = active ? 0 : -1;
+  }
+}
+
+fileToolTabButtons.forEach((tab, index) => {
+  tab.addEventListener("click", () => {
+    if (fileToolSelector.disabled || fileToolSelector.value === tab.dataset.fileToolTab) return;
+    fileToolSelector.value = tab.dataset.fileToolTab;
+    fileToolSelector.dispatchEvent(new Event("change"));
+  });
+  tab.addEventListener("keydown", (event) => {
+    let next = -1;
+    if (event.key === "ArrowRight") next = (index + 1) % fileToolTabButtons.length;
+    else if (event.key === "ArrowLeft") next = (index - 1 + fileToolTabButtons.length) % fileToolTabButtons.length;
+    if (next < 0) return;
+    event.preventDefault();
+    fileToolTabButtons[next].focus();
+    fileToolTabButtons[next].click();
+  });
+});
 
 function fileToolGroup(mode = fileToolSelector.value) {
   return ["flatten", "analysis"].includes(mode) ? mode : "batch";
@@ -163,6 +191,7 @@ function fileToolGroup(mode = fileToolSelector.value) {
 function renderFileToolMode() {
   const feature = activeFeatureName();
   const group = fileToolGroup();
+  syncFileToolTabs();
   document.querySelectorAll("[data-file-tool-input], [data-file-tool-result]").forEach((panel) => {
     panel.hidden = (panel.dataset.fileToolInput || panel.dataset.fileToolResult) !== group;
   });
@@ -231,6 +260,7 @@ function updateWorkbenchTools() {
   workbenchNode("local-tools-preview").querySelectorAll("input").forEach((input) => { input.disabled = workbench.busy; });
   workbenchNode("local-tools-more").disabled = workbench.busy;
   fileToolSelector.disabled = workbench.busy || folderToolBusy || analysisBusy;
+  for (const tab of fileToolTabButtons) tab.disabled = fileToolSelector.disabled;
   workbenchNode("local-history-list").querySelectorAll(".local-undo-button").forEach((button) => { button.disabled = workbench.busy || extractionRunning; });
   if (typeof updateFileAnalysisControls === "function") updateFileAnalysisControls();
   const backupOpen = workbenchNode("backup-open");

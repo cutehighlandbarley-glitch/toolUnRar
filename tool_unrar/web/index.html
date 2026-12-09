@@ -62,29 +62,31 @@
           </div>
         </aside>
       </header>
-      <section id="ssh-workspace-settings" class="ssh-workspace-settings" aria-labelledby="ssh-workspace-title" hidden>
-        <div class="section-heading">
+      <dialog id="ssh-workspace-settings" class="workspace-tool-dialog ssh-workspace-dialog" aria-labelledby="ssh-workspace-title">
+        <header class="workspace-tool-dialog-header">
           <h2 id="ssh-workspace-title">SSH 连接</h2>
-          <button id="ssh-workspace-close" class="button button-secondary" type="button">关闭</button>
+          <button id="ssh-workspace-close" class="button button-quiet" type="button">关闭</button>
+        </header>
+        <div class="workspace-tool-dialog-scroll ssh-workspace-dialog-body">
+          <p id="ssh-workspace-current" class="ssh-workspace-current"></p>
+          <form id="ssh-workspace-form">
+            <div class="ssh-workspace-fields">
+              <label>SSH 主机<select id="ssh-workspace-host" required></select></label>
+              <label>远端工作台端口<input id="ssh-workspace-port" type="number" min="1" max="65535" value="8765" required></label>
+            </div>
+            <p class="field-note">连接后，解压、垃圾清理、网盘转存和文件工具都在这台主机上运行。</p>
+            <label class="remote-check ssh-workspace-remember">
+              <input id="ssh-workspace-remember" type="checkbox"> 打开工作台时自动连接这台主机
+            </label>
+            <p id="ssh-workspace-state" class="extension-state" role="status"></p>
+            <div class="ssh-workspace-actions">
+              <button id="ssh-workspace-connect" class="button button-primary" type="submit">连接 SSH 工作台</button>
+              <button id="ssh-workspace-disconnect" class="button button-secondary" type="button" hidden>断开并返回本机</button>
+              <button id="ssh-workspace-manage" class="button button-quiet" type="button">管理 SSH 主机</button>
+            </div>
+          </form>
         </div>
-        <p id="ssh-workspace-current"></p>
-        <form id="ssh-workspace-form">
-          <div class="ssh-workspace-fields">
-            <label>SSH 主机<select id="ssh-workspace-host" required></select></label>
-            <label>远端工作台端口<input id="ssh-workspace-port" type="number" min="1" max="65535" value="8765" required></label>
-          </div>
-          <p class="field-note">连接后，解压、垃圾清理、网盘转存和文件工具都在这台主机上运行。</p>
-          <label class="remote-check ssh-workspace-remember">
-            <input id="ssh-workspace-remember" type="checkbox"> 打开工作台时自动连接这台主机
-          </label>
-          <p id="ssh-workspace-state" class="extension-state" role="status"></p>
-          <div class="ssh-workspace-actions">
-            <button id="ssh-workspace-connect" class="button button-primary" type="submit">连接 SSH 工作台</button>
-            <button id="ssh-workspace-disconnect" class="button button-secondary" type="button" hidden>断开并返回本机</button>
-            <button id="ssh-workspace-manage" class="button button-quiet" type="button">管理 SSH 主机</button>
-          </div>
-        </form>
-      </section>
+      </dialog>
 
       <div
         id="toast-region" class="toast-region" role="status"
@@ -181,8 +183,10 @@
 
             <div id="remote-target-path-editor" data-folder-list="remote-target-path" data-folder-label="远端待扫描文件夹"
                  data-folder-note="目录与开关按服务器保存，关闭的路径及其子目录会从扫描中排除。" hidden></div>
-            <div id="target-path-editor" data-folder-list="target-path" data-folder-label="待扫描文件夹"
-                 data-folder-note="与文件工具共用目录和开关，修改后自动保存。"></div>
+            <div data-shared-folder-slot="extract">
+              <div id="target-path-editor" data-folder-list="target-path" data-folder-label="任务目录（全局共享）"
+                   data-folder-note="批量解压、垃圾清理和文件工具共用同一份目录与开关，修改后自动保存。"></div>
+            </div>
 
             <section id="remote-section" class="panel remote-section" aria-labelledby="remote-title">
               <div class="section-heading">
@@ -358,8 +362,14 @@
                 </div>
               </div>
 
+              <div class="modal-subtabs" role="tablist" aria-label="密码与解压设置分类" data-extract-settings-tabs>
+                <button class="modal-subtab is-active" type="button" role="tab" aria-selected="true" data-settings-tab="passwords">密码本</button>
+                <button class="modal-subtab" type="button" role="tab" aria-selected="false" data-settings-tab="options" tabindex="-1">解压参数</button>
+                <button class="modal-subtab" type="button" role="tab" aria-selected="false" data-settings-tab="backups" tabindex="-1">数据备份</button>
+              </div>
+
               <form id="settings-form" novalidate>
-                <div class="field field-wide password-editor-field">
+                <div class="field field-wide password-editor-field" data-settings-pane="passwords">
                   <div class="password-editor-heading">
                     <div>
                       <h3 id="password-book-title">密码本</h3>
@@ -401,7 +411,7 @@
                   </section>
                 </div>
 
-                <details class="settings-section">
+                <details class="settings-section" data-settings-pane="options" hidden open>
                   <summary>
                     <span class="settings-section-icon" aria-hidden="true">⚙</span>
                     <span><strong>解压设置</strong><small>后缀、7-Zip、输出位置与处理策略</small></span>
@@ -512,7 +522,7 @@
                   </div>
                 </details>
               </form>
-              <details class="workbench-details backup-section">
+              <details class="workbench-details backup-section" data-settings-pane="backups" hidden open>
                 <summary>本地数据备份 <span>密码、统计、垃圾特征与配置</span></summary>
                 <div class="workbench-content">
                   <p class="safety-note">备份只保存在本机，不包含网站账号、浏览器资料或 OAuth 令牌。恢复在下次启动时执行，恢复前自动备份当前数据。</p>
@@ -710,9 +720,8 @@
             </div>
 
             <form id="cleanup-form" novalidate>
-              <div id="cleanup-target-paths-editor" data-folder-list="cleanup-target-paths" data-folder-label="待清理文件夹">
-                <button id="use-extract-target-button" class="inline-action" type="button">添加批量解压中的路径</button>
-              </div>
+              <div data-shared-folder-slot="cleanup"></div>
+              <button id="use-extract-target-button" class="inline-action" type="button" hidden>导入旧清理目录</button>
 
               <div class="local-sample-picker-card">
                 <span class="local-sample-picker-icon" aria-hidden="true">◆</span>
@@ -1352,8 +1361,8 @@
             </div>
 
             <div class="field file-tool-selector">
-              <label for="local-tools-mode">选择工具</label>
-              <select id="local-tools-mode">
+              <label for="local-tools-mode" class="sr-only">选择工具</label>
+              <select id="local-tools-mode" class="sr-only" tabindex="-1" aria-hidden="true">
                 <option value="flatten">提取单文件夹内容</option>
                 <option value="duplicates">查找重复文件</option>
                 <option value="rename">批量重命名</option>
@@ -1361,6 +1370,14 @@
                 <option value="empty">清理空子目录</option>
                 <option value="analysis">目录空间分析与校验</option>
               </select>
+              <div id="file-tool-tabs" class="file-tool-tabs" role="tablist" aria-label="文件工具类型">
+                <button class="file-tool-tab is-active" type="button" role="tab" aria-selected="true" data-file-tool-tab="flatten">提取单文件夹</button>
+                <button class="file-tool-tab" type="button" role="tab" aria-selected="false" data-file-tool-tab="duplicates" tabindex="-1">查找重复</button>
+                <button class="file-tool-tab" type="button" role="tab" aria-selected="false" data-file-tool-tab="rename" tabindex="-1">批量重命名</button>
+                <button class="file-tool-tab" type="button" role="tab" aria-selected="false" data-file-tool-tab="classify" tabindex="-1">按后缀分类</button>
+                <button class="file-tool-tab" type="button" role="tab" aria-selected="false" data-file-tool-tab="empty" tabindex="-1">清理空目录</button>
+                <button class="file-tool-tab" type="button" role="tab" aria-selected="false" data-file-tool-tab="analysis" tabindex="-1">空间分析与校验</button>
+              </div>
             </div>
             <div class="panel-primary-toolbar" data-file-tool-input="flatten" role="group" aria-label="单文件夹提取主操作">
               <div class="primary-action-buttons">
@@ -1381,19 +1398,18 @@
               <div class="primary-action-buttons"><button id="file-analysis-scan" class="button button-primary" type="button">分析目录空间</button></div>
               <p class="primary-action-hint">查看目录容量和大文件，可选择文件计算 SHA-256。</p>
             </div>
-            <div id="local-rename-fields" class="field" hidden>
-              <label for="local-rename-find">替换或去除文件名中的文字</label>
-              <input id="local-rename-find" type="text" placeholder="查找文字，留空不替换">
-              <input id="local-rename-replacement" type="text" aria-label="替换后的文字" placeholder="替换文字，留空则去除">
-              <input id="local-rename-prefix" type="text" aria-label="文件名前缀" placeholder="可选前缀">
+            <div id="local-rename-fields" class="field local-rename-fields" hidden>
+              <div class="local-rename-grid">
+                <label for="local-rename-find">查找文字<input id="local-rename-find" type="text" placeholder="留空不替换"></label>
+                <label for="local-rename-replacement">替换为<input id="local-rename-replacement" type="text" placeholder="留空则删除"></label>
+                <label for="local-rename-prefix">文件名前缀<input id="local-rename-prefix" type="text" placeholder="可选前缀"></label>
+              </div>
               <label class="log-follow-option"><input id="local-rename-numbering" type="checkbox">添加四位顺序编号</label>
             </div>
 
             <form id="folder-tool-form" novalidate>
-              <div id="folder-tool-targets-editor" data-folder-list="folder-tool-targets" data-folder-label="待整理文件夹"
-                   data-folder-note="与批量解压共用目录和开关，修改后自动保存。">
-                <button id="folder-tool-import-saved-targets" class="inline-action" type="button" hidden>导入旧整理目录到共享列表</button>
-              </div>
+              <div data-shared-folder-slot="tools"></div>
+              <button id="folder-tool-import-saved-targets" class="inline-action" type="button" hidden>导入旧整理目录到共享列表</button>
 
               <div class="field-grid">
                 <div class="field">

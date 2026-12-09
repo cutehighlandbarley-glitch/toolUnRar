@@ -295,6 +295,8 @@ const WorkspaceLayout = (() => {
     toolsBack.hidden = true;
     toolsTitle.hidden = false;
     toolsDialog.dataset.view = "menu";
+    toolsDialog.dataset.direct = "false";
+    toolsTitle.textContent = "更多操作";
     toolsDialog.setAttribute("aria-labelledby", toolsTitle.id);
     for (const { feature: owner, button } of tools.values()) if (button) button.hidden = owner !== feature;
     openTools(feature);
@@ -304,7 +306,8 @@ const WorkspaceLayout = (() => {
   }
 
   function showTool(panel, { direct = false } = {}) {
-    const { feature, title } = tools.get(panel);
+    const { feature, title, label } = tools.get(panel);
+    const isDirect = direct || toolsForFeature(feature).length <= 1;
     if (activeTool !== panel) {
       NasIntegration.closeBrowser();
       if (activeTool) activeTool.hidden = true;
@@ -312,13 +315,15 @@ const WorkspaceLayout = (() => {
       panel.hidden = false;
       toolsContent.hidden = false;
       toolsMenu.hidden = true;
-      toolsTitle.hidden = true;
-      toolsBack.hidden = direct || toolsForFeature(feature).length <= 1;
+      toolsTitle.hidden = !isDirect;
+      if (isDirect) toolsTitle.textContent = label || title.textContent;
+      toolsBack.hidden = isDirect;
       toolsDialog.dataset.view = "detail";
-      toolsDialog.setAttribute("aria-labelledby", title.id);
+      toolsDialog.dataset.direct = String(isDirect);
+      toolsDialog.setAttribute("aria-labelledby", isDirect ? toolsTitle.id : title.id);
       openTools(feature);
       toolsDialog.querySelector(".workspace-tool-dialog-scroll").scrollTop = 0;
-      title.focus({ preventScroll: true });
+      (isDirect ? toolsTitle : title).focus({ preventScroll: true });
     }
   }
 
@@ -463,6 +468,24 @@ const WorkspaceLayout = (() => {
       });
     }
     prepareTools();
+    const settingsTabs = [...document.querySelectorAll("[data-settings-tab]")];
+    const settingsPanes = [...document.querySelectorAll("[data-settings-pane]")];
+    const activateSettingsTab = (name) => {
+      for (const tab of settingsTabs) {
+        const active = tab.dataset.settingsTab === name;
+        tab.classList.toggle("is-active", active);
+        tab.setAttribute("aria-selected", String(active));
+        tab.tabIndex = active ? 0 : -1;
+      }
+      for (const pane of settingsPanes) {
+        const active = pane.dataset.settingsPane === name;
+        pane.hidden = !active;
+        if (active && pane.tagName === "DETAILS") pane.open = true;
+      }
+      const scrollBox = toolsDialog.querySelector(".workspace-tool-dialog-scroll");
+      if (scrollBox) scrollBox.scrollTop = 0;
+    };
+    settingsTabs.forEach((tab) => tab.addEventListener("click", () => activateSettingsTab(tab.dataset.settingsTab)));
     updateToolsTrigger(document.body.dataset.activeFeature || "extract");
     arrangeRecords();
     placeCompactActions();
