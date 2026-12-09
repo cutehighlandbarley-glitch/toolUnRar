@@ -3,4 +3,4 @@
 from .models import AppSettings, BatchSummary, ExtractionResult, ResultStatus
 
 __all__ = ["AppSettings", "BatchSummary", "ExtractionResult", "ResultStatus"]
-__version__ = "5.26.24"
+__version__ = "5.26.25"

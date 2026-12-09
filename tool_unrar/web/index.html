@@ -112,8 +112,8 @@
         <button data-feature="netdisk" data-scroll-target="netdisk-scan-title" type="button" hidden>提取</button>
         <button data-feature="netdisk" data-scroll-target="netdisk-connector-title" type="button" hidden>连接</button>
         <button data-feature="netdisk" data-scroll-target="netdisk-task-title" type="button" hidden>记录</button>
-        <button data-feature="tools" data-scroll-target="folder-tool-title" type="button" hidden>单文件夹提取</button>
-        <button data-feature="tools" data-scroll-target="folder-tool-results-title" type="button" hidden>预览结果</button>
+        <button data-feature="tools" data-scroll-target="folder-tool-title" type="button" hidden>工具与目录</button>
+        <button data-feature="tools" data-scroll-target="folder-tool-results-title" type="button" hidden>预览与结果</button>
         <button data-scroll-top type="button" aria-label="返回页面顶部">↑ 顶部</button>
         <kbd title="保存、执行和切换功能快捷键">Ctrl+S 保存 · Ctrl+Enter 执行 · Alt+1–4 切换</kbd>
       </nav>
@@ -739,7 +739,7 @@
                   <span><strong id="download-junk-title">下载附带垃圾识别</strong><small>全部识别方式默认开启；只提供疑似结果，默认不选择清理</small></span>
                 </label>
                 <div class="download-rule-grid">
-                  <label class="check-option"><input data-download-option="repeated_files" type="checkbox" checked><span><strong>跨文件夹重复文件</strong><small>分段排除后完整校验，不再读满 2 GB 就停止</small></span></label>
+                  <label class="check-option"><input data-download-option="repeated_files" type="checkbox" checked><span><strong>跨文件夹重复文件</strong><small>先按大小与分段内容快速筛选，再做完整校验</small></span></label>
                   <label class="check-option"><input data-download-option="small_videos" type="checkbox" checked><span><strong>主视频旁的小视频</strong><small>按大小和比例识别样片、预告等</small></span></label>
                   <label class="check-option"><input data-download-option="website_shortcuts" type="checkbox" checked><span><strong>网站快捷方式</strong><small>检查 URL、webloc 等链接内容</small></span></label>
                   <label class="check-option"><input data-download-option="promotional_links" type="checkbox" checked><span><strong>推广说明与网址文件</strong><small>结合正文、目录及繁简体宣传词</small></span></label>
@@ -1342,7 +1342,7 @@
                   <div class="netdisk-empty compact-empty"><strong>暂无网页解析记录</strong></div>
                 </div>
               </details>
-              <p class="safety-note">百度提取码和压缩包解压密码按你的设置明文保存在本机 netdisk_history.sqlite3 中；OAuth 令牌仍不由本程序保存。</p>
+              <p class="safety-note">百度提取码和压缩包解压密码按你的设置明文保存在工作台本地历史记录中；OAuth 令牌仍不由本程序保存。</p>
             </section>
           </div>
         </div>
@@ -1436,7 +1436,7 @@
               </label>
               <p class="safety-note">从最深层开始，把连续只有 1 个子项的目录合并为一条提取计划，预览最终位置和上移层数；遇到多个子项、扫描根目录或关闭路径即停止，不越出扫描范围。关闭递归时只提取一层。目录不合并、不覆盖，覆盖策略对文件夹自动改名；链接和程序管理目录不会处理。</p>
               <div class="workbench-actions">
-                <button id="folder-tool-save-settings" class="button button-secondary" type="button" title="也可按 Ctrl+S 保存">保存整理设置</button>
+                <button id="folder-tool-save-settings" class="button button-primary" type="button" title="也可按 Ctrl+S 保存">保存整理设置</button>
               </div>
             </form>
           </section>

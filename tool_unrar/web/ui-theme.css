@@ -1425,6 +1425,11 @@ body.is-ssh-workspace .folder-path-add-action .picker-button {
 
 /* 8. 窄屏主按钮撑满、安全提示统一左对齐 */
 .safety-note { text-align: left; }
+.run-record-options[open] > summary { text-align: right; }
+.run-record-options summary:hover,
+.run-record-details summary:hover { color: var(--brand-dark); }
+.netdisk-official-note,
+.netdisk-account-card { width: 100%; box-sizing: border-box; }
 @media (max-width: 959px) {
   .panel-primary-toolbar .primary-action-buttons,
   .panel-primary-toolbar .task-actions {
