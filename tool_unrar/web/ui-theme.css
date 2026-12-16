@@ -1492,6 +1492,49 @@ body.is-ssh-workspace .folder-path-add-action .picker-button {
   max-height: clamp(440px, 66vh, 780px);
   overflow-y: auto;
 }
+
+/* 10. 本机目录 vs SSH 远端目录徽章区分、一键全开关与运行记录收起 */
+.folder-list-editor[data-folder-scope="local"] .extension-heading > label::before,
+.folder-list-editor[data-folder-scope="remote"] .extension-heading > label::before {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: .7rem;
+  font-weight: 700;
+  vertical-align: 1px;
+}
+.folder-list-editor[data-folder-scope="local"] .extension-heading > label::before {
+  content: "本机";
+  background: #e8f1ff;
+  color: var(--brand-dark);
+  border: 1px solid #c5daf8;
+}
+.folder-list-editor[data-folder-scope="remote"] .extension-heading > label::before {
+  content: "远端";
+  background: #0f766e;
+  color: #fff;
+  border: 1px solid #0f766e;
+}
+.folder-path-toggle-all {
+  margin-left: auto;
+  min-height: 24px;
+  padding: 0 6px;
+  font-size: .75rem;
+}
+.folder-path-item code { cursor: text; }
+.run-record-header-tools { display: flex; align-items: center; gap: 8px; }
+.run-record-collapse { min-height: 26px; padding: 0 6px; font-size: .75rem; white-space: nowrap; }
+.workspace-run-records.is-collapsed {
+  height: auto !important;
+  min-height: 0 !important;
+  grid-template-rows: auto !important;
+  padding-block: 7px;
+}
+.workspace-run-records.is-collapsed .run-record-options,
+.workspace-run-records.is-collapsed .run-record-content {
+  display: none !important;
+}
 @media (max-width: 959px) {
   .panel-primary-toolbar .primary-action-buttons,
   .panel-primary-toolbar .task-actions {

@@ -33,6 +33,31 @@ window.SshWorkspace = (() => {
     catch { return {}; }
   }
 
+  function syncSharedFolderScope() {
+    const editor = document.getElementById("target-path-editor");
+    if (!editor) return;
+    const label = editor.querySelector(".extension-heading > label");
+    const input = editor.querySelector(".extension-add-input");
+    const picker = editor.querySelector(".picker-button");
+    const stateNode = editor.querySelector(".extension-state");
+    if (active) {
+      const hostName = current?.name || "SSH 主机";
+      editor.dataset.folderScope = "remote";
+      editor.dataset.folderNote = `当前为远端主机（${hostName}）上的独立目录列表，与本机目录完全隔离保存。`;
+      if (label) label.textContent = `远端任务目录 · ${hostName}`;
+      if (input) input.placeholder = "输入或粘贴远端路径（如 /vol1/1000），回车添加";
+      if (picker) picker.textContent = "浏览远端目录";
+      if (stateNode && !input?.value) stateNode.textContent = editor.dataset.folderNote;
+    } else {
+      editor.dataset.folderScope = "local";
+      editor.dataset.folderNote = "当前为本机目录，批量解压、垃圾清理和文件工具共用；与 SSH 远端目录完全独立。";
+      if (label) label.textContent = "任务目录（全局共享）";
+      if (input) input.placeholder = "输入或粘贴本机文件夹路径（支持多行），回车添加";
+      if (picker) picker.textContent = "浏览本机目录";
+      if (stateNode && !input?.value) stateNode.textContent = editor.dataset.folderNote;
+    }
+  }
+
   function updateConnectionDisplay() {
     byId("label").textContent = !active ? "SSH 连接" : online && current ? `SSH · ${current.name}` : "重新连接";
     byId("button").dataset.connected = String(Boolean(online && current));
@@ -55,12 +80,13 @@ window.SshWorkspace = (() => {
     if (active && bannerHost && bannerDetail) {
       bannerHost.textContent = current ? `${current.name}${current.address ? ` (${current.address})` : ""}` : "SSH 工作台";
       bannerDetail.textContent = current && online
-        ? `${runtimeLabel} · 目录、密码本与任务均在远端运行`
+        ? `${runtimeLabel} · 远端目录、密码本与任务均与本机完全独立`
         : "远端连接暂不可用，可点击重新连接或返回本机模式";
     }
     document.title = active
       ? `[SSH · ${current?.name || "远端"}] toolUnRar`
       : "toolUnRar · 文件处理工作台（本机）";
+    syncSharedFolderScope();
   }
 
   function selectPort() {
@@ -261,6 +287,8 @@ window.SshWorkspace = (() => {
   } else {
     document.title = "toolUnRar · 文件处理工作台（本机）";
   }
+  window.addEventListener("DOMContentLoaded", syncSharedFolderScope, { once: true });
+  requestAnimationFrame(syncSharedFolderScope);
   document.getElementById("ssh-mode-local")?.addEventListener("click", () => disconnectWorkspace(true));
   function showSettings(visible) {
     if (visible) {

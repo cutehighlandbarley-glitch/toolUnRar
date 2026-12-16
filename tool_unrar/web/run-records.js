@@ -10,9 +10,20 @@ window.WorkspaceRunRecords = (() => {
   const details = byId("run-record-details");
   const tabsBar = byId("run-record-tabs");
   const options = byId("run-record-options");
+  const collapseButton = byId("run-record-collapse");
   const groups = new Map();
   const groupTabs = new Map();
   let activeTab = "summary";
+
+  function setCollapsed(collapsed) {
+    panel.classList.toggle("is-collapsed", collapsed);
+    if (collapseButton) {
+      collapseButton.setAttribute("aria-expanded", String(!collapsed));
+      collapseButton.textContent = collapsed ? "展开" : "收起";
+    }
+    WorkspaceLayout.refreshViewport();
+  }
+  collapseButton?.addEventListener("click", () => setCollapsed(!panel.classList.contains("is-collapsed")));
   const statuses = {
     preparing: "准备中", queued: "排队中", running: "运行中", paused: "已暂停", pausing: "即将暂停",
     completed: "已完成", warning: "需查看", failed: "失败", error: "失败", cancelled: "已停止", interrupted: "已中断",
@@ -40,6 +51,7 @@ window.WorkspaceRunRecords = (() => {
   }
 
   function activateTab(tabName) {
+    if (panel.classList.contains("is-collapsed")) setCollapsed(false);
     activeTab = tabName;
     const isSummary = tabName === "summary";
     panel.dataset.recordTab = tabName;

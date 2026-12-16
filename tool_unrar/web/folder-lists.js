@@ -11,6 +11,22 @@ class FolderListEditor extends EditableListEditor {
     // 正在编辑的路径与输入草稿；重新渲染（例如自动保存回包）时保留未提交的修改。
     this._editingPath = null;
     this._editingDraft = null;
+    this.toggleAllButton = document.createElement("button");
+    this.toggleAllButton.type = "button";
+    this.toggleAllButton.className = "text-button folder-path-toggle-all";
+    this.toggleAllButton.hidden = true;
+    this.toggleAllButton.addEventListener("click", () => this.toggleAll());
+    this.count.before(this.toggleAllButton);
+  }
+
+  toggleAll() {
+    if (!this.loaded || this.blocked || !this._values.length) return;
+    const enableAll = this.activeValues.length < this._values.length;
+    this._disabledKeys = enableAll ? new Set() : new Set(this._values.map(FolderListEditor.key));
+    this.render();
+    this.updateControls();
+    this.report(enableAll ? "已全部启用列表中的目录。" : "已全部关闭列表中的目录，任务将跳过它们。", "success");
+    this.notifyChange();
   }
 
   setValues(value, disabledPaths) {
@@ -177,13 +193,25 @@ class FolderListEditor extends EditableListEditor {
   render() {
     super.render();
     this.count.textContent = `启用 ${this.activeValues.length} / ${this._values.length} · 最多 50 个`;
+    if (this.toggleAllButton) {
+      const showToggleAll = this._values.length >= 2;
+      this.toggleAllButton.hidden = !showToggleAll;
+      if (showToggleAll) {
+        const allEnabled = this.activeValues.length === this._values.length;
+        this.toggleAllButton.textContent = allEnabled ? "全部关闭" : "全部启用";
+        this.toggleAllButton.disabled = !this.loaded || this.blocked;
+      }
+    }
     const editing = this._editingPath;
     for (const row of this.list.querySelectorAll(".extension-item")) {
       row.classList.add("folder-path-item");
       const name = row.querySelector("code");
       const button = row.querySelector("button");
       const path = name.textContent;
-      name.title = path;
+      name.title = `双击可编辑路径：${path}`;
+      name.addEventListener("dblclick", () => {
+        if (this.loaded && !this.blocked && !this._editingPath) this.beginEdit(path);
+      });
       const enabled = !this._disabledKeys?.has(FolderListEditor.key(path));
       const inherited = enabled && this.disabledValues.some((parent) => FolderListEditor.contains(parent, path));
       row.classList.toggle("is-disabled", !enabled || inherited);
