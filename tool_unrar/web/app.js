@@ -2881,7 +2881,7 @@ function renderCleanupCandidates(candidates, incremental = false) {
     checkbox.type = "checkbox";
     checkbox.className = "cleanup-candidate-checkbox";
     checkbox.value = candidate.id;
-    checkbox.checked = candidate.match_source === "sample";
+    checkbox.checked = true;
     checkbox.addEventListener("change", () => { checkbox.dataset.userChoice = "true"; updateCleanupSelection(); });
     select.append(checkbox);
 
@@ -4955,7 +4955,7 @@ async function scanCleanup(downloadOnly = false, resumeId = "") {
     renderCleanupCandidates(cleanupCandidates);
     const notices = [];
     if (scan.download_protected_count) notices.push(`已保护 ${scan.download_protected_count} 个正常合集成员或打包标记文件，不参与大小或重复推测；明确的名称规则和已学样本仍可命中。`);
-    if (scan.download_count) notices.push(`发现 ${scan.download_count} 项下载附带候选，默认不勾选新增的疑似项；展开“预览识别依据”后核对。`);
+    if (scan.download_count) notices.push(`发现 ${scan.download_count} 项下载附带候选，已默认全选；展开“预览识别依据”后可取消勾选需保留的项目。`);
     if (scan.truncated) notices.push("本次结果不完整：已达到盘点或候选数量上限，或调用方显式限制了读取预算；请查看说明并缩小目录后重试。");
     if (Array.isArray(scan.warnings)) notices.push(...scan.warnings.slice(0, 8));
     setCleanupNotices(notices, { truncated: scan.truncated, protectedCount: scan.download_protected_count,

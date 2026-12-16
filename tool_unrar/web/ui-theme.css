@@ -1465,6 +1465,33 @@ body.is-ssh-workspace .folder-path-add-action .picker-button {
 .run-record-details summary:hover { color: var(--brand-dark); }
 .netdisk-official-note,
 .netdisk-account-card { width: 100%; box-sizing: border-box; }
+
+/* 9. 扫描结果有候选项时优先分配大面积可视高度，自动收窄底部运行记录栏 */
+#workspace-records:has(.cleanup-results-panel[data-has-candidates]) .workspace-run-records[data-has-records][data-record-tab="summary"] {
+  height: clamp(104px, 14vh, 140px);
+}
+#workspace-records:has(.cleanup-results-panel[data-has-candidates]) .workspace-run-records[data-has-records][data-record-tab="summary"]:has(.run-record-options[open]) {
+  height: clamp(180px, 24vh, 240px);
+}
+.cleanup-results-panel[data-has-candidates] {
+  height: auto !important;
+  gap: 6px;
+}
+.cleanup-results-panel[data-has-candidates] .panel-primary-toolbar {
+  padding: 6px 10px;
+  margin-bottom: 4px;
+}
+.cleanup-results-panel[data-has-candidates] .result-explorer {
+  padding: 8px 10px;
+  gap: 6px;
+}
+.cleanup-results-panel[data-has-candidates] .candidate-list,
+.folder-tool-results .candidate-list:not(:has(> .candidate-empty)),
+#batch-tools-panel .workbench-list:not(:empty) {
+  min-height: clamp(340px, 50vh, 580px);
+  max-height: clamp(440px, 66vh, 780px);
+  overflow-y: auto;
+}
 @media (max-width: 959px) {
   .panel-primary-toolbar .primary-action-buttons,
   .panel-primary-toolbar .task-actions {
