@@ -109,6 +109,7 @@ const elements = {
   pickLocalJunkSamplesButton: document.querySelector("#pick-local-junk-samples-button"),
   localJunkLearnState: document.querySelector("#local-junk-learn-state"),
   saveCleanupRulesButton: document.querySelector("#save-cleanup-rules-button"),
+  scanMediaButton: document.querySelector("#scan-media-button"),
   scanCleanupButton: document.querySelector("#scan-cleanup-button"),
   cleanupState: document.querySelector("#cleanup-state"),
   cleanupTotalCount: document.querySelector("#cleanup-total-count"),
@@ -1210,7 +1211,14 @@ function updateDownloadControls() {
   const enabled = elements.downloadInputs.find((input) => input.dataset.downloadOption === "enabled").checked;
   const blocked = cleanupBusy || extractionRunning || analysisBusy;
   for (const input of elements.downloadInputs) input.disabled = blocked || (!enabled && input.dataset.downloadOption !== "enabled");
-  const chosen = elements.downloadInputs.some((input) => input.type === "checkbox" && !["enabled", "protect_collections"].includes(input.dataset.downloadOption) && input.checked);
+  const media = ["video_ads", "video_watermarks", "poster_ads"];
+  const selected = elements.downloadInputs.filter((input) => input.type === "checkbox" && input.checked)
+    .map((input) => input.dataset.downloadOption);
+  const chosen = selected.some((key) => !["enabled", "protect_collections", ...media].includes(key));
+  elements.scanMediaButton.disabled = blocked || !enabled || !selected.some((key) => media.includes(key));
+  elements.scanMediaButton.title = elements.scanMediaButton.disabled && !blocked
+    ? "请在更多操作的识别设置中启用下载识别和广告或水印选项"
+    : "本机抽帧检查视频与图片，耗时较长。只生成预览，请核对后勾选。";
   elements.previewDownloadJunk.disabled = blocked || !enabled || !chosen;
   elements.previewDownloadJunk.title = !enabled ? "下载识别已关闭，请在识别设置中打开总开关"
     : !chosen ? "请至少勾选一种识别方式" : "按当前启用的下载识别规则生成预览，不移动文件";
@@ -2900,7 +2908,8 @@ function renderCleanupCandidates(candidates, incremental = false) {
     checkbox.type = "checkbox";
     checkbox.className = "cleanup-candidate-checkbox";
     checkbox.value = candidate.id;
-    checkbox.checked = true;
+    const labels = CleanupResultsView.mediaLabels(candidate);
+    checkbox.checked = labels.length === 0;
     checkbox.addEventListener("change", () => { checkbox.dataset.userChoice = "true"; updateCleanupSelection(); });
     select.append(checkbox);
 
@@ -2937,7 +2946,7 @@ function renderCleanupCandidates(candidates, incremental = false) {
       row.classList.add("download-candidate");
       const review = document.createElement("span");
       review.className = "download-review-tag";
-      review.textContent = "下载附带 · 待核对";
+      review.textContent = (labels.join("、") || "下载附带") + " · 待核对";
       meta.append(review);
       const details = document.createElement("details");
       details.className = "download-candidate-details";
@@ -3045,6 +3054,7 @@ function setCleanupNotices(notices = [], options = {}) {
   panel.dataset.warning = String(Boolean(options.truncated || options.warningCount));
   elements.cleanupScanNotices.textContent = notices.join("\n");
   const summary = [];
+  if (options.media) summary.push(options.media);
   if (options.truncated) summary.push("结果不完整");
   if (options.running) summary.push("扫描中 · 结果持续更新");
   if (options.protectedCount) summary.push(`已保护 ${options.protectedCount} 项`);
@@ -4939,7 +4949,7 @@ elements.saveCleanupRulesButton.addEventListener("click", async () => {
   }
 });
 
-async function scanCleanup(downloadOnly = false, resumeId = "", force = false) {
+async function scanCleanup(downloadOnly = false, resumeId = "", force = false, mediaOnly = false) {
   if (cleanupBusy || (!resumeId && extractionRunning)) return;
   if (!resumeId) {
     try { folderEditors.cleanup.commitDraft(); folderEditors.cleanup.requireActive(); } catch (error) { toast(error.message, "error"); return; }
@@ -4957,8 +4967,11 @@ async function scanCleanup(downloadOnly = false, resumeId = "", force = false) {
     }
     setCleanupNotices(["结果持续更新，可先预览和勾选；扫描完成后会复核列表，再开放清理。"], { running: true });
     const scan = await runWorkspaceOperation("/api/cleanup/scan", "cleanup-progress", resumeId,
-      resumeId ? null : { ...readCleanupRules(), download_only: downloadOnly, force_rescan: force }, renderCleanupScanProgress,
-      () => scanCleanup(downloadOnly, "", true));
+      resumeId ? null : { ...readCleanupRules(), download_only: downloadOnly, media_only: mediaOnly, force_rescan: force }, renderCleanupScanProgress,
+      () => scanCleanup(downloadOnly, "", true, mediaOnly));
+    const media = scan.media_stats;
+    if (mediaOnly && !media) throw new Error("当前工作台未支持广告与水印扫描，请更新服务后重新连接。");
+    mediaOnly = Boolean(media);
     cleanupScanId = scan.scan_id;
     cleanupCandidates = Array.isArray(scan.candidates) ? scan.candidates : [];
     elements.cleanupTotalCount.textContent = String(scan.total_count || 0);
@@ -4966,10 +4979,16 @@ async function scanCleanup(downloadOnly = false, resumeId = "", force = false) {
     renderCleanupCandidates(cleanupCandidates);
     const notices = [];
     if (scan.download_protected_count) notices.push(`已保护 ${scan.download_protected_count} 个正常合集成员或打包标记文件，不参与大小或重复推测；明确的名称规则和已学样本仍可命中。`);
-    if (scan.download_count) notices.push(`发现 ${scan.download_count} 项下载附带候选，已默认全选；展开“预览识别依据”后可取消勾选需保留的项目。`);
+    let mediaSummary = "";
+    if (media) {
+      mediaSummary = `已检查 ${media.videos} 段视频、${media.images} 张图片`;
+      if (media.errors || media.skipped) mediaSummary += ` · ${media.errors + media.skipped} 项未检查`;
+      notices.push("抽帧结果仅供参考，疑似广告和密集水印均需核对后手动勾选。");
+    }
+    if (!media && scan.download_count) notices.push(`发现 ${scan.download_count} 项下载附带候选，已默认全选；展开“预览识别依据”后可取消勾选需保留的项目。`);
     if (scan.truncated) notices.push("本次结果不完整：已达到盘点或候选数量上限，或调用方显式限制了读取预算；请查看说明并缩小目录后重试。");
     if (Array.isArray(scan.warnings)) notices.push(...scan.warnings.slice(0, 8));
-    setCleanupNotices(notices, { truncated: scan.truncated, protectedCount: scan.download_protected_count,
+    setCleanupNotices(notices, { media: mediaSummary, truncated: scan.truncated, protectedCount: scan.download_protected_count,
       downloadCount: scan.download_count, warningCount: Array.isArray(scan.warnings) ? scan.warnings.length : 0 });
     if (scan.truncated) {
       setCleanupState("结果已截断", "error");
@@ -4983,7 +5002,12 @@ async function scanCleanup(downloadOnly = false, resumeId = "", force = false) {
         "success",
       );
     } else {
-      setCleanupState("未发现垃圾", "success");
+      if (media && scan.warnings?.length) {
+        setCleanupState("部分未检查", "error");
+        renderCleanupNotice("已检查的文件中没有命中", scan.warnings[0]);
+      } else {
+        setCleanupState(media ? "未发现明显广告或水印" : "未发现垃圾", "success");
+      }
     }
     if (Array.isArray(scan.warnings) && scan.warnings.length) {
       toast(`扫描完成，有 ${scan.warnings.length} 条说明，详见扫描结果。`);
@@ -5005,6 +5029,7 @@ async function scanCleanup(downloadOnly = false, resumeId = "", force = false) {
 
 elements.scanCleanupButton.addEventListener("click", () => scanCleanup(false));
 elements.previewDownloadJunk.addEventListener("click", () => scanCleanup(true));
+elements.scanMediaButton.addEventListener("click", () => scanCleanup(false, "", false, true));
 
 elements.cleanupSelectAll.addEventListener("change", () => {
   candidateCheckboxes().filter((checkbox) => !checkbox.closest(".candidate-item").hidden).forEach((checkbox) => {

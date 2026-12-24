@@ -383,7 +383,9 @@ def run_desktop(
                                 selector => document.querySelector(selector)?.tagName === 'UL') &&
                                 Object.values(cleanupRuleEditors).every(editor => editor.loaded && Array.isArray(editor.values));
                             checks.download_junk_preview_available = Boolean(document.querySelector('#preview-download-junk')) &&
-                                document.querySelectorAll('[data-download-option]').length === 16 &&
+                                Boolean(document.querySelector('#scan-media-button')) &&
+                                ['video_ads', 'video_watermarks', 'poster_ads'].every(
+                                    key => document.querySelector('[data-download-option="' + key + '"]')) &&
                                 Boolean(document.querySelector('[data-download-option="qr_images"]')) &&
                                 Boolean(document.querySelector('[data-download-option="image_outliers"]')) &&
                                 document.querySelector('[data-download-option="protect_collections"]').checked &&
@@ -484,6 +486,23 @@ def run_desktop(
                     path = (Path(directory) / "预览自检.png").resolve()
                     with Image.new("RGB", (320, 160), "steelblue") as image:
                         image.save(path)
+                    from .media_ocr import open_reader
+                    from .media_junk import _extract_frames, SAMPLE_POINTS
+                    import av
+
+                    reader = open_reader()
+                    with Image.open(path) as image:
+                        verification["media_ocr_available"] = reader is not None and isinstance(reader.read(image), list)
+                    video = path.with_suffix(".mp4")
+                    with av.open(str(video), "w") as container:
+                        stream = container.add_stream("mpeg4", rate=4)
+                        stream.width, stream.height, stream.gop_size = 320, 160, 1
+                        for level in range(0, 240, 20):
+                            with Image.new("RGB", (320, 160), (level, level, level)) as image:
+                                container.mux(stream.encode(av.VideoFrame.from_image(image)))
+                        container.mux(stream.encode())
+                    verification["media_decoder_available"] = len(_extract_frames(video, SAMPLE_POINTS)) == 3
+                    video.unlink()
                     candidate = CleanupCandidate("thumbnail-self-test", path, path.name, "file", path.stat().st_size, "自检", identity(path))
                     thumbnail = ThumbnailRenderer().render(candidate, 160)
                     with Image.open(io.BytesIO(thumbnail)) as image:
@@ -497,7 +516,8 @@ def run_desktop(
                     verification["file_hash_available"] = check["results"][0]["matched"] is True
                 verification["report_downloads_enabled"] = webview.settings["ALLOW_DOWNLOADS"] is True
                 verification["passed"] = bool(verification.get("passed") and verification["image_analysis_available"] and verification["image_preview_available"]
-                                            and verification["file_hash_available"] and verification["report_downloads_enabled"])
+                                            and verification["media_decoder_available"] and verification["file_hash_available"]
+                                            and verification["report_downloads_enabled"])
             except Exception as error:
                 verification.update(passed=False, error=str(error))
                 LOGGER.exception("桌面窗口自检失败")

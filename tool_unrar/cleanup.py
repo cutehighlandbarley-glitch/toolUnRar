@@ -268,6 +268,7 @@ class CleanupScan:
     truncated: bool
     created_at: float
     download_protected_count: int = 0
+    media_stats: Dict[str, Any] = field(default_factory=dict)
 
     def to_mapping(self) -> Dict[str, Any]:
         return {
@@ -785,12 +786,14 @@ class CleanupService:
         self, targets: Sequence[Path], rules: CleanupRules,
         signature_matcher: Optional[FileSignatureMatcher] = None,
         excluded_paths: Sequence[Path] = (),
+        *, media_only: bool = False,
     ) -> Tuple[CleanupScan, ...]:
         """共享本轮目录盘点，跨多个扫描根目录识别重复附带文件。"""
 
         roots = tuple(dict.fromkeys(validate_cleanup_target(target) for target in targets))
         analysis = DownloadJunkAnalyzer().analyze(
             roots, rules.download, rules.recursive, excluded_paths, rules.directory_patterns,
+            media_only=media_only,
         )
         by_root: Dict[Path, List[DownloadEvidence]] = {}
         for evidence in analysis.matches.values():
@@ -806,8 +809,12 @@ class CleanupService:
         for index, root in enumerate(roots):
             if remaining <= 0:
                 break
-            report_progress("扫描名称规则与样本", index, len(roots), root, unit="个目录")
-            scan = self.scanner.scan(root, rules, signature_matcher, excluded_paths)
+            if media_only:
+                report_progress("复核媒体候选", index, len(roots), root, unit="个目录")
+                scan = CleanupScan(uuid.uuid4().hex, root, (), 0, (), False, time.monotonic())
+            else:
+                report_progress("扫描名称规则与样本", index, len(roots), root, unit="个目录")
+                scan = self.scanner.scan(root, rules, signature_matcher, excluded_paths)
             warnings = list(scan.warnings)
             if index == 0:
                 warnings.extend(analysis.warnings)
@@ -839,7 +846,8 @@ class CleanupService:
                 warnings.append("候选项达到上限，后续目录未继续生成预览。")
             scans.append(replace(scan, candidates=ordered, total_size=sum(item.size for item in ordered),
                                  warnings=tuple(warnings), truncated=truncated,
-                                 download_protected_count=protected_by_root[root]))
+                                 download_protected_count=protected_by_root[root],
+                                 media_stats=analysis.media_stats if index == 0 else {}))
         return tuple(scans)
 
     def _record_directory_removal(

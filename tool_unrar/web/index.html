@@ -713,9 +713,10 @@
             <div class="panel-primary-toolbar" role="group" aria-label="垃圾扫描主操作">
               <div class="primary-action-buttons">
                 <button id="scan-cleanup-button" class="button button-primary" type="button">扫描垃圾文件</button>
+                <button id="scan-media-button" class="button button-secondary" type="button" title="离线抽帧复核视频与图片，耗时较长。只生成预览，请核对后勾选。">广告与水印</button>
                 <button id="preview-download-junk" class="button button-secondary" type="button" title="默认启用全部下载附带识别方式；只预览，不移动文件">仅预览下载附带垃圾</button>
               </div>
-              <p class="primary-action-hint">扫描只生成预览，不修改文件；需要调整规则或样本库时，点击上方“更多”。</p>
+              <p class="primary-action-hint">普通扫描只生成预览。“广告与水印”会在本机抽帧，耗时较长，需手动勾选。</p>
               <a class="workspace-jump" href="#cleanup-results-title">查看扫描结果 ↓</a>
             </div>
 
@@ -748,6 +749,13 @@
                   <label class="check-option"><input data-download-option="qr_images" type="checkbox" checked><span><strong>图片中的二维码</strong><small>本地识别小图与可疑图，显示解码状态及内容</small></span></label>
                   <label class="check-option"><input data-download-option="image_outliers" type="checkbox" checked><span><strong>图集中的异常图片</strong><small>比较同目录尺寸、体积、格式和比例，不自动选择</small></span></label>
                   <label class="check-option"><input data-download-option="download_entries" type="checkbox" checked><span><strong>种子与磁力入口文件</strong><small>默认参与预览；可能是下载凭据，清理前核对</small></span></label>
+                </div>
+                <h4>广告与水印</h4>
+                <p class="hint">仅点击“广告与水印”时运行。按时间抽帧，复核疑似视频，不保存画面。</p>
+                <div class="download-rule-grid">
+                  <label class="check-option"><input data-download-option="video_ads" type="checkbox" checked><span><strong>视频广告</strong><small>反复出现充值、注册、扫码下载等推广信息</small></span></label>
+                  <label class="check-option"><input data-download-option="video_watermarks" type="checkbox" checked><span><strong>密集水印</strong><small>大面积网址、多处标识或多个固定角标</small></span></label>
+                  <label class="check-option"><input data-download-option="poster_ads" type="checkbox" checked><span><strong>图片推广文字</strong><small>检查不超过 8 MB 的海报和推广图</small></span></label>
                 </div>
                 <label class="check-option download-collection-protection"><input data-download-option="protect_collections" type="checkbox" checked><span><strong>正常合集防误判 · 默认开启</strong><small>至少 5 个相机时间或同组编号文件、占目录视频 60% 才保护；明确广告仍可识别。打包标记不参与推测。</small></span></label>
                 <details class="download-thresholds">
@@ -853,7 +861,7 @@
               <details class="result-filter-options">
                 <summary>筛选与排序</summary>
                 <div class="result-filter-fields">
-                  <label>识别类型<select id="cleanup-result-source"><option value="all">全部结果</option><option value="image">图片候选</option><option value="sample">精确样本命中</option><option value="download">含下载附带识别</option><option value="rule">名称规则命中</option></select></label>
+                  <label>识别类型<select id="cleanup-result-source"><option value="all">全部结果</option><option value="image">图片候选</option><option value="sample">精确样本命中</option><option value="download">含下载附带识别</option><option value="video_ad">视频广告</option><option value="video_watermark">密集水印</option><option value="poster_ad">推广图片</option><option value="rule">名称规则命中</option></select></label>
                   <label>排列方式<select id="cleanup-result-order"><option value="default">默认顺序</option><option value="size">体积从大到小</option><option value="name">按文件名排列</option></select></label>
                 </div>
                 <div class="result-export-actions"><span>导出当前显示结果</span><button id="cleanup-export-csv" class="text-button" type="button" disabled>导出 CSV</button><button id="cleanup-export-json" class="text-button" type="button" disabled>导出 JSON</button></div>

@@ -42,8 +42,12 @@ def workspace_bundle(include_tool: bool, wheel_tag: str = "") -> bytes:
         if wheel_tag == "cp311-x86_64":
             wheels = (Path(sys._MEIPASS) / "workspace_wheels" if getattr(sys, "frozen", False)
                       else source.parent / "build" / "native-python311-wheels")
-            for wheel in sorted(wheels.glob("*-cp311-cp311-*x86_64*.whl")):
+            for wheel in sorted((*wheels.glob("*-cp311-cp311-*x86_64*.whl"),
+                                 *wheels.glob("av-*-cp311-abi3-*x86_64.whl"))):
                 bundle.writestr(f"wheels/{wheel.name}", wheel.read_bytes())
+            for name in ("chi_sim.traineddata", "eng.traineddata"):
+                if (wheels / name).is_file():
+                    bundle.writestr(f"wheels/{name}", (wheels / name).read_bytes())
     return content.getvalue()
 
 
@@ -57,7 +61,7 @@ def ensure_native_workspace(connection: ParamikoConnection, host: RemoteHost, po
 
     def run(action, *extra):
         command = shlex.join(["python3", "-", action, *arguments, *extra])
-        execution = connection.run(command, timeout=55 if action == "apply" else 10, stdin=script)
+        execution = connection.run(command, timeout=130 if action == "apply" else 10, stdin=script)
         try:
             reply = json.loads(execution.stdout)
         except ValueError as error:

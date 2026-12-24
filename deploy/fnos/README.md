@@ -10,11 +10,14 @@
 
 再次连接时检测版本。已有任务时延后升级，空闲时连接即可更新。程序各版本保存在原生目录的 `releases`，`data` 独立保存配置、密码本和业务记录。关闭浏览器后服务继续运行。飞牛重启后可重新连接并启动，原生目录所在存储卷需已挂载。旧容器入口可以通过留空原生目录继续使用。
 
-图片组件按远端 Python 与 CPU 匹配。针对 CPython 3.11、Linux x86_64 的可选离线组件，可在客户端重新打包前下载到 `build/native-python311-wheels`。客户端仅将匹配的安装包交给远端工作台，安装目录与系统 Python 环境独立。其他环境可使用本机已安装的 Pillow 和 zxing-cpp，缺少时解压、清理规则和文件整理仍可用。
+图片、视频和离线中文识别组件按远端 Python 与 CPU 匹配。针对 CPython 3.11、Linux x86_64 的可选离线组件，可在客户端重新打包前下载到 `build/native-python311-wheels`。客户端仅将匹配的安装包交给远端工作台，安装目录与系统 Python 环境独立。其他环境可使用本机已安装的 Pillow 和 zxing-cpp，缺少时解压、清理规则和文件整理仍可用。
 
 ```powershell
-python -m pip download --only-binary=:all: --platform manylinux_2_28_x86_64 --implementation cp --python-version 3.11 --abi cp311 --no-deps --dest build/native-python311-wheels "Pillow>=12.0,<13" "zxing-cpp>=3.0,<4"
+python -m pip download --only-binary=:all: --platform manylinux_2_28_x86_64 --implementation cp --python-version 3.11 --abi cp311 --no-deps --dest build/native-python311-wheels "Pillow>=12.0,<13" "zxing-cpp>=3.0,<4" "av>=16,<20" "tesserocr>=2.7,<3"
+python deploy/fnos/prepare_ocr.py
 ```
+
+准备脚本从 Tesseract 官方 tessdata_fast 仓库下载简体中文与英文模型并核对摘要。只在打包前联网，SSH 连接后离线安装到工作台私有目录。也可以使用系统已安装的 Tesseract 和简体中文语言数据。Docker 镜像通过系统软件包提供文字识别。
 
 ## Docker 兼容部署
 

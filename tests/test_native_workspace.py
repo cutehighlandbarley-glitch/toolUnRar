@@ -1,6 +1,10 @@
 """验证原生发布包和版本切换的任务边界。"""
 
 import io
+import sys
+import tempfile
+from pathlib import Path
+from unittest.mock import Mock, patch
 import unittest
 import zipfile
 
@@ -11,6 +15,27 @@ from tool_unrar.web_app import NativeWorkspaceUpdate
 
 
 class NativeWorkspaceTests(unittest.TestCase):
+    def test_same_version_retries_only_incomplete_offline_install(self):
+        with patch.dict(sys.modules, fcntl=Mock()):
+            from tool_unrar import native_workspace_runtime as runtime
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(runtime, "wheel_tag", return_value="cp311-x86_64"):
+            root = Path(tmp)
+            state = {"release": "测试版本", "optional_packages": ""}
+            folder = root / "releases" / state["release"] / "wheels"
+            folder.mkdir(parents=True)
+            self.assertFalse(runtime.needs_package_retry(root, state))
+            wheel = folder / "av-test.whl"
+            wheel.touch()
+            self.assertTrue(runtime.needs_package_retry(root, state))
+            identifier = runtime.package_id([wheel])
+            state["optional_packages"] = identifier
+            self.assertTrue(runtime.needs_package_retry(root, state))
+            (root / "python-cp311-x86_64" / identifier).mkdir(parents=True)
+            self.assertFalse(runtime.needs_package_retry(root, state))
+            (folder / "tesserocr-test.whl").touch()
+            self.assertTrue(runtime.needs_package_retry(root, state))
+
     def test_program_bundle_omits_user_settings_and_records(self):
         with zipfile.ZipFile(io.BytesIO(workspace_bundle(False))) as bundle:
             paths = set(bundle.namelist())

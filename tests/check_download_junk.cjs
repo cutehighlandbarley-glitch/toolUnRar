@@ -45,6 +45,7 @@ async function main() {
     assert.equal(await page.locator('[data-download-option][type="checkbox"]:not(:checked)').count(), 0, "首次使用全部识别与防护开关应开启");
     await page.locator("#download-junk-enabled").uncheck();
     assert.equal(await page.locator("#preview-download-junk").isDisabled(), true);
+    assert.equal(await page.locator("#scan-media-button").isDisabled(), true);
     await saved();
     await page.reload();
     await page.waitForFunction(() => applicationStarted && cleanupRuleEditors.file_patterns.loaded);
@@ -62,7 +63,7 @@ async function main() {
 
     async function saved() {
       await page.waitForFunction(() => cleanupAutoSaveTimer === null && cleanupSaveRequest === null && elements.cleanupSaveState.dataset.state === "saved");
-      assert.equal(await page.evaluate(async () => JSON.stringify((await api("/api/cleanup/rules")).download) === JSON.stringify(readCleanupRules().download)), true);
+      assert.equal(await page.evaluate(async () => JSON.stringify(Object.entries((await api("/api/cleanup/rules")).download).sort()) === JSON.stringify(Object.entries(readCleanupRules().download).sort())), true);
     }
     async function preview(downloadOnly = true) {
       const previous = await page.evaluate(() => cleanupScanId);
@@ -249,6 +250,27 @@ async function main() {
       assert.ok(fs.existsSync(path.join(data.target, name)), "未选中的文件必须保留");
     }
     assert.equal((await page.evaluate(() => api("/api/cleanup/library"))).signature_count, 0, "推测式命中不能自动学习为样本");
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.locator("#scan-media-button").click();
+    await page.waitForFunction(() => !cleanupBusy && cleanupScanId && elements.cleanupNoticeSummary.textContent.includes("已检查"));
+    assert.equal(await page.locator(".cleanup-candidate-checkbox:checked").count(), 0);
+    assert.ok(fs.existsSync(path.join(data.target, "主要视频.mkv")));
+    await page.evaluate(() => {
+      renderCleanupCandidates([{ id: "fake", kind: "file", relative_path: "复核.mp4", size: 1024,
+        match_source: "download", matched_rule: "多个角标", download: { categories: ["video_watermark"] } }]);
+    });
+    assert.equal(await page.locator(".cleanup-candidate-checkbox").isChecked(), false);
+    assert.match(await page.locator(".download-review-tag").innerText(), /密集水印/);
+    await page.locator("#cleanup-result-source").evaluate((select) => {
+      select.value = "video_ad";
+      select.dispatchEvent(new Event("change"));
+    });
+    assert.equal(await page.locator(".download-review-tag").isVisible(), false);
+    await page.locator("#cleanup-result-source").evaluate((select) => {
+      select.value = "video_watermark";
+      select.dispatchEvent(new Event("change"));
+    });
+    assert.equal(await page.locator(".download-review-tag").isVisible(), true);
     assert.equal(dialogs, 0, "预览和选择清理不增加二次确认");
     assert.deepEqual(externalRequests, [], "识别与预览不得访问附带网址");
     assert.deepEqual(errors, [], "下载识别页面不得出现脚本异常");

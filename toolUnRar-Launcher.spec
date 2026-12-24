@@ -1,12 +1,13 @@
 from pathlib import Path
 import sys
 
-from PyInstaller.utils.hooks import copy_metadata
+from PyInstaller.utils.hooks import collect_delvewheel_libs_directory, collect_submodules, copy_metadata
 
 
 project_directory = Path(SPECPATH)
-native_wheels = [(str(wheel), "workspace_wheels") for wheel in
-                 sorted((project_directory / "build" / "native-python311-wheels").glob("*.whl"))]
+video_datas, video_binaries = collect_delvewheel_libs_directory("av")
+native_wheels = [(str(wheel), "workspace_wheels") for pattern in ("*.whl", "chi_sim.traineddata", "eng.traineddata")
+                 for wheel in sorted((project_directory / "build" / "native-python311-wheels").glob(pattern))]
 runtime_binary_directory = Path(sys.prefix) / "Library" / "bin"
 runtime_binary_names = (
     "ffi.dll",
@@ -33,7 +34,7 @@ analysis = Analysis(
     binaries=[
         (str(project_directory / "7z.exe"), "."),
         (str(project_directory / "7z.dll"), "."),
-    ] + runtime_binaries,
+    ] + runtime_binaries + video_binaries,
     datas=[
         (str(project_directory / "tool_unrar" / "web"), "tool_unrar/web"),
         (str(project_directory / "config.example.json"), "launcher_defaults"),
@@ -41,9 +42,9 @@ analysis = Analysis(
         (str(project_directory / "tool_unrar" / "web"), "workspace_sources/tool_unrar/web"),
         # 远端缺少 7-Zip 时上传这个 Linux x64 静态版本。
         (str(project_directory / "7zzs"), "."),
-    ] + copy_metadata("pillow") + copy_metadata("zxing-cpp") + native_wheels,
+    ] + video_datas + copy_metadata("pillow") + copy_metadata("zxing-cpp") + native_wheels,
     hiddenimports=["PIL.JpegImagePlugin", "PIL.PngImagePlugin", "PIL.GifImagePlugin",
-                   "PIL.WebPImagePlugin", "PIL.BmpImagePlugin", "zxingcpp.zxingcpp"],
+                   "PIL.WebPImagePlugin", "PIL.BmpImagePlugin", "zxingcpp.zxingcpp"] + collect_submodules("av"),
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

@@ -4,3 +4,13 @@ zxing-cpp>=3.0,<4
 
 # 远端 SSH/SFTP 解压依赖。
 paramiko>=3,<4
+
+# 深度扫描使用本地视频解码与系统文字识别组件。
+av>=16,<20
+winrt-runtime>=4,<5 ; sys_platform == "win32"
+winrt-Windows.Foundation>=4!0,<5!0 ; sys_platform == "win32"
+winrt-Windows.Foundation.Collections>=4!0,<5!0 ; sys_platform == "win32"
+winrt-Windows.Globalization>=4!0,<5!0 ; sys_platform == "win32"
+winrt-Windows.Graphics.Imaging>=4!0,<5!0 ; sys_platform == "win32"
+winrt-Windows.Media.Ocr>=4!0,<5!0 ; sys_platform == "win32"
+winrt-Windows.Storage.Streams>=4!0,<5!0 ; sys_platform == "win32"

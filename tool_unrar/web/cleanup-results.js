@@ -68,7 +68,7 @@ class CleanupResultsView {
     const rows = [...this.list.querySelectorAll(".candidate-item")].filter((row) => !row.hidden).map((row) => {
       const item = row.cleanupCandidate;
       return { "文件路径": CleanupResultsView.fullPath(item), "类型": item.kind === "directory" ? "文件夹" : item.kind === "symlink" ? "链接" : "文件",
-        "大小（字节）": item.size, "匹配来源": labels[item.match_source] || item.match_source,
+        "大小（字节）": item.size, "匹配来源": CleanupResultsView.mediaLabels(item).join("、") || labels[item.match_source] || item.match_source,
         "识别依据": [item.matched_rule, ...(item.download?.details || [])].join("；"),
         "是否选中": row.querySelector("input").checked ? "是" : "否", "扫描状态": state };
     });
@@ -77,6 +77,11 @@ class CleanupResultsView {
       "扫描编号": cleanupScanId || "临时预览", "候选总数": this.rows.size, "导出数量": rows.length, "范围": "仅当前显示结果，包含当前筛选条件",
       "搜索": this.search.value, "识别类型": this.source.selectedOptions[0].textContent });
     toast("扫描报告已生成，请查看下载位置");
+  }
+
+  static mediaLabels(candidate) {
+    const labels = { video_ad: "视频广告", video_watermark: "密集水印", poster_ad: "推广图片" };
+    return (candidate.download?.categories || []).map((key) => labels[key]).filter(Boolean);
   }
 
   static fullPath(candidate) {
@@ -135,7 +140,8 @@ class CleanupResultsView {
       const candidate = row.cleanupCandidate;
       const selected = row.querySelector(".cleanup-candidate-checkbox").checked;
       const matches = source === "all" || (source === "image" ? candidate.image_preview :
-        source === "download" ? Boolean(candidate.download) : candidate.match_source === source);
+        source === "download" ? Boolean(candidate.download) : candidate.match_source === source ||
+        candidate.download?.categories?.includes(source));
       row.hidden = Boolean(!matches || (query && !row.cleanupSearchText.includes(query)) || (onlySelected && !selected));
       if (!row.hidden) visible++;
       if (selected) { selectedCount++; selectedSize += Number(candidate.size) || 0; if (row.hidden) hiddenSelected++; }

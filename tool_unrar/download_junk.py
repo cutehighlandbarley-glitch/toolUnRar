@@ -72,6 +72,13 @@ class DownloadJunkOptions:
     large_video_mb: int = 500
     small_video_mb: int = 50
     small_video_percent: int = 5
+    video_ads: bool = True
+    video_watermarks: bool = True
+    poster_ads: bool = True
+
+    @property
+    def media_active(self) -> bool:
+        return self.enabled and (self.video_ads or self.video_watermarks or self.poster_ads)
 
     @property
     def active(self) -> bool:
@@ -95,6 +102,7 @@ class DownloadJunkOptions:
             "image_outliers": "图集异常图片识别",
             "download_entries": "种子与磁力入口文件",
             "protect_collections": "正常视频合集保护",
+            "video_ads": "视频广告", "video_watermarks": "密集水印", "poster_ads": "推广图片文字",
         }
         # 缺失的选项默认开启；用户后续明确关闭的选项仍按原值保存。
         for key, label in switch_labels.items():
@@ -213,6 +221,7 @@ class DownloadAnalysis:
     observed_files: int = 0
     truncated: bool = False
     protected_files: Set[Path] = field(default_factory=set)
+    media_stats: Dict[str, Any] = field(default_factory=dict)
 
     def record(self, item: DownloadFile, category: str, reason: str, details: Sequence[str] = (), sha256: str = "") -> None:
         evidence = self.matches.setdefault(item.path, DownloadEvidence(item))
@@ -235,11 +244,17 @@ class DownloadJunkAnalyzer:
         self.max_hash_bytes = max_hash_bytes
 
     def analyze(self, roots: Sequence[Path], options: DownloadJunkOptions, recursive: bool = True,
-                excluded_paths: Sequence[Path] = (), directory_patterns: Sequence[str] = ()) -> DownloadAnalysis:
+                excluded_paths: Sequence[Path] = (), directory_patterns: Sequence[str] = (),
+                *, media_only: bool = False) -> DownloadAnalysis:
         result = DownloadAnalysis()
-        if not options.active:
+        if not (options.media_active if media_only else options.active):
             return result
         files = self._inventory(roots, recursive, excluded_paths, directory_patterns, result)
+        if media_only:
+            from .media_junk import analyze_media
+
+            analyze_media(files, options, result)
+            return result
         report_progress("检查合集防护", 0, len(files), unit="个文件")
         packaging_files = {item.path for item in files if item.path.name.casefold() in PACKAGING_METADATA}
         collection_files = self._collection_files(files) if options.protect_collections else set()

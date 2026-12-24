@@ -209,6 +209,23 @@ def wheel_tag():
     return ""
 
 
+def package_id(wheels):
+    return hashlib.sha256("\n".join(wheel.name for wheel in wheels).encode()).hexdigest()[:16]
+
+
+def needs_package_retry(root, state):
+    """上次只启动了基础服务时，允许同版本的下次空闲连接补装组件。"""
+    release = state.get("release", "")
+    if not release or Path(release).name != release or not wheel_tag():
+        return False
+    wheels = sorted((root / "releases" / release / "wheels").glob("*.whl"))
+    if not wheels:
+        return False
+    identifier = package_id(wheels)
+    return (state.get("optional_packages") != identifier
+            or not (root / f"python-{wheel_tag()}" / identifier).is_dir())
+
+
 def prepare_optional_packages(root, release, previous, env):
     tag = wheel_tag()
     if not tag:
@@ -220,7 +237,7 @@ def prepare_optional_packages(root, release, previous, env):
         prior = None
     directory = prior
     if wheels:
-        identifier = hashlib.sha256("\n".join(wheel.name for wheel in wheels).encode()).hexdigest()[:16]
+        identifier = package_id(wheels)
         target = parent / identifier
         if not target.is_dir():
             try:
@@ -228,13 +245,14 @@ def prepare_optional_packages(root, release, previous, env):
                     prepared = Path(stage) / "packages"
                     completed = subprocess.run(
                         [sys.executable, "-m", "pip", "install", "--disable-pip-version-check",
-                         "--no-index", "--no-deps", "--target", str(prepared), *map(str, wheels)],
-                        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15,
+                         "--no-index", "--no-deps", "--no-compile", "--no-cache-dir",
+                         "--target", str(prepared), *map(str, wheels)],
+                        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=75,
                     )
                     if completed.returncode == 0:
                         prepared.rename(target)
             except (OSError, subprocess.SubprocessError):
-                # 图片组件可选，保留已经可用的版本或仅启用基础功能。
+                # 解码与文字识别组件均为可选项，失败时保留上一套可用组件。
                 pass
         if target.is_dir():
             directory = target
@@ -296,7 +314,10 @@ def main():
         live = request(args.port, "/api/health")
         if live is not None:
             verify_instance(live, identity)
-            if version_parts(live["version"]) >= local_version and (root / "rpc.py").is_file():
+            remote_version = version_parts(live["version"])
+            if (remote_version > local_version or (
+                remote_version == local_version and not needs_package_retry(root, state)
+            )) and (root / "rpc.py").is_file():
                 ready_reply(root, live["version"])
                 return
         if args.action == "probe":
@@ -317,6 +338,12 @@ def main():
                 target.write(token)
         env = {key: value for key, value in os.environ.items() if not key.startswith("TOOL_UNRAR_")}
         optional_packages = prepare_optional_packages(root, release, state.get("optional_packages", ""), env)
+        if live and version_parts(live["version"]) == local_version:
+            wheels = sorted((release / "wheels").glob("*.whl"))
+            if not wheels or optional_packages != package_id(wheels):
+                # 同版本补装失败时继续使用现有服务，避免无效重启。
+                ready_reply(root, live["version"])
+                return
         env.update(TOOL_UNRAR_NATIVE_WORKSPACE=identity, TOOL_UNRAR_NATIVE_CONTROL=token,
                    TOOL_UNRAR_BIND_HOST="127.0.0.1", TOOL_UNRAR_PORT=str(args.port),
                    TOOL_UNRAR_DATA_DIR=str(data), TOOL_UNRAR_DOWNLOAD_DIR=str(downloads),

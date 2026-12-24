@@ -6,7 +6,7 @@ WORKDIR /app
 # RAR 解码插件来自 Debian 官方 non-free 仓库，避免容器只能处理 ZIP 和 7z。
 RUN sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.list.d/debian.sources \
     && apt-get update \
-    && apt-get install -y --no-install-recommends 7zip 7zip-rar ca-certificates tzdata \
+    && apt-get install -y --no-install-recommends 7zip 7zip-rar ca-certificates tzdata tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-eng \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt /app/requirements.txt

@@ -1463,6 +1463,11 @@ class CleanupWebController:
         download_only = data.get("download_only", False)
         if not isinstance(download_only, bool):
             raise CleanupRuleError("下载识别预览选项必须是布尔值")
+        media_only = data.get("media_only", False)
+        if not isinstance(media_only, bool) or (media_only and download_only):
+            raise CleanupRuleError("请选择一种扫描方式")
+        if media_only and not rules.download.media_active:
+            raise CleanupRuleError("请启用下载识别，并勾选至少一项广告或水印识别方式")
         if download_only and not rules.download.active:
             raise CleanupRuleError("请先启用下载附带垃圾识别，并勾选至少一种识别方式")
         signature_catalog = self._junk_library.build_catalog()
@@ -1470,7 +1475,7 @@ class CleanupWebController:
             not rules.file_patterns
             and not rules.directory_patterns
             and signature_catalog.count == 0
-            and not rules.download.active
+            and not rules.download.active and not media_only
         ):
             raise CleanupRuleError("请配置名称规则、上传垃圾样本或启用下载附带垃圾识别")
         targets, ignored_targets = self._validate_scan_targets(
@@ -1488,13 +1493,14 @@ class CleanupWebController:
         excluded_paths = (
             self._junk_library.managed_paths() + self._managed_paths + disabled
         )
-        scan_rules = replace(rules, file_patterns=(), directory_patterns=()) if download_only else rules
+        scan_rules = replace(rules, file_patterns=(), directory_patterns=()) if download_only or media_only else rules
         with self._lock:
             self._latest_scan = None
         prepared_scans = self._service.scan_many(
             targets, scan_rules,
-            signature_matcher=None if download_only else signature_catalog,
+            signature_matcher=None if download_only or media_only else signature_catalog,
             excluded_paths=excluded_paths,
+            **({"media_only": True} if media_only else {}),
         )
         for index, current in enumerate(prepared_scans):
             # 最终复核可能剔除变化文件；只对仍然有效的项目沿用预览编号。
@@ -1518,6 +1524,7 @@ class CleanupWebController:
                     truncated=True,
                     created_at=current.created_at,
                     download_protected_count=current.download_protected_count,
+                    media_stats=current.media_stats,
                 )
                 truncated = True
             scans.append(current)
@@ -1541,7 +1548,10 @@ class CleanupWebController:
         with self._lock:
             self._latest_scan = scan
             self._rules = rules
-        return scan.to_mapping()
+        result = scan.to_mapping()
+        if media_only:
+            result["media_stats"] = scans[0].media_stats
+        return result
 
     def clean_learned_outputs(self, roots: Sequence[Path], excluded_paths: Sequence[Path] = ()) -> Dict[str, int]:
         """自动流程只清理精确样本命中，不修改手动扫描快照或名称规则。"""
