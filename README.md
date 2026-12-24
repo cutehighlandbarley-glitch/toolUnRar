@@ -1,6 +1,6 @@
-# toolUnRar 5.26.32
+# toolUnRar 5.26.33
 
-大目录复查支持分批盘点、复用核实过的垃圾特征、按清单编号隔离和按回执永久删除。网页“垃圾清理 → 广告与水印”遇到无法读取的文件时，可在扫描说明里导出待复查清单。清单只列出扫描后仍未变化的文件，最多 2,000 项，不会自动选中。批量操作见[大目录复查](#大目录复查)。
+大目录复查支持分批盘点、复用核实过的垃圾特征、按依据分组、按清单编号隔离、核对回执和按回执永久删除。网页“垃圾清理 → 广告与水印”遇到无法读取的文件时，可在扫描说明里导出待复查清单。清单只列出扫描后仍未变化的文件，最多 2,000 项，不会自动选中。批量操作见[大目录复查](#大目录复查)。
 
 5.26.29 新增离线广告和密集水印复核。进入“垃圾清理”，选目录，点击“广告与水印”。普通扫描和自动清理不会触发抽帧。可在“更多 → 识别设置”分别关闭视频广告、密集水印和图片推广文字。疑似项默认不选，核对依据后勾选清理，沿用隔离区和操作日志。
 
@@ -629,8 +629,10 @@ python3 -m unittest discover -s tests -v
 ```sh
 python toolUnRar.py --cleanup-review --data-dir ./dist index --root /data/Main --exclude /data/Main/垃圾文件 --index ./目录.sqlite3
 python toolUnRar.py --cleanup-review --data-dir ./dist scan --root /data/Main --index ./目录.sqlite3 --media-limit 200 --output ./复核.csv
-python toolUnRar.py --cleanup-review --data-dir ./dist isolate --root /data/Main --report ./复核.csv --ids 1,3-6
-python toolUnRar.py --cleanup-review --data-dir ./dist isolate --root /data/Main --report ./复核.csv --ids 1,3-6 --execute --output ./隔离回执.csv
+python toolUnRar.py --cleanup-review --data-dir ./dist group --root /data/Main --report ./复核.csv --output ./分组.csv
+python toolUnRar.py --cleanup-review --data-dir ./dist isolate --root /data/Main --report ./分组.csv --ids 1,3-6
+python toolUnRar.py --cleanup-review --data-dir ./dist isolate --root /data/Main --report ./分组.csv --ids 1,3-6 --execute --output ./隔离回执.csv
+python toolUnRar.py --cleanup-review --data-dir ./dist verify --root /data/Main --report ./隔离回执.csv --output ./汇总回执.csv
 python toolUnRar.py --cleanup-review --data-dir ./dist signatures --report ./隔离回执.csv --output ./已确认特征.csv
 python toolUnRar.py --cleanup-review --data-dir ./dist purge --report ./隔离回执.csv
 ```
@@ -638,5 +640,7 @@ python toolUnRar.py --cleanup-review --data-dir ./dist purge --report ./隔离�
 - 索引放在扫描目录外。只盘点普通文件，忽略符号链接、隐藏目录、常见回收站及排除目录。单次最多一千万项，达到上限会提示分目录处理。不能编码为 UTF-8 的文件名会计入异常并保留原件。每一万项保存一次进度，中断后在原盘点命令末尾加 `--resume` 可继续。请保持目录和排除项不变，已盘点部分的新增文件需要重新建索引才能查到。
 - 扫描默认核对精确内容和网站快捷方式、引流说明及推广安装包等附带文件。`--history` 可加载已确认回执，`--signatures` 可加载跨设备特征表。特征表只保存大小和 SHA-256，不包含文件名或完整路径。新命中只进入复核清单。
 - `--media-limit` 指定视频、图片各复核多少项，默认 0 跳过媒体识别，-1 检查全部符合条件的媒体，图片限制 8 MiB。按名称、体积、跨目录重复情况排序，大小相同只影响先后。下一批可加 `--media-only --offset 200` 并指定新的输出文件。未能读取的媒体单列为待核对项，不能仅凭读取失败判为垃圾。
+- `group` 将清单按判定依据分组，每组使用连续的新编号。识别跨目录重复引流文案时，含提取码、密码、教程、网盘地址的文字单独列出。可用 `--offset` 和 `--limit` 指定输入范围，重复判断只对当前批次生效。`--done 本轮隔离回执.csv` 可重复指定，按原路径跳过本轮已处理项。分组只辅助复核，示例中的编号需对照新清单替换。
+- `verify` 校验原目录仍存在、原位置已清空且隔离副本的完整摘要与回执一致。同一位置只校验一次。可用多个 `--report`，全部通过后指定的 `--output` 才会生成汇总回执。
 - 只处理已确认的编号。可用同设备网页导出的待复查清单，按行核对后指定编号。隔离前核对目录、大小、时间和文件身份，隔离后核对完整摘要。大批量小文件每批最多 64 项，先写入待处理日志，逐项输出回执，再批量提交执行结果。清单和回执包含本机路径，请留在本机。
 - 隔离与永久删除默认只预览，实际执行需要 `--execute --output 新文件.csv`。永久删除只接受已核实的隔离回执。多个回执可重复指定 `--report`。同一位置只处理一次，包含先前已存在的同内容副本，删除后无法恢复。大小或摘要不一致的文件不会删除。网页和命令行均不自动清空隔离区。

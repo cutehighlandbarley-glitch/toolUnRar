@@ -6,6 +6,7 @@ import csv
 import json
 import re
 import time
+from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -84,6 +85,49 @@ def read_signatures(paths):
             if size < 0 or not re.fullmatch("[a-f0-9]{64}", digest):
                 raise ValueError("特征表中的大小或摘要无效")
             yield size, digest
+
+
+def verify_receipts(library, roots, receipts, output=None, notify=print):
+    """核对原位置已清空且隔离副本完整。全部通过后可合并同一轮的回执。"""
+    allowed = tuple(checked_directory(p) for p in roots)
+    directory = checked_directory(library.get_quarantine_directory())
+    targets = read_receipts(receipts)
+    rows = {}
+    stats = Counter()
+    for report in receipts:
+        for row in read_rows(report, RECEIPT):
+            path = Path(row["原位置"])
+            target = Path(row["隔离位置"])
+            if (not any(root in path.parents for root in allowed) or ".." in path.parts or
+                    target.parent != directory or targets.get(target) !=
+                    (int(row["大小（字节）"]), row["SHA-256"].lower())):
+                raise ValueError("回执越界或内容不一致")
+            if path in rows:
+                if rows[path] != row:
+                    raise ValueError("同一原位置对应多份不同回执")
+                continue
+            checked_directory(path.parent)
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                raise ValueError("原位置仍有文件，请核对是否已重新下载")
+            rows[path] = row
+            stats[row["操作"]] += 1
+            stats[row["类别"]] += 1
+            stats["原文件字节数"] += int(row["大小（字节）"])
+            if len(rows) % 1000 == 0:
+                notify(f"已核对 {len(rows)} 个原位置")
+    for path, (size, digest) in targets.items():
+        fingerprint = identity(checked_path(path))
+        if fingerprint[3] != size or stable_sha256(path, fingerprint) != digest:
+            raise ValueError("隔离副本与回执不符")
+    if output:
+        with report_writer(output, RECEIPT) as append:
+            for row in rows.values():
+                append(*(row[key] for key in RECEIPT))
+    return dict(stats, 原位置=len(rows), 隔离副本=len(targets), 隔离字节数=sum(v[0] for v in targets.values()))
 
 
 def purge(library, receipts, output=None):

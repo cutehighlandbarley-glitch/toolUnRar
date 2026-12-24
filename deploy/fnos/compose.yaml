@@ -1,6 +1,6 @@
 services:
   toolunrar:
-    image: toolunrar-fnos:5.26.32
+    image: toolunrar-fnos:5.26.33
     build:
       context: ../..
       dockerfile: deploy/fnos/Dockerfile

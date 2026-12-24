@@ -15,7 +15,10 @@ from tool_unrar.cli import main
 from tool_unrar.download_junk import DownloadFile, DownloadJunkOptions, identity
 from tool_unrar.junk_library import JunkLibrary
 from tool_unrar.review_analysis import analyze_index
-from tool_unrar.review_reports import CANDIDATE, RECEIPT, candidate_row, isolate, purge, read_rows, report_writer
+from tool_unrar.review_groups import group_candidates
+from tool_unrar.review_reports import (
+    CANDIDATE, RECEIPT, candidate_row, isolate, purge, read_rows, report_writer, verify_receipts,
+)
 
 
 class ReviewTests(unittest.TestCase):
@@ -174,6 +177,56 @@ class ReviewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.move()
         self.assertTrue(self.one.exists() and self.two.exists())
+
+    def test_group_protects_useful_text_and_reindexes(self):
+        source = self.base / "附带.csv"
+        grouped = self.base / "分组.csv"
+        with report_writer(source, CANDIDATE) as write:
+            for number in range(1, 8):
+                path = self.source / str(number) / "导航.txt"
+                path.parent.mkdir()
+                path.write_text("推广 https://example.org" + (" 提取码" if number <= 3 else ""), encoding="utf8")
+                write(*candidate_row(number, DownloadFile(self.source, path, identity(path)), "promotional_link", "测试"))
+        with redirect_stdout(io.StringIO()):
+            code = main(["--cleanup-review", "--data-dir", str(self.base), "group", "--root", str(self.source),
+                         "--report", str(source), "--output", str(grouped), "--offset", "1", "--limit", "5"])
+        self.assertEqual(code, 0)
+        rows = list(read_rows(grouped, CANDIDATE))
+        self.assertEqual([r["编号"] for r in rows], ["1", "2", "3", "4", "5"])
+        self.assertTrue(all("跨目录重复推广" in r["判定依据"] for r in rows[:3]))
+        self.assertTrue(all("可能含有用信息" in r["判定依据"] for r in rows[3:]))
+        self.assertEqual(isolate(self.library, [self.source], grouped, {1, 2, 3})["待隔离"], 3)
+        self.assertTrue(all(Path(row["文件路径"]).exists() for row in rows))
+
+    def test_group_exclusions_and_changes(self):
+        self.library.set_cleanup_target_paths([self.source, self.two.parent], [self.two.parent])
+        self.one.write_bytes(b"new")
+        stats = group_candidates(self.library, self.source, self.candidates, self.log)
+        self.assertEqual(stats["已跳过"], 1)
+        self.assertIn("无法核实", stats)
+        with self.assertRaises(ValueError):
+            group_candidates(self.library, self.junk, self.candidates, self.receipt)
+
+    def test_verify_merge_receipts_and_reject_restored_source(self):
+        self.library.set_quarantine_directory(self.junk)
+        self.move()
+        stats = group_candidates(self.library, self.source, self.candidates, self.base / "剩余.csv", [self.receipt])
+        self.assertEqual(stats["已跳过"], 2)
+        with redirect_stdout(io.StringIO()):
+            code = main(["--cleanup-review", "--data-dir", str(self.base), "verify", "--root", str(self.source),
+                         "--report", str(self.receipt), "--report", str(self.receipt), "--output", str(self.log)])
+        self.assertEqual(code, 0)
+        self.assertEqual(list(read_rows(self.log, RECEIPT)), list(read_rows(self.receipt, RECEIPT)))
+        self.one.write_bytes(b"again")
+        with self.assertRaises(ValueError):
+            verify_receipts(self.library, [self.source], [self.log])
+
+    def test_verify_detects_changed_destination(self):
+        self.move()
+        (self.junk / self.one.name).write_bytes(b"change")
+        with self.assertRaises(ValueError):
+            verify_receipts(self.library, [self.source], [self.receipt], self.log)
+        self.assertFalse(self.log.exists())
 
     def test_interrupted_review_keeps_result_and_marks_unstarted(self):
         with patch("tool_unrar.review_reports.stable_sha256", side_effect=ValueError("测试中断")):

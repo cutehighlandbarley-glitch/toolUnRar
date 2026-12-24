@@ -12,7 +12,8 @@ from .cleanup import CleanupError, CleanupRuleStore
 from .cleanup_index import checked_directory, index_files
 from .junk_library import JunkLibrary
 from .review_analysis import analyze_index
-from .review_reports import export_signatures, isolate, purge, read_signatures
+from .review_groups import group_candidates
+from .review_reports import export_signatures, isolate, purge, read_signatures, verify_receipts
 from .settings_file import SettingsFile
 
 
@@ -50,6 +51,17 @@ def build_parser():
     scan.add_argument("--media-only", action="store_true", help="仅按批次查媒体，不再检查其他文件")
     scan.add_argument("--media-limit", type=int, default=0, help="每类媒体的复核数量，0 跳过，-1 不限")
     scan.add_argument("--offset", type=int, default=0, help="每类媒体跳过前几项")
+    group = commands.add_parser("group", help="将复核清单按依据分组并重新编号，不移动文件")
+    group.add_argument("--root", type=Path, required=True, help="原扫描目录")
+    group.add_argument("--report", type=Path, required=True, help="待复核清单")
+    group.add_argument("--done", type=Path, action="append", default=[], help="跳过本轮已处理的回执路径，可重复")
+    group.add_argument("--offset", type=int, default=0, help="跳过前几行数据")
+    group.add_argument("--limit", type=int, default=0, help="最多检查多少行，默认不限")
+    group.add_argument("--output", type=Path, required=True, help="新建分组清单")
+    verify = commands.add_parser("verify", help="逐项核对原位置和隔离副本，可合并回执")
+    verify.add_argument("--root", type=Path, required=True, action="append", help="原扫描目录，可重复")
+    verify.add_argument("--report", type=Path, required=True, action="append", help="本轮隔离回执，可重复")
+    verify.add_argument("--output", type=Path, help="核对成功后新建汇总回执")
     move = commands.add_parser("isolate", help="按复核编号隔离，保留原目录")
     move.add_argument("--root", type=Path, required=True, action="append", help="允许处理的目录，可重复")
     move.add_argument("--report", type=Path, required=True, help="待复核清单")
@@ -79,6 +91,11 @@ def run(args):
         return analyze_index(library, args.index, args.root, args.output, rules.download, args.history,
                              args.media_limit, args.offset, lambda s: print(s, flush=True),
                              read_signatures(args.signatures), media_only=args.media_only)
+    if args.action == "group":
+        return group_candidates(library, args.root, args.report, args.output, args.done, args.offset, args.limit,
+                                lambda s: print(s, flush=True))
+    if args.action == "verify":
+        return verify_receipts(library, args.root, args.report, args.output, lambda s: print(s, flush=True))
     if args.execute and not args.output:
         raise ValueError("执行操作需要指定新的回执路径")
     output = args.output if args.execute else None
