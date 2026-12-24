@@ -60,6 +60,37 @@ class MediaTests(unittest.TestCase):
         self.assertIn("4/8", hits[0][1])
         self.assertEqual(classify_video([branding] * 4, False, replace(self.options, video_watermarks=False)), [])
 
+    def test_qr_ad_requires_same_site_and_repeated_prompts(self):
+        quiet = assess_text([], 896, 504)
+        link = replace(quiet, qr_site="example.invalid")
+        prompt = replace(link, keywords=("扫码",))
+        self.assertFalse(classify_video([link] * 8, False, self.options))
+        self.assertFalse(classify_video([prompt] + [link] * 7, False, self.options))
+        self.assertFalse(classify_video([prompt] * 3 + [quiet] * 5, False, self.options))
+        hits = classify_video([prompt] * 5 + [quiet] * 3, False, self.options)
+        self.assertEqual(hits[0][0], "video_ad")
+        self.assertIn("5/8", hits[0][1])
+        self.assertNotIn("example.invalid", str(hits))
+        self.assertFalse(classify_video([prompt] * 8, False, replace(self.options, video_ads=False)))
+
+    def test_short_clip_with_one_key_frame(self):
+        try:
+            import av
+        except ImportError:
+            self.skipTest("未安装视频解码器")
+        from tool_unrar.media_junk import _extract_frames, VERIFY_POINTS
+
+        with av.open(str(self.movie), "w") as container:
+            stream = container.add_stream("mpeg4", rate=8)
+            stream.codec_context.width, stream.codec_context.height, stream.codec_context.gop_size = 160, 120, 80
+            for level in range(16):
+                with Image.new("RGB", (160, 120), (40 + level * 4, 60, 100)) as image:
+                    container.mux(stream.encode(av.VideoFrame.from_image(image)))
+            container.mux(stream.encode())
+        frames = _extract_frames(self.movie, VERIFY_POINTS)
+        self.assertEqual(len(frames), 8)
+        self.assertGreater(len({image.getpixel((40, 40)) for image in frames}), 4)
+
     def test_fixed_marks_need_motion_and_two_corners(self):
         images = [Image.new("L", (896, 504), color) for color in (5, 60, 120)]
         for x in (20, 700):
@@ -88,7 +119,8 @@ class MediaTests(unittest.TestCase):
         reader = Mock()
         reader.read.return_value = [self.promotion]
         images = [Image.new("RGB", (896, 504))] * 5
-        with patch.dict(sys.modules, av=Mock()), patch("tool_unrar.media_junk.open_reader", return_value=reader), \
+        with patch.dict(sys.modules, av=Mock()), patch("tool_unrar.media_junk._qr_site", return_value=""), \
+                patch("tool_unrar.media_junk.open_reader", return_value=reader), \
                 patch("tool_unrar.media_junk._extract_frames", return_value=images) as decode:
             scan = self.controller.scan({**self.payload, "disabled_target_paths": [str(disabled)]})
         self.assertEqual(decode.call_count, 2)
@@ -111,6 +143,17 @@ class MediaTests(unittest.TestCase):
             self.assertEqual(result["media_stats"]["errors"], 1)
             self.assertFalse(result["candidates"])
             self.assertTrue(result["warnings"])
+
+    def test_poster_requires_context_for_discount_word_or_qr(self):
+        from tool_unrar.media_junk import inspect_poster
+
+        reader = Mock()
+        reader.read.return_value = [TextLine("优惠", 0, 0, 40, 15)]
+        for name, expected in (("活动.png", False), ("扫码下载.png", True)):
+            item = Mock(path=self.target / name)
+            Image.new("RGB", (160, 120)).save(item.path)
+            with patch("tool_unrar.media_junk._qr_site", return_value="example.invalid"):
+                self.assertEqual(bool(inspect_poster(item, reader)), expected)
 
     def test_poster_and_missing_components(self):
         Image.new("RGB", (896, 504)).save(self.target / "海报.png")

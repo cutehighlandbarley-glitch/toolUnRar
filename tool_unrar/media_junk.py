@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Sequence
 
@@ -14,6 +14,7 @@ from .progress import report_progress
 SAMPLE_POINTS = (.20, .50, .80)
 VERIFY_POINTS = (.08, .17, .29, .39, .52, .64, .76, .92)
 MAX_IMAGE_BYTES = 8 * MIB
+QR_WORDS = {"扫码", "掃碼", "下载", "下載", "注册", "充值"}
 MAX_PIXELS = 36_000_000
 FORMATS = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,asf,mpeg,mpegts,flv,rm"
 BRAND = re.compile(r"www\.|https?://|@[a-z0-9_]{4,}|[a-z0-9-]{2,32}\.(?:com|cn|cc|net|me|xyz|ag|app|tv|top|vip|org|site|live|bet|fun|su|club|io|co|pro|icu|ink|one|lol)\b")
@@ -28,6 +29,7 @@ class FrameEvidence:
     brand: bool
     keywords: tuple[str, ...]
     coverage: float
+    qr_site: str = ""
 
 
 def assess_text(lines: Sequence[TextLine], width: int, height: int) -> FrameEvidence:
@@ -50,7 +52,7 @@ def assess_text(lines: Sequence[TextLine], width: int, height: int) -> FrameEvid
         line.width >= width * .30 and line.height >= height * .045
         and .22 * height < line.y + line.height / 2 < .78 * height for line in labels
     )
-    promo = bool(words and (labels or context or len(words) >= 2 or words & {"加微", "首存", "彩金", "送彩金"}))
+    promo = bool(words and (labels or context.difference(words) or len(words) >= 2 or words & {"加微", "首存", "彩金", "送彩金"}))
     return FrameEvidence(promo, separated or central or area >= .045, bool(labels),
                          tuple(sorted(words | context)), area)
 
@@ -83,6 +85,30 @@ def _fixed_marks(images) -> bool:
     return corners >= 2
 
 
+def _sample_short_video(media, stream, length, points, size):
+    """短片可能全程只有一个关键帧。按时间顺序采样，限制解码帧数和总像素。"""
+    start = stream.start_time or 0
+    targets = iter(start + int(length * point) for point in points)
+    target = next(targets, None)
+    stream.codec_context.skip_frame = "DEFAULT"
+    media.seek(start, stream=stream, backward=True)
+    images = []
+    pixels = 0
+    for index, frame in enumerate(media.decode(stream)):
+        pixels += frame.width * frame.height
+        if index >= 720 or pixels > 1_500_000_000:
+            break
+        if frame.pts is None or frame.pts < target:
+            continue
+        images.append(frame.reformat(width=size[0], height=size[1], format="rgb24").to_image())
+        target = next(targets, None)
+        while target is not None and target <= frame.pts:
+            target = next(targets, None)
+        if target is None:
+            break
+    return images
+
+
 def _extract_frames(path: Path, points):
     """限制本机容器格式与像素。一个关键帧不能重复作为多次命中。"""
     import av
@@ -101,15 +127,36 @@ def _extract_frames(path: Path, points):
         length = stream.duration or int(media.duration / av.time_base / stream.time_base)
         if length <= 0:
             raise ValueError("无法读取时长")
+        size = (896, 504) if codec.width >= codec.height else (504, 896)
         for pos in points:
             media.seek((stream.start_time or 0) + int(length * pos), stream=stream, backward=True)
             frame = next(media.decode(stream), None)
             if frame is None or frame.pts is None or frame.pts in seen:
                 continue
             seen.add(frame.pts)
-            size = (896, 504) if codec.width >= codec.height else (504, 896)
             frames.append(frame.reformat(width=size[0], height=size[1], format="rgb24").to_image())
+        if len(frames) < len(points) and length * stream.time_base <= 30 and path.stat().st_size <= 128 * MIB:
+            fallback = _sample_short_video(media, stream, length, points, size)
+            if len(fallback) > len(frames):
+                return fallback
     return frames
+
+
+def _qr_site(image):
+    """只比对二维码中的网站主机名，不访问、保存或展示原链接。"""
+    from urllib.parse import urlsplit
+    try:
+        import zxingcpp
+    except (ImportError, OSError):
+        return ""
+    for code in zxingcpp.read_barcodes(image, formats=zxingcpp.BarcodeFormat.QRCode):
+        if not code.valid or not code.text.lower().startswith(("https://", "http://")):
+            continue
+        try:
+            return urlsplit(code.text).hostname or ""
+        except ValueError:
+            continue
+    return ""
 
 
 def classify_video(frames, fixed, options):
@@ -121,7 +168,13 @@ def classify_video(frames, fixed, options):
     marks = sum(f.heavy_mark for f in frames)
     words = sorted({word for f in frames for word in f.keywords})
     details = []
-    if options.video_ads and ads >= 2 and ads * 2 >= count:
+    sites = {f.qr_site for f in frames if f.qr_site}
+    qr_hits = max((sum(f.qr_site == site for f in frames) for site in sites
+                   if sum(f.qr_site == site and bool(set(f.keywords) & QR_WORDS) for f in frames) >= 2), default=0)
+    if options.video_ads and qr_hits * 2 >= count:
+        details.append(("video_ad", f"扫码推广反复出现，{qr_hits}/{count} 帧指向同一网站",
+                        ("同时识别到扫码、下载、注册或充值引导。未访问二维码链接。",)))
+    elif options.video_ads and ads >= 2 and ads * 2 >= count:
         details.append(("video_ad", f"推广文字反复出现，{ads}/{count} 帧命中",
                         ("出现的推广词有 " + "、".join(words[:8]),)))
     if options.video_watermarks and (marks >= 2 and marks * 2 >= count or fixed):
@@ -139,10 +192,12 @@ def inspect_video(item, reader, options):
         if len(images) < 3:
             raise ValueError("独立关键帧不足")
         results = [assess_text(reader.read(image) if reader else (), *image.size) for image in images]
+        if options.video_ads and any(set(f.keywords) & QR_WORDS for f in results):
+            results = [replace(f, qr_site=_qr_site(image)) for f, image in zip(results, images)]
         return results, options.video_watermarks and _fixed_marks(images)
 
     frames, fixed = sample(SAMPLE_POINTS)
-    if not (fixed or any(f.promotion or f.brand for f in frames)):
+    if not (fixed or any(f.promotion or f.brand or f.qr_site for f in frames)):
         return []
     return classify_video(*sample(VERIFY_POINTS), options)
 
@@ -154,10 +209,13 @@ def inspect_poster(item, reader):
         if source.width * source.height > MAX_PIXELS:
             raise ValueError("图片像素过多")
         source.thumbnail((1250, 1250))
-        lines = reader.read(source.convert("RGB"))
+        frame = source.convert("RGB")
+        lines = reader.read(frame)
         finding = assess_text(lines, *source.size)
     name = folded(item.path.stem)
     hint = PROMOTION.search(name) or CONTEXT.search(name) or BRAND.search(name)
+    if (PROMOTION.search(name) or re.search("网址|最新.*地址|永久.*地址", name)) and _qr_site(frame):
+        return [("poster_ad", "推广名称与网站二维码同时命中", ("只核对二维码是否含网站链接，未访问或保存链接。",))]
     if finding.promotion or (hint and finding.keywords and (finding.brand or len(finding.keywords) >= 2)):
         return [("poster_ad", "图片含推广文字或站点引导", ("出现的推广词有 " + "、".join(finding.keywords[:8]),))]
     return []

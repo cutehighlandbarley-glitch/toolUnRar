@@ -791,7 +791,9 @@ class CleanupService:
         """共享本轮目录盘点，跨多个扫描根目录识别重复附带文件。"""
 
         roots = tuple(dict.fromkeys(validate_cleanup_target(target) for target in targets))
-        analysis = DownloadJunkAnalyzer().analyze(
+        # 深度检查单独盘点，不执行重复内容分组和合集推测，可容纳更大的照片库。
+        analyzer = DownloadJunkAnalyzer(max_files=300_000) if media_only else DownloadJunkAnalyzer()
+        analysis = analyzer.analyze(
             roots, rules.download, rules.recursive, excluded_paths, rules.directory_patterns,
             media_only=media_only,
         )

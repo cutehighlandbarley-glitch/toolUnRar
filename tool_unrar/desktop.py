@@ -496,7 +496,7 @@ def run_desktop(
                     video = path.with_suffix(".mp4")
                     with av.open(str(video), "w") as container:
                         stream = container.add_stream("mpeg4", rate=4)
-                        stream.width, stream.height, stream.gop_size = 320, 160, 1
+                        stream.codec_context.width, stream.codec_context.height, stream.codec_context.gop_size = 320, 160, 1
                         for level in range(0, 240, 20):
                             with Image.new("RGB", (320, 160), (level, level, level)) as image:
                                 container.mux(stream.encode(av.VideoFrame.from_image(image)))
