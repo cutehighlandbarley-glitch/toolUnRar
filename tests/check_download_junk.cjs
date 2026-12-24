@@ -253,6 +253,15 @@ async function main() {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.locator("#scan-media-button").click();
     await page.waitForFunction(() => !cleanupBusy && cleanupScanId && elements.cleanupNoticeSummary.textContent.includes("已检查"));
+    await page.locator("#cleanup-scan-notice-panel > summary").click();
+    const [download] = await Promise.all([
+      page.waitForEvent("download"), page.locator("#cleanup-review-csv").click(),
+    ]);
+    const report = fs.readFileSync(await download.path(), "utf8");
+    assert.match(report, /文件指纹/);
+    assert.match(report, /主要视频\.mkv/);
+    assert.doesNotMatch(report, /原始下载\.torrent/);
+    await page.locator("#cleanup-scan-notice-panel > summary").click();
     assert.equal(await page.locator(".cleanup-candidate-checkbox:checked").count(), 0);
     assert.ok(fs.existsSync(path.join(data.target, "主要视频.mkv")));
     await page.evaluate(() => {

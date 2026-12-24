@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -14,6 +15,7 @@ from .progress import report_progress
 SAMPLE_POINTS = (.20, .50, .80)
 VERIFY_POINTS = (.08, .17, .29, .39, .52, .64, .76, .92)
 MAX_IMAGE_BYTES = 8 * MIB
+MAX_REVIEW_ROWS = 2000
 QR_WORDS = {"扫码", "掃碼", "下载", "下載", "注册", "充值"}
 MAX_PIXELS = 36_000_000
 FORMATS = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,asf,mpeg,mpegts,flv,rm"
@@ -229,7 +231,7 @@ def analyze_media(files: Sequence[DownloadFile], options, result) -> None:
     except (ImportError, OSError):
         av = None
     stats = result.media_stats
-    stats.update(videos=0, images=0, skipped=0, errors=0, ocr=bool(reader), decoder=bool(av))
+    stats.update(videos=0, images=0, skipped=0, errors=0, ocr=bool(reader), decoder=bool(av), review=[])
     videos = options.video_ads or options.video_watermarks
     selected = [item for item in files if
                 (videos and item.path.suffix.lower() in VIDEO_EXTENSIONS)
@@ -253,9 +255,20 @@ def analyze_media(files: Sequence[DownloadFile], options, result) -> None:
             hits = inspect_video(item, reader, options) if is_video else inspect_poster(item, reader)
             if identity(item.path) != item.fingerprint or item.path.resolve(strict=True) != item.path:
                 raise ValueError("识别期间文件变化")
-        except Exception:
+        except Exception as error:
             # 单个媒体损坏或系统识别组件失败时继续扫描其他文件。
             stats["errors"] += 1
+            if len(stats["review"]) < MAX_REVIEW_ROWS:
+                try:
+                    if identity(item.path) == item.fingerprint and item.path.resolve(strict=True) == item.path:
+                        stats["review"].append({
+                            "path": str(item.path), "size": item.size, "kind": "视频" if is_video else "图片",
+                            "reason": f"未能可靠读取，需人工核对（{type(error).__name__}）",
+                            # 转为文本，避免浏览器丢失长整数形式的文件编号和纳秒时间。
+                            "fingerprint": json.dumps(item.fingerprint),
+                        })
+                except (OSError, ValueError):
+                    pass
             continue
         stats["videos" if is_video else "images"] += 1
         for category, reason, details in hits:

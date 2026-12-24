@@ -1,4 +1,6 @@
-# toolUnRar 5.26.29
+# toolUnRar 5.26.30
+
+大目录复查支持分批盘点、复用核实过的垃圾特征、按清单编号隔离和按回执永久删除。网页“垃圾清理 → 广告与水印”遇到无法读取的文件时，可在扫描说明里导出待复查清单。清单只列出扫描后仍未变化的文件，最多 2,000 项，不会自动选中。批量操作见[大目录复查](#大目录复查)。
 
 5.26.29 新增离线广告和密集水印复核。进入“垃圾清理”，选目录，点击“广告与水印”。普通扫描和自动清理不会触发抽帧。可在“更多 → 识别设置”分别关闭视频广告、密集水印和图片推广文字。疑似项默认不选，核对依据后勾选清理，沿用隔离区和操作日志。
 
@@ -619,3 +621,22 @@ python3 -m unittest discover -s tests -v
 ## License
 
 本项目使用 GNU General Public License v3.0。
+
+## 大目录复查
+
+在运行工具的设备上使用命令行。Windows 可以将示例里的 `python toolUnRar.py` 换成 `toolUnRar-Launcher.exe`。指定已有数据目录，沿用该设备的垃圾样本库、识别开关、关闭的路径、隔离目录和清理日志。飞牛原生版需使用部署目录中的 Python 依赖。示例路径请按实际位置替换。
+
+```sh
+python toolUnRar.py --cleanup-review --data-dir ./dist index --root /data/Main --exclude /data/Main/垃圾文件 --index ./目录.sqlite3
+python toolUnRar.py --cleanup-review --data-dir ./dist scan --root /data/Main --index ./目录.sqlite3 --media-limit 200 --output ./复核.csv
+python toolUnRar.py --cleanup-review --data-dir ./dist isolate --root /data/Main --report ./复核.csv --ids 1,3-6
+python toolUnRar.py --cleanup-review --data-dir ./dist isolate --root /data/Main --report ./复核.csv --ids 1,3-6 --execute --output ./隔离回执.csv
+python toolUnRar.py --cleanup-review --data-dir ./dist signatures --report ./隔离回执.csv --output ./已确认特征.csv
+python toolUnRar.py --cleanup-review --data-dir ./dist purge --report ./隔离回执.csv
+```
+
+- 索引放在扫描目录外。只盘点普通文件，忽略符号链接、隐藏目录、常见回收站及排除目录。单次最多一千万项，达到上限会提示分目录处理。索引有效期内新增文件需另建索引才能查到。
+- 扫描默认核对精确内容和网站快捷方式、引流说明及推广安装包等附带文件。`--history` 可加载已确认回执，`--signatures` 可加载跨设备特征表。特征表只保存大小和 SHA-256，不包含文件名或完整路径。新命中只进入复核清单。
+- `--media-limit` 指定视频、图片各复核多少项，默认 0 跳过媒体识别，-1 检查全部符合条件的媒体，图片限制 8 MiB。按名称、体积、跨目录重复情况排序，大小相同只影响先后。下一批可加 `--media-only --offset 200` 并指定新的输出文件。未能读取的媒体单列为待核对项，不能仅凭读取失败判为垃圾。
+- 只处理已确认的编号。可用同设备网页导出的待复查清单，按行核对后指定编号。隔离前核对目录、大小、时间和文件身份，隔离后核对完整摘要。清单和回执包含本机路径，请留在本机。
+- 隔离与永久删除默认只预览，实际执行需要 `--execute --output 新文件.csv`。永久删除只接受已核实的隔离回执。多个回执可重复指定 `--report`。同一位置只处理一次，包含先前已存在的同内容副本，删除后无法恢复。大小或摘要不一致的文件不会删除。网页和命令行均不自动清空隔离区。

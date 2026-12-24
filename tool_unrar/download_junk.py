@@ -11,7 +11,7 @@ import stat
 from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 from xml.parsers.expat import ExpatError
 
 from .download_text import decode_wrapped_html, extract_download_links
@@ -285,7 +285,7 @@ class DownloadJunkAnalyzer:
                 compact_name = re.sub(r"\s+", "", name)
                 if VIDEO_PROMOTION.search(compact_name) or DOMAIN_NAME.search(compact_name):
                     result.record(item, "promotional_video", "小视频名称含推广、网址或直播宣传提示", ("不依赖同目录必须存在大视频；可能是正常带站点名称的短片，需人工核对。",))
-            self._sidecars(item, main, options, result, len(image_name_folders.get(folded(item.path.name), ())))
+            self.inspect_sidecar(item, main, options, result, len(image_name_folders.get(folded(item.path.name), ())))
         report_progress("识别下载附带文件", len(files), len(files), detail="已完成下载类型识别", unit="个文件")
         if options.qr_images or options.image_outliers:
             from .image_junk import ImageJunkAnalyzer
@@ -357,8 +357,12 @@ class DownloadJunkAnalyzer:
 
     def _inventory(self, roots: Sequence[Path], recursive: bool, excluded_paths: Sequence[Path],
                    directory_patterns: Sequence[str], result: DownloadAnalysis) -> List[DownloadFile]:
+        return list(self.iter_inventory(roots, recursive, excluded_paths, directory_patterns, result))
+
+    def iter_inventory(self, roots: Sequence[Path], recursive: bool, excluded_paths: Sequence[Path],
+                       directory_patterns: Sequence[str], result: DownloadAnalysis) -> Iterator[DownloadFile]:
+        """逐项盘点，单根目录可直接写入磁盘索引，无需在内存保留所有路径。"""
         excluded = tuple(path.resolve() for path in excluded_paths)
-        files: List[DownloadFile] = []
         seen = set()
         report_progress("盘点下载目录", unit="个文件")
 
@@ -373,7 +377,7 @@ class DownloadJunkAnalyzer:
                 continue
             for current, directories, names in os.walk(root, topdown=True, followlinks=False, onerror=walk_error):
                 parent = Path(current)
-                report_progress("盘点下载目录", len(files), path=parent, detail="目录总量尚未确定，正在逐层发现文件", unit="个文件")
+                report_progress("盘点下载目录", result.observed_files, path=parent, detail="目录总量尚未确定，正在逐层发现文件", unit="个文件")
                 kept = []
                 for name in sorted(directories, key=str.casefold):
                     path = parent / name
@@ -391,22 +395,22 @@ class DownloadJunkAnalyzer:
                     path = parent / name
                     if omitted(path) or path in seen:
                         continue
-                    if len(files) >= self.max_files:
+                    if result.observed_files >= self.max_files:
                         result.truncated = True
                         result.warnings.append("下载识别文件盘点已达到上限，请缩小扫描目录；当前结果不是完整目录清单。")
-                        result.observed_files = len(files)
-                        return files
+                        return
                     try:
                         # 盘点只读取元数据；大视频不会因大小识别而被完整读取。
-                        files.append(DownloadFile(root, path, identity(path)))
-                        report_progress("盘点下载目录", len(files), path=path, unit="个文件")
-                        seen.add(path)
+                        item = DownloadFile(root, path, identity(path))
+                        result.observed_files += 1
+                        report_progress("盘点下载目录", result.observed_files, path=path, unit="个文件")
+                        if len(roots) > 1:
+                            seen.add(path)
+                        yield item
                     except ValueError:
                         continue
                     except OSError as error:
                         walk_error(error)
-        result.observed_files = len(files)
-        return files
 
     def _repeated(self, files: Sequence[DownloadFile], options: DownloadJunkOptions, result: DownloadAnalysis) -> None:
         by_size: Dict[int, List[DownloadFile]] = defaultdict(list)
@@ -492,8 +496,8 @@ class DownloadJunkAnalyzer:
                 continue
         return ""
 
-    def _sidecars(self, item: DownloadFile, main: Optional[DownloadFile], options: DownloadJunkOptions,
-                  result: DownloadAnalysis, image_name_folders: int = 0) -> None:
+    def inspect_sidecar(self, item: DownloadFile, main: Optional[DownloadFile], options: DownloadJunkOptions,
+                        result: DownloadAnalysis, image_name_folders: int = 0) -> None:
         suffix = item.path.suffix.casefold()
         try:
             if options.website_shortcuts and suffix in (".url", ".website", ".webloc", ".desktop"):

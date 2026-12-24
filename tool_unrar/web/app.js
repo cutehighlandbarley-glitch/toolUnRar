@@ -103,6 +103,7 @@ const elements = {
   downloadInputs: Array.from(document.querySelectorAll("[data-download-option]")),
   previewDownloadJunk: document.querySelector("#preview-download-junk"),
   cleanupScanNotices: document.querySelector("#cleanup-scan-notices"),
+  cleanupReviewCsv: document.querySelector("#cleanup-review-csv"),
   cleanupNoticePanel: document.querySelector("#cleanup-scan-notice-panel"),
   cleanupNoticeSummary: document.querySelector("#cleanup-notice-summary"),
   useExtractTargetButton: document.querySelector("#use-extract-target-button"),
@@ -3050,6 +3051,17 @@ function renderCleanupResult(summary) {
 
 function setCleanupNotices(notices = [], options = {}) {
   const panel = elements.cleanupNoticePanel;
+  const review = options.review || [];
+  const button = elements.cleanupReviewCsv;
+  button.hidden = !review.length;
+  button.textContent = `导出待复查清单（${review.length} 项）`;
+  button.onclick = review.length ? () => {
+    const rows = review.map((item, i) => ({
+      "编号": i + 1, "文件路径": item.path, "大小（字节）": item.size, "类别": item.kind,
+      "规则": "unreadable", "判定依据": item.reason, "文件指纹": item.fingerprint, "SHA-256": ""
+    }));
+    ReportExport.download("媒体待复查", "csv", rows, Object.keys(rows[0]));
+  } : null;
   panel.hidden = notices.length === 0;
   panel.dataset.warning = String(Boolean(options.truncated || options.warningCount));
   elements.cleanupScanNotices.textContent = notices.join("\n");
@@ -4984,11 +4996,12 @@ async function scanCleanup(downloadOnly = false, resumeId = "", force = false, m
       mediaSummary = `已检查 ${media.videos} 段视频、${media.images} 张图片`;
       if (media.errors || media.skipped) mediaSummary += ` · ${media.errors + media.skipped} 项未检查`;
       notices.push("抽帧结果仅供参考，疑似广告和密集水印均需核对后手动勾选。");
+      if (media.review?.length) notices.push("待复查清单只含读取失败且未变化的文件，最多 2,000 项。不会自动勾选或删除。");
     }
     if (!media && scan.download_count) notices.push(`发现 ${scan.download_count} 项下载附带候选，已默认全选；展开“预览识别依据”后可取消勾选需保留的项目。`);
     if (scan.truncated) notices.push("本次结果不完整：已达到盘点或候选数量上限，或调用方显式限制了读取预算；请查看说明并缩小目录后重试。");
     if (Array.isArray(scan.warnings)) notices.push(...scan.warnings.slice(0, 8));
-    setCleanupNotices(notices, { media: mediaSummary, truncated: scan.truncated, protectedCount: scan.download_protected_count,
+    setCleanupNotices(notices, { media: mediaSummary, review: media?.review, truncated: scan.truncated, protectedCount: scan.download_protected_count,
       downloadCount: scan.download_count, warningCount: Array.isArray(scan.warnings) ? scan.warnings.length : 0 });
     if (scan.truncated) {
       setCleanupState("结果已截断", "error");

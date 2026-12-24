@@ -40,6 +40,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="toolUnRar.py",
         description="递归扫描压缩包，并按历史成功统计智能排序后尝试密码本。",
+        epilog="大目录盘点和清单清理请运行 toolUnRar.py --cleanup-review --help。",
     )
     parser.add_argument(
         "target",
@@ -388,8 +389,12 @@ def _run_web(
 
 
 def main(argv: Optional[Sequence[str]] = None, *, fallback_if_port_in_use: bool = False) -> int:
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments[:1] == ["--cleanup-review"]:
+        from .cleanup_review import main as review_main
+        return review_main(arguments[1:])
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(arguments)
     try:
         settings, config_path = _load_merged_settings(args)
         should_open_web = args.web or (

@@ -8,12 +8,13 @@ import stat
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from .cleanup import CleanupError, CleanupSafetyError, validate_quarantine_directory
+from .download_junk import identity, stable_sha256
 from .junk_library import JunkLibrary, JunkLibraryError
 
 
@@ -358,6 +359,35 @@ class QuarantineManager:
                 * 1_000_000_000
             )
             selected = [item for item in selected if item.modified_ns <= cutoff_ns]
+        return self._delete_items(snapshot, selected, expired)
+
+    def delete_reviewed(
+        self,
+        expected: Mapping[Path, Tuple[int, str]],
+        record: Callable[[Path, str], None],
+    ) -> Dict[str, Any]:
+        """仅按已核对的清理清单删除隔离区顶层普通文件，不受网页分页上限影响。"""
+        directory = validate_quarantine_directory(self._library.get_quarantine_directory())
+        if not expected or any(p.parent != directory or p.name in (".", "..") for p in expected):
+            raise QuarantineError("清单为空或包含隔离区以外的项目")
+        active = {}
+        for row in self._library.active_quarantine_moves():
+            active.setdefault(Path(str(row["destination_path"])), row)
+        items = []
+        for path, (size, _) in expected.items():
+            if identity(path)[3] != size or path.resolve(strict=True) != path:
+                raise QuarantineError("清单文件位置或大小已变化")
+            item = _inspect_item(path, [])
+            if item.kind != "file":
+                raise QuarantineError("清单只允许普通文件")
+            move = active.get(path)
+            if move and int(move["file_size"]) == size:
+                item = replace(item, move_log_id=int(move["id"]), original_path=Path(str(move["source_path"])))
+            items.append(item)
+        snapshot = QuarantineSnapshot(uuid.uuid4().hex, directory, tuple(items), (), False, time.monotonic())
+        return self._delete_items(snapshot, items, False, expected, record)
+
+    def _delete_items(self, snapshot, selected, expired, expected=None, record=None):
         succeeded = 0
         deleted_size = 0
         errors: List[str] = []
@@ -366,7 +396,13 @@ class QuarantineManager:
         for item in selected:
             try:
                 self._verify_item(snapshot, item)
-                _delete_path(item.path)
+                if expected is None:
+                    _delete_path(item.path)
+                else:
+                    if stable_sha256(item.path, item.fingerprint[:5]) != expected[item.path][1]:
+                        raise CleanupSafetyError("文件内容与清单不一致，已保留")
+                    self._verify_item(snapshot, item)
+                    item.path.unlink()
                 message = "已按保留天数清理" if expired else "已永久删除"
                 if item.move_log_id is not None:
                     self._library.mark_quarantine_item_state(
@@ -384,9 +420,15 @@ class QuarantineManager:
                 )
                 succeeded += 1
                 deleted_size += item.size
-            except (CleanupError, OSError, shutil.Error) as error:
+            except (CleanupError, OSError, shutil.Error, ValueError) as error:
                 errors.append("{0}：{1}".format(item.name, error))
                 self._record_failure(item, action, error)
+                message = str(error)
+            if record:
+                record(item.path, message)
+        if expected is not None:
+            return {"requested": len(selected), "succeeded": succeeded, "failed": len(errors),
+                    "deleted_size": deleted_size}
         return self._result(
             len(selected),
             succeeded,
