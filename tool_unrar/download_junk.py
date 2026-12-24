@@ -360,7 +360,8 @@ class DownloadJunkAnalyzer:
         return list(self.iter_inventory(roots, recursive, excluded_paths, directory_patterns, result))
 
     def iter_inventory(self, roots: Sequence[Path], recursive: bool, excluded_paths: Sequence[Path],
-                       directory_patterns: Sequence[str], result: DownloadAnalysis) -> Iterator[DownloadFile]:
+                       directory_patterns: Sequence[str], result: DownloadAnalysis, *,
+                       resume_after: Optional[Path] = None) -> Iterator[DownloadFile]:
         """逐项盘点，单根目录可直接写入磁盘索引，无需在内存保留所有路径。"""
         excluded = tuple(path.resolve() for path in excluded_paths)
         seen = set()
@@ -391,7 +392,17 @@ class DownloadJunkAnalyzer:
                     except OSError as error:
                         walk_error(error)
                 directories[:] = kept if recursive else []
-                for name in sorted(names, key=str.casefold):
+                ordered = sorted(names, key=str.casefold)
+                if resume_after is not None:
+                    # 只沿已提交位置的祖先目录向下走，不重新枚举已完成的兄弟目录。
+                    if parent == resume_after.parent:
+                        ordered = ordered[ordered.index(resume_after.name) + 1:]
+                        resume_after = None
+                    else:
+                        child = resume_after.relative_to(parent).parts[0]
+                        directories[:] = directories[directories.index(child):]
+                        continue
+                for name in ordered:
                     path = parent / name
                     if omitted(path) or path in seen:
                         continue
@@ -400,6 +411,8 @@ class DownloadJunkAnalyzer:
                         result.warnings.append("下载识别文件盘点已达到上限，请缩小扫描目录；当前结果不是完整目录清单。")
                         return
                     try:
+                        # Linux 中可能存在原始字节文件名，不能替换为乱码后继续操作。
+                        str(path).encode("utf-8")
                         # 盘点只读取元数据；大视频不会因大小识别而被完整读取。
                         item = DownloadFile(root, path, identity(path))
                         result.observed_files += 1
@@ -407,10 +420,14 @@ class DownloadJunkAnalyzer:
                         if len(roots) > 1:
                             seen.add(path)
                         yield item
+                    except UnicodeEncodeError:
+                        result.warnings.append("文件名无法编码为 UTF-8，已保留原件")
                     except ValueError:
                         continue
                     except OSError as error:
                         walk_error(error)
+        if resume_after is not None:
+            raise ValueError("未找到上次盘点位置，请重新建立索引")
 
     def _repeated(self, files: Sequence[DownloadFile], options: DownloadJunkOptions, result: DownloadAnalysis) -> None:
         by_size: Dict[int, List[DownloadFile]] = defaultdict(list)

@@ -40,6 +40,7 @@ def build_parser():
     signatures.add_argument("--output", type=Path, required=True, help="新建特征表")
     inventory = commands.add_parser("index", help="只读盘点，创建新索引")
     inventory.add_argument("--exclude", type=Path, action="append", default=[], help="排除目录，可重复")
+    inventory.add_argument("--resume", action="store_true", help="从同一份未完成索引的最近保存位置继续")
     scan = commands.add_parser("scan", help="按历史内容、附带文件及媒体线索导出复核清单")
     for command in (inventory, scan):
         command.add_argument("--root", type=Path, required=True, help="扫描目录")
@@ -71,7 +72,8 @@ def run(args):
     if args.action == "index":
         blocked = library.managed_paths() + library.get_cleanup_disabled_paths()
         excluded = tuple(p.resolve() for p in args.exclude)
-        return index_files(args.root, args.index, (*blocked, *excluded), lambda s: print(s, flush=True))
+        return index_files(args.root, args.index, (*blocked, *excluded), lambda s: print(s, flush=True),
+                           resume=args.resume)
     if args.action == "scan":
         rules = CleanupRuleStore(config.section("cleanup")).load()
         return analyze_index(library, args.index, args.root, args.output, rules.download, args.history,

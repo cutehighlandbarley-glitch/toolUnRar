@@ -1,6 +1,8 @@
 """用临时目录验证跨批次清理及清单边界。"""
 
 import io
+import os
+import sqlite3
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -88,6 +90,34 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(result["总数"], 1)
         with self.assertRaises(FileExistsError):
             index_files(self.source, index)
+
+    def test_resume_preserves_committed_rows_and_checks_scope(self):
+        index = self.base / "中断.db"
+        (self.source / "首项.url").touch()
+        (self.one.parent / "后项.txt").touch()
+        index_files(self.source, index)
+        with sqlite3.connect(index) as db:
+            original = db.execute("SELECT path FROM inventory ORDER BY rowid").fetchall()
+            db.execute("DELETE FROM inventory WHERE rowid>2")
+            db.execute("DELETE FROM metadata")
+        db.close()
+        with self.assertRaises(ValueError):
+            index_files(self.source, index, [self.two.parent], resume=True)
+        self.assertEqual(index_files(self.source, index, resume=True)["总数"], len(original))
+        with sqlite3.connect(index) as db:
+            self.assertEqual(db.execute("SELECT path FROM inventory ORDER BY rowid").fetchall(), original)
+        db.close()
+        with self.assertRaises(ValueError):
+            index_files(self.source, index, resume=True)
+
+    @unittest.skipUnless(os.name == "posix", "仅类 Unix 系统支持原始字节文件名")
+    def test_invalid_filename_preserved(self):
+        name = os.fsencode(self.source) + b"/\xff.jpg"
+        with open(name, "xb") as stream:
+            stream.write(b"sample")
+        stats = index_files(self.source, self.base / "含异常.db")
+        self.assertEqual((stats["总数"], stats["访问异常"]), (2, 1))
+        self.assertTrue(os.path.isfile(name))
 
     def test_cli_and_cross_device_match(self):
         self.move()
