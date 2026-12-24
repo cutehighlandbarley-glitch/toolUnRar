@@ -109,6 +109,22 @@ class _ReceiptMover(LocalQuarantineMover):
         return self.last
 
 
+def _batches(selected):
+    """小文件合并提交日志，大文件独立处理，限制待提交的项目数和字节数。"""
+    group = []
+    size = 0
+    for path, data in selected.items():
+        length = data[1][3]
+        if group and (len(group) >= 64 or size + length > 8 * 1024 * 1024):
+            yield group
+            group = []
+            size = 0
+        group.append((path, data))
+        size += length
+    if group:
+        yield group
+
+
 def isolate(library, roots, report, ids, output=None):
     """只接收指定根目录和明确选中的行。重新比对文件身份，保留原文件夹。"""
     allowed = tuple(checked_directory(p) for p in roots)
@@ -138,19 +154,23 @@ def isolate(library, roots, report, ids, output=None):
     service = CleanupService(quarantine_mover=mover)
     total = 0
     with report_writer(output, RECEIPT) as append:
-        for path, (number, fp, row) in selected.items():
-            digest = stable_sha256(checked_path(path), fp)
-            if row["SHA-256"] and row["SHA-256"] != digest:
-                raise ValueError(f"第 {number} 项内容已变化，停止处理")
-            candidate = CleanupCandidate(str(number), path, path.name, "file", fp[3], row["判定依据"], fp, "download")
-            scan = CleanupScan(str(number), path.parent, (candidate,), fp[3], (), False, time.monotonic())
-            result = service.clean(scan, [str(number)], directory, library)
-            if result.failed:
-                raise ValueError(f"第 {number} 项隔离失败，请查看清理日志")
-            dest = mover.last.destination
-            if (dest.parent != directory or path.exists() or
-                    stable_sha256(checked_path(dest), identity(dest)) != digest):
-                raise ValueError(f"第 {number} 项隔离后校验失败，停止处理")
-            append(str(path), str(dest), fp[3], media_kind(path), row["判定依据"], ACTIONS[mover.last.action], digest)
-            total += fp[3]
+        for group in _batches(selected):
+            entries = [(path, directory / path.name, fp[3], row["判定依据"], None)
+                       for path, (_, fp, row) in group]
+            with library.review_journal(entries) as journal:
+                for path, (number, fp, row) in group:
+                    digest = stable_sha256(checked_path(path), fp)
+                    if row["SHA-256"] and row["SHA-256"] != digest:
+                        raise ValueError(f"第 {number} 项内容已变化，停止处理")
+                    candidate = CleanupCandidate(str(number), path, path.name, "file", fp[3], row["判定依据"], fp, "download")
+                    scan = CleanupScan(str(number), path.parent, (candidate,), fp[3], (), False, time.monotonic())
+                    result = service.clean(scan, [str(number)], directory, journal)
+                    if result.failed:
+                        raise ValueError(f"第 {number} 项隔离失败，请查看清理日志")
+                    dest = mover.last.destination
+                    if (dest.parent != directory or path.exists() or
+                            stable_sha256(checked_path(dest), identity(dest)) != digest):
+                        raise ValueError(f"第 {number} 项隔离后校验失败，停止处理")
+                    append(str(path), str(dest), fp[3], media_kind(path), row["判定依据"], ACTIONS[mover.last.action], digest)
+                    total += fp[3]
     return {"已隔离": len(selected), "字节数": total}

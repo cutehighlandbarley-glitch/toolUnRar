@@ -174,3 +174,23 @@ class ReviewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.move()
         self.assertTrue(self.one.exists() and self.two.exists())
+
+    def test_interrupted_review_keeps_result_and_marks_unstarted(self):
+        with patch("tool_unrar.review_reports.stable_sha256", side_effect=ValueError("测试中断")):
+            with self.assertRaises(ValueError):
+                self.move()
+        self.assertTrue(self.one.exists() and self.two.exists())
+        self.assertEqual([item["status"] for item in self.library.recent_logs()], ["failed", "failed"])
+
+    def test_bulk_receipt_and_pending_rows(self):
+        report = self.base / "批量.csv"
+        with report_writer(report, CANDIDATE) as write:
+            for i in range(66):
+                path = self.source / f"测试件{i}.url"
+                path.write_text(str(i))
+                write(*candidate_row(i + 1, DownloadFile(self.source, path, identity(path)), "known", "测试"))
+        result = isolate(self.library, [self.source], report, set(range(1, 67)), self.receipt)
+        self.assertEqual(result["已隔离"], 66)
+        self.assertEqual(len(self.library.active_quarantine_moves()), 66)
+        self.assertEqual(len(list(read_rows(self.receipt, RECEIPT))), 66)
+        self.assertTrue(all(row["status"] == "success" for row in self.library.recent_logs(100)))

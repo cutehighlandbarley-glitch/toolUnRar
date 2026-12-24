@@ -9,7 +9,7 @@ import os
 import sqlite3
 import threading
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -32,6 +32,28 @@ HASH_CHUNK_BYTES = 1024 * 1024
 
 class JunkLibraryError(CleanupError):
     """垃圾样本库无法读取、写入或校验时抛出的异常。"""
+
+
+class _ReviewJournal:
+    """复用已持久化的待处理编号，文件操作期间不持有数据库写锁。"""
+
+    def __init__(self, planned):
+        self.pending = dict(planned)
+        self.started = set()
+        self.results = {}
+
+    def begin_move_log(self, source_path, destination_path, file_size, matched_rule, signature_id):
+        key = source_path, destination_path, file_size, matched_rule, signature_id
+        if key not in self.pending:
+            raise JunkLibraryError("待处理项目与复核计划不一致")
+        log_id = self.pending.pop(key)
+        self.started.add(log_id)
+        return log_id
+
+    def finish_move_log(self, log_id, status, message, action, destination_path, signature_id):
+        if log_id not in self.started or log_id in self.results:
+            raise JunkLibraryError("清理日志编号无效或已完成")
+        self.results[log_id] = (status, message, action, destination_path, signature_id)
 
 
 def _utc_now() -> str:
@@ -832,6 +854,24 @@ class JunkLibrary:
             self.get_quarantine_directory(),
         )
 
+    @contextmanager
+    def review_journal(self, entries):
+        """先提交小批次计划，再集中提交结果。意外中断时已开始但状态不明的项目仍为待核对。"""
+        if not 1 <= len(entries) <= 64 or len(set(entries)) != len(entries):
+            raise JunkLibraryError("复核任务的批次大小或内容无效")
+        with self._session() as connection:
+            planned = {args: self.begin_move_log(*args, _connection=connection) for args in entries}
+        journal = _ReviewJournal(planned)
+        try:
+            yield journal
+        finally:
+            with self._session() as connection:
+                for log_id, result in journal.results.items():
+                    self.finish_move_log(log_id, *result, _connection=connection)
+                for args, log_id in journal.pending.items():
+                    self.finish_move_log(log_id, "failed", "批次中止，文件未处理", "failed",
+                                         args[1], args[4], _connection=connection)
+
     def begin_move_log(
         self,
         source_path: Path,
@@ -839,11 +879,12 @@ class JunkLibrary:
         file_size: int,
         matched_rule: str,
         signature_id: Optional[int],
+        *, _connection: Optional[sqlite3.Connection] = None,
     ) -> int:
         """在文件操作前写入待处理日志，便于识别中断任务。"""
 
         try:
-            with self._session() as connection:
+            with (self._session() if _connection is None else nullcontext(_connection)) as connection:
                 cursor = connection.execute(
                     """
                     INSERT INTO junk_move_logs (
@@ -872,6 +913,7 @@ class JunkLibrary:
         action: str,
         destination_path: Path,
         signature_id: Optional[int],
+        *, _connection: Optional[sqlite3.Connection] = None,
     ) -> None:
         """完成清理日志，并为成功命中的学习特征累计次数。"""
 
@@ -888,7 +930,7 @@ class JunkLibrary:
         )
         now = _utc_now()
         try:
-            with self._session() as connection:
+            with (self._session() if _connection is None else nullcontext(_connection)) as connection:
                 if item_state == "active":
                     connection.execute(
                         """
