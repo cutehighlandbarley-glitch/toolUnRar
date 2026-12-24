@@ -445,6 +445,11 @@ class FolderToolService:
                 return candidate
         raise FolderToolError("无法生成可用的自动重命名文件名")
 
+    def can_reuse_scan(self, scan_id: str) -> bool:
+        with self._lock:
+            self._prune_scans()
+            return scan_id in self._scans
+
     def _prune_scans(self) -> None:
         """清除超过有效时间的扫描快照。"""
 

@@ -54,7 +54,7 @@ async function main() {
     await openWorkspaceTool(page, "cleanup-detection-settings");
     await page.locator('[data-download-option="download_entries"]').uncheck();
     await closeWorkspaceTool(page);
-    await page.locator("#cleanup-target-paths-add-input").fill(data.target);
+    await page.locator("#target-path-add-input").fill(data.target);
     await openWorkspaceTool(page, "cleanup-detection-settings");
     await page.locator("#download-junk-enabled").check();
     await page.locator(".download-thresholds").evaluate((node) => { node.open = true; });
@@ -88,7 +88,8 @@ async function main() {
     assert.ok(candidates.some((item) => item.relative_path === "安卓二维码.png" && item.download.categories.includes("promotional_image")));
     assert.ok(candidates.some((item) => item.relative_path.endsWith("地址收藏.txt")));
     assert.ok(candidates.every((item) => item.match_source === "download" && item.download.requires_review));
-    assert.equal(await page.locator(".cleanup-candidate-checkbox:checked").count(), 0);
+    assert.equal(await page.locator(".cleanup-candidate-checkbox:checked").count(), candidates.length);
+    await page.locator("#clear-cleanup-selection-button").click();
     assert.equal(await page.locator("#clean-selected-button").isDisabled(), true);
     assert.equal(await page.locator("#cleanup-scan-notice-panel").isVisible(), true);
     assert.equal(await page.locator("#cleanup-scan-notice-panel").evaluate((node) => node.open), false, "扫描说明默认收起，不挤占结果区域");
@@ -211,8 +212,10 @@ async function main() {
     await saved();
 
     await closeWorkspaceTool(page);
+    await page.locator("#clear-cleanup-selection-button").click();
     for (const width of [1440, 900, 640, 360]) {
       await page.setViewportSize({ width, height: 900 });
+      if (width < 960) await page.locator('[data-workspace-pane-target="results"]').click();
       await qrRow.scrollIntoViewIfNeeded();
       await qrRow.locator(".candidate-thumbnail-button").click();
       await qrRow.locator(".candidate-image-expanded > img").evaluate((image) => image.decode());

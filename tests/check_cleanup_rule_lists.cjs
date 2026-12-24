@@ -41,8 +41,8 @@ async function main() {
     });
     assert.equal(await page.locator("#cleanup-file-patterns").evaluate((node) => node.tagName), "UL");
     assert.equal(await page.locator("#cleanup-directory-patterns").evaluate((node) => node.tagName), "UL");
-    await page.locator("#cleanup-target-paths-add-input").fill(data.target);
-    await page.locator("#cleanup-target-paths-add-input").press("Enter");
+    await page.locator("#target-path-add-input").fill(data.target);
+    await page.locator("#target-path-add-input").press("Enter");
     await openWorkspaceTool(page, "cleanup-detection-settings");
 
     async function settled() {

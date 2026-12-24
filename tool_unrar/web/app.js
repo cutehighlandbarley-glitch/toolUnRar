@@ -468,10 +468,24 @@ async function checkServiceHealth(refreshFeature = true) {
   }
 }
 
+// 只读面板首次加载时允许一次短暂的网络抖动。固定原请求地址，避免重连后读到另一台主机。
+async function requestWorkspaceData(path, localWorkspace, options) {
+  const url = localWorkspace ? path : SshWorkspace.apiPath(path);
+  try {
+    return await fetch(url, options);
+  } catch (error) {
+    const readOnly = (options.method || "GET") === "GET" && !path.startsWith("/api/desktop/");
+    if (!readOnly || options.signal?.aborted || error.name === "AbortError") throw error;
+    await new Promise(resolve => setTimeout(resolve, 180));
+    if (options.signal?.aborted) throw error;
+    return fetch(url, options);
+  }
+}
+
 async function api(path, { localWorkspace = false, ...options } = {}) {
   let response;
   try {
-    response = await fetch(localWorkspace ? path : SshWorkspace.apiPath(path), {
+    response = await requestWorkspaceData(path, localWorkspace, {
       ...options,
       credentials: "same-origin",
       headers: {
@@ -534,8 +548,15 @@ function renderOperationProgress(panel, snapshot) {
     toggle.textContent = "详情";
     head.replaceChildren(stage, count, elapsed, toggle);
     disclosure.append(head, detail);
-    panel.append(disclosure, track, path);
-    panel._progressNodes = { stage, elapsed, track, bar, count, path, detail };
+    const reuse = make("div", "scan-reuse");
+    const stamp = make("span", "scan-reuse-time");
+    const rescan = make("button", "text-button");
+    rescan.type = "button";
+    rescan.textContent = "重新扫描";
+    rescan.addEventListener("click", () => panel._progressNodes.rescanAction?.());
+    reuse.append(stamp, rescan);
+    panel.append(disclosure, track, path, reuse);
+    panel._progressNodes = { stage, elapsed, track, bar, count, path, detail, reuse, stamp };
   }
   panel.hidden = false;
   panel.dataset.state = snapshot.state;
@@ -557,7 +578,12 @@ function renderOperationProgress(panel, snapshot) {
   nodes.track.setAttribute("aria-valuemin", "0");
   nodes.track.setAttribute("aria-valuemax", "100");
   const result = snapshot.result || {};
-  const completedText = Number.isFinite(result.total_count) ? `共发现 ${result.total_count} 个候选项`
+  nodes.reuse.hidden = !done || !result.cached || !nodes.rescanAction;
+  if (!nodes.reuse.hidden) {
+    nodes.stamp.textContent = result.cached_at ? "已复用 " + formatTimestamp(result.cached_at) + " 的结果" : "已复用上次扫描结果";
+  }
+  const completedText = Number.isFinite(result.file_count) ? "共 " + result.file_count + " 个文件"
+    : Number.isFinite(result.total_count) ? `共发现 ${result.total_count} 个候选项`
     : Number.isFinite(result.requested) ? `已处理 ${result.requested} 项 · 成功 ${result.moved || 0} · 失败 ${failures}`
     : Number.isFinite(result.succeeded) ? `成功 ${result.succeeded} 项 · 失败 ${failures}` : "本次操作已返回结果";
   nodes.count.textContent = unknown ? "请先核对记录，不要重复执行" : done ? completedText : known
@@ -581,7 +607,7 @@ function createOperationId() {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-async function runWorkspaceOperation(path, panelId, resumeId, data, onProgress = null) {
+async function runWorkspaceOperation(path, panelId, resumeId, data, onProgress = null, rescanAction = null) {
   if (!WorkspaceActivity.supported && ["/api/monitor/scan", "/api/netdisk/scan"].includes(path)) {
     return api(path, { method: "POST", body: JSON.stringify(data) });
   }
@@ -593,6 +619,7 @@ async function runWorkspaceOperation(path, panelId, resumeId, data, onProgress =
   const started = performance.now();
   let settled = false, outcome, postError, snapshot, unavailable = 0, candidateCursor = 0;
   renderOperationProgress(panel, { state: "running", stage: "正在准备", current: 0, total: null, elapsed: 0 });
+  panel._progressNodes.rescanAction = rescanAction;
   // 文件请求只发送一次；进度读取失败时也不自动重放扫描或清理。
   if (!resumeId) {
     WorkspaceLayout.showStartedProgress(panel);
@@ -652,12 +679,7 @@ function switchFeature(viewName) {
   }
   document.body.dataset.activeFeature = viewName;
   mountSharedFolderEditor(viewName);
-  elements.workspaceTabs.forEach((tab) => {
-    const active = tab.dataset.workspaceTab === viewName;
-    tab.classList.toggle("is-active", active);
-    tab.setAttribute("aria-selected", String(active));
-    tab.tabIndex = active ? 0 : -1;
-  });
+  WorkspaceTabs.select(elements.workspaceTabs, elements.workspaceTabs.find(tab => tab.dataset.workspaceTab === viewName));
   elements.featureViews.forEach((view) => {
     const active = view.id === `${viewName}-view`;
     view.classList.toggle("is-active", active);
@@ -713,11 +735,7 @@ function saveInterfaceSettings(interfaceSettings) {
 }
 
 function switchLibraryView(viewName) {
-  elements.libraryViewTabs.forEach((tab) => {
-    const active = tab.dataset.libraryView === viewName;
-    tab.classList.toggle("is-active", active);
-    tab.setAttribute("aria-selected", String(active));
-  });
+  WorkspaceTabs.select(elements.libraryViewTabs, elements.libraryViewTabs.find(tab => tab.dataset.libraryView === viewName));
   elements.libraryViewPanels.forEach((panel) => {
     panel.classList.toggle("is-active", panel.dataset.libraryPanel === viewName);
   });
@@ -1226,8 +1244,9 @@ function setProgress(current, total, label) {
 
 function setScanning(scan = null, label = "正在扫描压缩包") {
   elements.progressLabel.textContent = scan?.stage || label;
+  const checking = scan?.stage === "正在检查目录变化";
   const reading = scan?.stage === "正在读取远端目录";
-  elements.progressValue.textContent = scan ? `${reading ? "已读取" : "已检查"} ${scan.files} 个文件` : "准备中";
+  elements.progressValue.textContent = scan ? `${reading ? "已读取" : "已检查"} ${scan.files} ${checking ? "项" : "个文件"}` : "准备中";
   elements.progressTrack.removeAttribute("aria-valuenow");
   elements.progressTrack.setAttribute("aria-valuetext", elements.progressValue.textContent);
   elements.progressBar.style.width = "36%";
@@ -1236,7 +1255,7 @@ function setScanning(scan = null, label = "正在扫描压缩包") {
   scanTime = scan ? { elapsed: scan.elapsed, received: performance.now() } : null;
   if (scan) {
     if (scan.initial) elements.summaryTotal.textContent = String(scan.archives);
-    elements.archiveScanFound.textContent = reading ? "" : `已发现 ${scan.archives} 个压缩包`;
+    elements.archiveScanFound.textContent = reading || checking ? "" : `已发现 ${scan.archives} 个压缩包`;
     elements.archiveScanFound.hidden = !elements.archiveScanFound.textContent;
     elements.archiveScanPath.textContent = scan.path;
     elements.archiveScanPath.title = scan.path;
@@ -3850,20 +3869,9 @@ function followNetdiskTask(taskId) {
   pollNetdiskTask();
 }
 
-elements.workspaceTabs.forEach((tab, index) => {
+elements.workspaceTabs.forEach((tab) => {
+  WorkspaceTabs.link(tab, document.getElementById(tab.getAttribute("aria-controls")));
   tab.addEventListener("click", () => switchFeature(tab.dataset.workspaceTab));
-  tab.addEventListener("keydown", (event) => {
-    let next = -1;
-    if (event.key === "ArrowRight") next = (index + 1) % elements.workspaceTabs.length;
-    else if (event.key === "ArrowLeft") next = (index - 1 + elements.workspaceTabs.length) % elements.workspaceTabs.length;
-    else if (event.key === "Home") next = 0;
-    else if (event.key === "End") next = elements.workspaceTabs.length - 1;
-    if (next < 0) return;
-    event.preventDefault();
-    const target = elements.workspaceTabs[next];
-    target.focus();
-    switchFeature(target.dataset.workspaceTab);
-  });
 });
 
 elements.connectionRetryButton.addEventListener("click", () => {
@@ -4708,7 +4716,9 @@ elements.saveQuarantineButton.addEventListener("click", async () => {
   }
 });
 
+switchLibraryView("samples");
 elements.libraryViewTabs.forEach((tab) => {
+  WorkspaceTabs.link(tab, document.getElementById(tab.getAttribute("aria-controls")));
   tab.addEventListener("click", () => {
     switchLibraryView(tab.dataset.libraryView);
   });
@@ -4929,7 +4939,7 @@ elements.saveCleanupRulesButton.addEventListener("click", async () => {
   }
 });
 
-async function scanCleanup(downloadOnly = false, resumeId = "") {
+async function scanCleanup(downloadOnly = false, resumeId = "", force = false) {
   if (cleanupBusy || (!resumeId && extractionRunning)) return;
   if (!resumeId) {
     try { folderEditors.cleanup.commitDraft(); folderEditors.cleanup.requireActive(); } catch (error) { toast(error.message, "error"); return; }
@@ -4947,7 +4957,8 @@ async function scanCleanup(downloadOnly = false, resumeId = "") {
     }
     setCleanupNotices(["结果持续更新，可先预览和勾选；扫描完成后会复核列表，再开放清理。"], { running: true });
     const scan = await runWorkspaceOperation("/api/cleanup/scan", "cleanup-progress", resumeId,
-      resumeId ? null : { ...readCleanupRules(), download_only: downloadOnly }, renderCleanupScanProgress);
+      resumeId ? null : { ...readCleanupRules(), download_only: downloadOnly, force_rescan: force }, renderCleanupScanProgress,
+      () => scanCleanup(downloadOnly, "", true));
     cleanupScanId = scan.scan_id;
     cleanupCandidates = Array.isArray(scan.candidates) ? scan.candidates : [];
     elements.cleanupTotalCount.textContent = String(scan.total_count || 0);
@@ -5238,7 +5249,7 @@ elements.folderToolSelectAll.addEventListener("change", () => {
   updateFolderToolSelection();
 });
 
-async function scanFolderTool(resumeId = "") {
+async function scanFolderTool(resumeId = "", force = false) {
   if (folderToolBusy) return;
   if (!resumeId) {
     try { folderEditors.tools.commitDraft(); folderEditors.tools.requireActive(); } catch (error) { toast(error.message, "error"); return; }
@@ -5251,7 +5262,8 @@ async function scanFolderTool(resumeId = "") {
   try {
     if (!resumeId) await flushSharedFolderSave();
     const payload = resumeId ? null : readFolderToolSettings();
-    const result = await runWorkspaceOperation("/api/folder-tools/scan", "folder-tool-progress", resumeId, payload);
+    const result = await runWorkspaceOperation("/api/folder-tools/scan", "folder-tool-progress", resumeId,
+      { ...payload, force_rescan: force }, null, () => scanFolderTool("", true));
     folderToolScanId = result.scan_id || "";
     folderToolCandidates = Array.isArray(result.candidates) ? result.candidates : [];
     renderFolderToolCandidates(folderToolCandidates);

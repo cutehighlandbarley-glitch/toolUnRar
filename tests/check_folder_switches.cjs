@@ -74,8 +74,7 @@ async function main() {
     await settled("extract");
 
     await page.evaluate(async () => { switchFeature("cleanup"); await ensureFeatureLoaded("cleanup"); });
-    await page.locator("#use-extract-target-button").click();
-    await settled("cleanup");
+    assert.equal(await page.locator("#cleanup-view #target-path-editor").isVisible(), true);
     assert.deepEqual(await page.evaluate(() => folderEditors.cleanup.disabledValues), [child, missing]);
     await page.locator("#scan-cleanup-button").click();
     await page.waitForFunction(() => !cleanupBusy && Boolean(cleanupScanId));
@@ -87,10 +86,10 @@ async function main() {
     assert.equal(await page.locator("#clean-selected-button").isDisabled(), true);
 
     await page.evaluate(() => { switchFeature("tools"); });
-    await add("folder-tool-targets", [data.tools, path.join(data.tools, "关闭子目录")].join("\n"));
+    await add("target-path", [data.tools, path.join(data.tools, "关闭子目录")].join("\n"));
     await toggle(path.join(data.tools, "关闭子目录"), false);
     await expandSecondaryPanels(page);
-    await page.locator("#local-tools-mode").selectOption("rename");
+    await page.locator('[data-file-tool-tab="rename"]').click();
     await page.locator("#local-rename-prefix").fill("新_");
     await page.locator("#local-tools-scan").click();
     await page.waitForFunction(() => !workbench.busy && workbench.scan !== null);
@@ -101,7 +100,7 @@ async function main() {
     await settled("extract");
     await page.reload();
     await page.waitForFunction(() => applicationStarted);
-    const disabled = [child, missing, data.tools, path.join(data.tools, "关闭子目录")];
+    const disabled = [data.archives, child, missing, data.tools, path.join(data.tools, "关闭子目录")];
     assert.deepEqual(await page.evaluate(() => folderEditors.tools.disabledValues), disabled);
     assert.deepEqual(await page.evaluate(() => folderEditors.extract.disabledValues), disabled);
 

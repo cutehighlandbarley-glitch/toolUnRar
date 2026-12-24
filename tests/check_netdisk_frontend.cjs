@@ -115,7 +115,7 @@ async function readyWithoutWaitingForConnector(promise) {
       netdiskPollTimer: null, netdiskBusy: true,
       window: { clearTimeout: () => {}, setTimeout: () => { throw new Error("任务已结束，不应继续轮询"); } },
       appendNetdiskTaskEvent: () => {}, setNetdiskBusy: () => {},
-      WorkspaceActivity: { updateTransfer: () => {} },
+      WorkspaceActivity: { updateTransfer: () => {}, finish: () => {} },
       fillNetdiskConnector: () => {}, renderNetdiskHistory: () => {},
       toast: (message) => messages.push(message),
       api: async (url) => {
@@ -128,7 +128,7 @@ async function readyWithoutWaitingForConnector(promise) {
     vm.createContext(taskContext);
     vm.runInContext(application.slice(
       application.indexOf("function stopNetdiskPolling("),
-      application.indexOf('elements.workspaceMode.addEventListener("change",', application.indexOf("function stopNetdiskPolling(")),
+      application.indexOf('elements.workspaceTabs.forEach(', application.indexOf("function stopNetdiskPolling(")),
     ), taskContext);
     await taskContext.pollNetdiskTask();
     assert.equal(taskContext.elements.netdiskTaskPending.textContent, String(summary.pending));

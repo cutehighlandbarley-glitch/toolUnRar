@@ -774,6 +774,7 @@ details[open] > summary > .disclosure-indicator::after { transform: translateY(2
 /* 所有任务的预览与记录使用同一块右侧区域，内容较长时在区内滚动。 */
 .file-workspace { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; }
 .file-workspace > * { min-width: 0; }
+.file-workspace .inline-action[hidden], #local-rename-fields[hidden] { display: none; }
 .file-workspace > .feature-view.is-active { animation: none; }
 .file-workspace > .feature-view > :is(.workspace, .netdisk-workspace) {
   grid-template-columns: minmax(0, 1fr);
@@ -788,31 +789,25 @@ details[open] > summary > .disclosure-indicator::after { transform: translateY(2
   background: linear-gradient(180deg, #f7faff 0, #fff 16rem);
 }
 .workspace-result-content { min-width: 0; overflow-y: auto; overscroll-behavior-y: contain; }
-#workspace-records:has(.workspace-result-content[data-scope="extract"]),
-#workspace-records:has(.workspace-result-content[data-scope="netdisk"]),
-#workspace-records:has(.workspace-result-content[data-scope="cleanup"] .cleanup-results-panel:not([data-has-candidates])),
-#workspace-records:has(.workspace-result-content[data-scope="flatten"] #folder-tool-list > .candidate-empty),
-#workspace-records:has(.workspace-result-content[data-scope="batch"] #local-tools-preview:empty) {
-  grid-template-rows: auto minmax(0, 1fr);
+/* 摘要较短时让记录填满剩余空间，切换任务时只参考当前页的预览。 */
+#workspace-records:has(
+  .workspace-result-content:is([data-scope="extract"], [data-scope="netdisk"]),
+  [data-scope="cleanup"] .cleanup-results-panel:not([data-has-candidates]),
+  [data-scope="flatten"] #folder-tool-list > .candidate-empty,
+  [data-scope="batch"] #local-tools-preview:empty
+) {
+  grid-template-rows: minmax(0, auto) minmax(min(44%, 260px), 1fr);
+  --record-height: auto;
 }
-#workspace-records:has(.workspace-result-content[data-scope="extract"]) .workspace-run-records,
-#workspace-records:has(.workspace-result-content[data-scope="netdisk"]) .workspace-run-records,
-#workspace-records:has(.workspace-result-content[data-scope="cleanup"] .cleanup-results-panel:not([data-has-candidates])) .workspace-run-records,
-#workspace-records:has(.workspace-result-content[data-scope="flatten"] #folder-tool-list > .candidate-empty) .workspace-run-records,
-#workspace-records:has(.workspace-result-content[data-scope="batch"] #local-tools-preview:empty) .workspace-run-records {
-  height: auto;
-  min-height: 160px;
-}
-#workspace-records:has(.workspace-result-content[data-scope="cleanup"] .cleanup-results-panel:not([data-has-candidates])) .cleanup-results-panel,
-#workspace-records:has(.workspace-result-content[data-scope="flatten"] #folder-tool-list > .candidate-empty) .folder-tool-results,
-#workspace-records:has(.workspace-result-content[data-scope="batch"] #local-tools-preview:empty) #batch-tools-panel {
-  height: auto;
-}
+#workspace-records .cleanup-results-panel:not([data-has-candidates]),
+#workspace-records .folder-tool-results:has(#folder-tool-list > .candidate-empty),
+#workspace-records #batch-tools-panel:has(#local-tools-preview:empty) { height: auto; }
 #workspace-records:has(.workspace-result-content[data-scope="cleanup"] .cleanup-results-panel:not([data-has-candidates])) .cleanup-results-panel .candidate-list,
 #workspace-records:has(.workspace-result-content[data-scope="cleanup"] .cleanup-results-panel:not([data-has-candidates])) .cleanup-results-panel .candidate-empty,
 #workspace-records:has(.workspace-result-content[data-scope="flatten"] #folder-tool-list > .candidate-empty) #folder-tool-list,
 #workspace-records:has(.workspace-result-content[data-scope="flatten"] #folder-tool-list > .candidate-empty) .folder-tool-results .candidate-empty {
-  min-height: 108px;
+  min-height: 72px;
+  height: auto;
 }
 #workspace-records:has(.workspace-result-content[data-scope="batch"] #local-tools-preview:empty) #local-tools-preview {
   min-height: 0;
@@ -889,34 +884,49 @@ details[open] > summary > .disclosure-indicator::after { transform: translateY(2
 .workspace-tool-dialog[data-view="detail"] { width: min(940px, calc(100% - 28px)); }
 .workspace-run-records {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   grid-template-rows: auto minmax(0, 1fr);
-  gap: 8px 12px;
-  height: clamp(124px, 17vh, 168px);
+  gap: 6px 8px;
+  height: var(--record-height, clamp(92px, 14vh, 132px));
+  min-height: 0;
   min-width: 0;
-  padding: 10px var(--panel-padding);
+  padding: 8px var(--panel-padding);
   border-top: 1px solid var(--line);
   background: var(--surface-solid);
   border-bottom-right-radius: inherit;
 }
 .workspace-run-records[data-has-records] {
-  height: min(clamp(196px, 29vh, 310px), max(170px, calc(var(--workspace-pane-height, 540px) * .48)));
+  height: var(--record-height, clamp(132px, 20vh, 212px));
 }
-.workspace-run-records:has(.run-record-options[open]) { grid-template-rows: auto auto minmax(0, 1fr); }
-.workspace-run-records:has(.run-record-details[open]) {
-  height: min(clamp(240px, 58vh, 540px), max(235px, calc(var(--workspace-pane-height, 540px) * .8)));
+.workspace-run-records:has(.run-record-options[open]:not([hidden])) {
+  height: var(--record-height, clamp(200px, 31vh, 320px));
+  grid-template-rows: auto auto minmax(0, 1fr);
 }
-.run-record-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 8px; }
+.run-record-heading { display: flex; align-items: center; gap: 0 8px; min-width: 0; }
+.workspace-run-records:not([data-record-tab="summary"]) .run-record-heading { grid-column: 1 / 3; }
+.run-record-header-tools { grid-row: 1; grid-column: 3; }
+.run-record-heading .field-note:not(.is-error) { white-space: nowrap; }
+.run-record-heading .field-note:empty { display: none; }
+.workspace-run-records:not([data-has-records])[data-record-tab="summary"]:not(:has(.run-record-options[open])):not(.is-collapsed) {
+  height: var(--record-height, 56px);
+}
+.workspace-run-records:not([data-has-records]) .run-record-options { display: none; }
+.workspace-run-records:not([data-has-records]) .run-record-heading { grid-column: 1 / 3; }
+.run-record-empty { margin: 0; }
+.workspace-run-records:not([data-has-records]) .run-record-list { overflow: hidden; }
+#workspace-records:has(> #workspace-run-records.is-collapsed) { grid-template-rows: minmax(0, 1fr) auto; }
+.scan-reuse:not([hidden]) { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 4px; color: var(--muted); font-size: .8125rem; }
+.scan-reuse button { min-height: 26px; padding: 0 6px; }
 .run-record-heading h3, .run-record-heading p { margin: 0; }
 .run-record-heading h3 { font-size: 1.05rem; white-space: nowrap; }
 .run-record-options { color: var(--label); font-size: .875rem; }
-.run-record-options[open] { grid-column: 1 / -1; }
+.run-record-options[open] { grid-column: 1 / -1; grid-row: 2; }
+.run-record-options:not([open]) { align-self: center; white-space: nowrap; }
 .run-record-options summary { cursor: pointer; }
 .run-record-filters { display: grid; grid-template-columns: minmax(0, 2fr) minmax(100px, 1fr); gap: 8px; margin-top: 6px; }
 .run-record-filters :is(input, select) { min-width: 0; }
 .run-record-content { grid-column: 1 / -1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .run-record-list { display: grid; align-content: start; flex: 1 1 auto; min-height: 0; gap: 6px; overflow-y: auto; overscroll-behavior: contain; }
-.run-record-content:has(.run-record-details[open]) .run-record-list { flex: 0 1 76px; }
 #run-record-more { align-self: flex-start; min-height: 25px; padding-block: 2px; }
 .run-record-item { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
 .run-record-summary { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 2px 10px; padding: 8px 10px; cursor: pointer; }
@@ -971,16 +981,21 @@ body.is-ssh-workspace .run-record-tabs { border-color: #b6e3d8; background: #e6f
 body.is-ssh-workspace .run-record-tab.is-active,
 body.is-ssh-workspace .run-record-tab[aria-selected="true"] { border-color: #99d5c9; color: #0f6b5f; }
 .workspace-run-records[data-record-tab]:not([data-record-tab="summary"]) {
-  height: min(clamp(260px, 58vh, 540px), max(240px, calc(var(--workspace-pane-height, 540px) * .8)));
+  height: var(--record-height, clamp(210px, calc(var(--workspace-pane-height, 540px) * .55), 520px));
 }
 .run-record-detail-group :is(.event-log, .netdisk-task-log, .extraction-history-list) { max-height: min(460px, 52vh); overflow-y: auto; }
-@media(max-width: 540px) {
-  .workspace-run-records[data-has-records] {
-    height: min(clamp(215px, 31vh, 268px), max(192px, calc(var(--workspace-pane-height, 540px) * .56)));
-  }
-  .run-record-summary { grid-template-columns: minmax(0, 1fr) auto; }
-  .run-record-summary time { grid-column: 1; grid-row: 2; }
-  .run-record-status { grid-column: 2; grid-row: 1 / span 2; justify-self: end; }
+@media (max-width: 1120px), (max-height: 820px) {
+  .run-record-heading .field-note:not(.is-error) { display: none; }
+}
+@media (max-width: 540px) {
+  .workspace-run-records { gap: 5px; padding: 6px 10px; }
+  .run-record-summary { gap: 3px 6px; padding: 6px 8px; }
+  .run-record-summary strong { font-size: .875rem; }
+  .run-record-summary time { font-size: .75rem; }
+  .run-record-tab { padding-inline: 6px; }
+  .run-record-options { font-size: .75rem; }
+  .run-record-collapse { padding-inline: 2px; }
+  .run-record-status { font-size: .75rem; padding: 2px 5px; }
 }
 .workspace-tool-dialog[open] { display: flex; flex-direction: column; }
 .workspace-tool-dialog::backdrop { background: #172b4d50; }
@@ -1310,6 +1325,7 @@ body.is-ssh-workspace .ssh-workspace-button[data-connected="true"] {
 .page-shell { margin-inline: auto; }
 .brand-lockup .workspace-location { width: fit-content; }
 .hero { align-items: center; }
+body.is-desktop .hero { grid-template-columns: minmax(0, 1fr) auto; gap: 12px; }
 .brand-lockup { align-items: center; }
 .compact-mode-button,
 .ssh-workspace-button,
@@ -1322,6 +1338,30 @@ body.is-compact .hero .system-card {
   display: inline-flex;
   align-items: center;
   align-self: center;
+}
+@media (max-width: 620px) {
+  body .hero .system-card, body.is-compact .hero .system-card { display: none; }
+  .workspace-records-view .cleanup-summary > div { flex-direction: row; }
+  .workspace-records-view .cleanup-summary { gap: 2px; }
+  .file-workspace .panel-primary-toolbar .primary-action-hint { display: none; }
+  /* 仅在使用独立远端解压时保留模式切换和文件浏览入口。 */
+  body:is(.legacy-ssh-controls, .extract-remote-mode) .extraction-input-panel .primary-action-hint { display: block; }
+  .file-workspace .panel > .section-heading .heading-text > small { display: none; }
+  .file-workspace .file-tool-selector { margin-bottom: 8px; }
+  .file-workspace .file-tool-tab { min-height: 32px; padding-inline: 2px; }
+  .file-workspace .folder-path-list { max-height: 168px; }
+  .workspace-records-view .cleanup-results-panel .result-explorer { gap: 2px; padding: 4px 6px; }
+  .workspace-records-view .cleanup-results-panel .selection-toolbar { gap: 2px 6px; }
+  .workspace-records-view .cleanup-results-panel .task-heading { gap: 6px; margin-bottom: 8px; }
+  body .hero h1 { display: none; }
+  body .workspace-entry { padding: 8px 10px; gap: 6px; }
+  .workspace-entry .workspace-task-controls { display: contents; }
+  .workspace-entry .workspace-tabs, .workspace-entry .workspace-activity { grid-column: 1 / -1; }
+  .workspace-entry .workspace-pane-controls { grid-column: 1; grid-row: 2; }
+  #workspace-more-button { grid-row: 2; grid-column: 2; padding-inline: 7px; font-size: .8125rem; }
+  .workspace-entry { grid-template-columns: minmax(0, 1fr) auto; }
+  .workspace-entry .workspace-activity { grid-row: 3; }
+  .cleanup-results-panel .primary-action-hint { display: none; }
 }
 .hero .system-status { min-height: 0; padding: 0; line-height: 1; }
 
@@ -1466,31 +1506,20 @@ body.is-ssh-workspace .folder-path-add-action .picker-button {
 .netdisk-official-note,
 .netdisk-account-card { width: 100%; box-sizing: border-box; }
 
-/* 9. 扫描结果有候选项时优先分配大面积可视高度，自动收窄底部运行记录栏 */
-#workspace-records:has(.cleanup-results-panel[data-has-candidates]) .workspace-run-records[data-has-records][data-record-tab="summary"] {
-  height: clamp(104px, 14vh, 140px);
+/* 预览与日志分别滚动，候选列表按实际可用高度伸缩。 */
+.cleanup-results-panel[data-has-candidates] .panel-primary-toolbar { padding: 6px 10px; margin-bottom: 4px; }
+.cleanup-results-panel[data-has-candidates] .result-explorer { padding: 8px 10px; gap: 6px; }
+@media (min-width: 960px) {
+  .viewport-fit-panel[data-viewport-fit]:not([hidden]) .viewport-list { min-height: 220px; }
 }
-#workspace-records:has(.cleanup-results-panel[data-has-candidates]) .workspace-run-records[data-has-records][data-record-tab="summary"]:has(.run-record-options[open]) {
-  height: clamp(180px, 24vh, 240px);
+@media (min-width: 960px) and (max-height: 820px) {
+  .viewport-fit-panel[data-viewport-fit]:not([hidden]) .viewport-list { min-height: 200px; }
+  .cleanup-results-panel .primary-action-hint { display: none; }
 }
-.cleanup-results-panel[data-has-candidates] {
-  height: auto !important;
-  gap: 6px;
-}
-.cleanup-results-panel[data-has-candidates] .panel-primary-toolbar {
-  padding: 6px 10px;
-  margin-bottom: 4px;
-}
-.cleanup-results-panel[data-has-candidates] .result-explorer {
-  padding: 8px 10px;
-  gap: 6px;
-}
-.cleanup-results-panel[data-has-candidates] .candidate-list,
-.folder-tool-results .candidate-list:not(:has(> .candidate-empty)),
-#batch-tools-panel .workbench-list:not(:empty) {
-  min-height: clamp(340px, 50vh, 580px);
-  max-height: clamp(440px, 66vh, 780px);
-  overflow-y: auto;
+@media (max-width: 959px) {
+  .cleanup-results-panel[data-has-candidates] .candidate-list,
+  .folder-tool-results .candidate-list:not(:has(> .candidate-empty)),
+  #batch-tools-panel .workbench-list:not(:empty) { max-height: 52dvh; overflow-y: auto; }
 }
 
 /* 10. 本机目录 vs SSH 远端目录徽章区分、一键全开关与运行记录收起 */
@@ -1525,10 +1554,9 @@ body.is-ssh-workspace .folder-path-add-action .picker-button {
 .folder-path-item code { cursor: text; }
 .run-record-header-tools { display: flex; align-items: center; gap: 8px; }
 .run-record-collapse { min-height: 26px; padding: 0 6px; font-size: .75rem; white-space: nowrap; }
-.workspace-run-records.is-collapsed {
-  height: auto !important;
-  min-height: 0 !important;
-  grid-template-rows: auto !important;
+#workspace-run-records.is-collapsed {
+  height: auto;
+  grid-template-rows: auto;
   padding-block: 7px;
 }
 .workspace-run-records.is-collapsed .run-record-options,

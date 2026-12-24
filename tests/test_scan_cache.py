@@ -69,6 +69,45 @@ class ScanCacheTests(unittest.TestCase):
             self.assertEqual(scanner.calls, 2)
             self.assertEqual(len(fourth.archives), 2)
 
+    def test_stop_during_metadata_check_does_not_scan_or_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "测试"
+            target.mkdir()
+            token = CancellationToken()
+            cache = ScanCache(root / "history.db")
+            scanner = CountingScanner()
+            settings = AppSettings(target_path=target, extensions=(".zip",), password_file=root / "passwords.txt")
+            events = []
+
+            def stop(update):
+                events.append(update)
+                token.cancel()
+
+            result = scan_configured_targets(
+                settings, scanner, token, ArchiveScanProgress(stop, "扫描压缩包"), cache,
+            )
+            self.assertTrue(result.cancelled)
+            self.assertEqual(scanner.calls, 0)
+            self.assertEqual(events[0].stage, "正在检查目录变化")
+            self.assertEqual(cache.recent_history(), [])
+
+    def test_nested_folder_stays_tracked_after_sibling_refresh(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "测试"
+            nested = target / "甲" / "内层"
+            nested.mkdir(parents=True)
+            cache = ScanCache(root / "history.db")
+            settings = AppSettings(target_path=target, extensions=(".zip",), password_file=root / "passwords.txt")
+            scan_configured_targets(settings, scan_cache=cache)
+            (target / "乙").mkdir()
+            second = scan_configured_targets(settings, scan_cache=cache)
+            self.assertIn(target / "甲", second.skipped_dirs)
+            new = nested / "新增.zip"
+            new.touch()
+            self.assertEqual(scan_configured_targets(settings, scan_cache=cache).archives, (new,))
+
     def test_options_change_and_disabled_paths_invalidate_fingerprint(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

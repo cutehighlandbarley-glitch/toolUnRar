@@ -1272,6 +1272,38 @@ class LocalWebServerTests(unittest.TestCase):
         with self.assertRaises(HTTPError):
             self.request("/api/config", "POST", {"_progress_id": "c" * 32})
 
+    def test_preview_cache_checks_live_snapshot_and_refreshes_baseline(self) -> None:
+        from tool_unrar.scan_cache import ScanCache
+
+        def preview(name, **options):
+            return self.request("/api/file-analysis/scan", "POST",
+                                {"target_paths": [str(self.root / name)], **options})[2]
+
+        for name in ("甲", "乙"):
+            (self.root / name).mkdir()
+            (self.root / name / "数据.txt").write_bytes(b"cache")
+        first = preview("甲")
+        cached = preview("甲")
+        self.assertTrue(cached["cached"])
+        self.assertTrue(cached["cached_at"])
+        self.assertEqual(cached["scan_id"], first["scan_id"])
+        self.assertEqual(self.server.scan_cache.recent_history()[0]["item_count"], 1)
+        preview("乙")
+        renewed = preview("甲")
+        self.assertNotEqual(renewed["scan_id"], first["scan_id"])
+        self.assertFalse(renewed.get("cached"))
+        forced = preview("甲", force_rescan=True)
+        self.assertNotEqual(forced["scan_id"], renewed["scan_id"])
+        self.assertEqual(preview("甲")["scan_id"], forced["scan_id"])
+        self.server.scan_cache = ScanCache(self.server.scan_cache.path)
+        fresh = preview("甲")
+        self.assertNotEqual(fresh["scan_id"], forced["scan_id"])
+        for scan in (fresh, preview("甲")):
+            result = self.request("/api/file-analysis/hash", "POST", {
+                "scan_id": scan["scan_id"], "selected_ids": [scan["largest_files"][0]["id"]],
+            })[2]
+            self.assertEqual(result["failed"], 0)
+
     def test_file_analysis_and_hash_are_authorized_scoped_and_read_only(self) -> None:
         import hashlib
 

@@ -408,6 +408,13 @@ class LocalFileTools:
         self._scans: Dict[str, Dict[str, object]] = {}
         self._lock = threading.RLock()
 
+    _SCAN_TTL = 1800
+
+    def can_reuse_scan(self, scan_id: str) -> bool:
+        with self._lock:
+            scan = self._scans.get(scan_id)
+            return scan is not None and time.monotonic() - scan["created"] < self._SCAN_TTL
+
     def _protected(self, path: Path) -> bool:
         protected = (*self._excluded, self._quarantine_provider().resolve())
         return any(path == item or item in path.parents for item in protected) or any(item.name in (".git", ".hg", ".svn") for item in (path, *path.parents))
@@ -528,7 +535,7 @@ class LocalFileTools:
         scan_id = uuid.uuid4().hex
         snapshot = {"scan_id": scan_id, "mode": mode, "candidates": candidates, "groups": groups, "warnings": warnings[:50], "truncated": truncated, "created": time.monotonic(), "disabled_target_paths": [str(path) for path in disabled]}
         with self._lock:
-            self._scans = {key: value for key, value in self._scans.items() if time.monotonic() - value["created"] < 1800}
+            self._scans = {key: value for key, value in self._scans.items() if time.monotonic() - value["created"] < self._SCAN_TTL}
             self._scans[scan_id] = snapshot
             while len(self._scans) > 10:
                 self._scans.pop(next(iter(self._scans)))
@@ -537,7 +544,7 @@ class LocalFileTools:
     def apply(self, data: Mapping[str, object]) -> Dict[str, object]:
         with self._lock:
             scan = self._scans.pop(str(data.get("scan_id", "")), None)
-            if scan is None or time.monotonic() - scan["created"] > 1800:
+            if scan is None or time.monotonic() - scan["created"] >= self._SCAN_TTL:
                 raise ValueError("预览已失效，请重新扫描")
             ids = data.get("selected_ids", [])
             if not isinstance(ids, list) or not ids or len(ids) > MAX_ACTIONS:

@@ -8,6 +8,7 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 from tool_unrar.backups import LocalBackups
 from tool_unrar.config import load_settings, save_settings, settings_from_mapping
@@ -29,6 +30,19 @@ class SettingsFileTests(unittest.TestCase):
         self.password_file.write_text("测试密码本\n", encoding="utf-8")
         extraction = settings_from_mapping({"password_file": "passwords.txt"}, self.root)
         save_settings(extraction, self.config.path)
+
+    def test_settings_read_retries_only_short_windows_sharing_conflicts(self):
+        with patch("tool_unrar.settings_file.os.name", "nt"), patch("tool_unrar.settings_file.time.sleep"):
+            with patch.object(Path, "read_text", side_effect=[PermissionError(), '{"interface": {"compact": true}}']):
+                self.assertTrue(self.config.read()["interface"]["compact"])
+            with patch.object(Path, "read_text", side_effect=PermissionError()) as read:
+                with self.assertRaises(PermissionError):
+                    self.config.read()
+                self.assertEqual(read.call_count, 5)
+            with patch.object(Path, "read_text", return_value="{") as read:
+                with self.assertRaises(json.JSONDecodeError):
+                    self.config.read()
+                read.assert_called_once()
 
     def test_legacy_connection_and_database_settings_migrate_in_place(self):
         hosts = {"hosts": [{"id": "test-nas", "name": "测试主机", "address": "nas.example.invalid",

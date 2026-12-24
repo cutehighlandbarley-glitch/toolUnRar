@@ -445,7 +445,7 @@ class DownloadJunkAnalyzer:
                 details = ["相同内容：{0}".format(item.path) for item in group[:5]]
                 if len(group) > 5:
                     details.append("另有 {0} 个相同内容文件".format(len(group) - 5))
-                details.append("仅说明内容频繁重复，可能是正常公共文件，不会自动勾选或学习。")
+                details.append("重复内容也可能是正常公共文件。请核对后取消勾选要保留的项目。")
                 for item in group:
                     result.record(item, "repeated_file", "相同内容出现在 {0} 个文件夹，共 {1} 份；已核对 SHA-256".format(folder_count, len(group)), details, digest)
         if budget_exhausted:

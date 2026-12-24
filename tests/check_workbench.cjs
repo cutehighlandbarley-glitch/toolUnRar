@@ -45,9 +45,9 @@ async function main() {
     await page.waitForFunction(() => applicationStarted && loadedFeatures.has("extract") && workbench.queue !== null);
     await expandSecondaryPanels(page);
     await page.evaluate(() => switchFeature("tools"));
-    await page.locator("#folder-tool-targets-add-input").fill(data.tools);
-    await page.locator("#folder-tool-targets-add-input").press("Enter");
-    await page.locator("#local-tools-mode").selectOption("duplicates");
+    await page.locator("#target-path-add-input").fill(data.tools);
+    await page.locator("#target-path-add-input").press("Enter");
+    await page.locator('[data-file-tool-tab="duplicates"]').click();
     await page.locator("#local-tools-scan").click();
     await page.waitForFunction(() => !workbench.busy && workbench.scan !== null);
     assert.equal(await page.locator(".duplicate-file-choice").count(), 2);
@@ -92,7 +92,7 @@ async function main() {
     await page.waitForFunction(() => document.querySelector("#local-history-list").textContent.includes("已撤销"));
     await closeWorkspaceTool(page);
     await page.locator('[data-workspace-pane-target="input"]').click();
-    await page.locator("#local-tools-mode").selectOption("rename");
+    await page.locator('[data-file-tool-tab="rename"]').click();
     assert.equal(await page.locator("#local-rename-fields").isVisible(), true);
     await page.locator("#local-rename-find").fill("广告_");
     await page.locator("#local-tools-scan").click();
@@ -102,7 +102,7 @@ async function main() {
     await page.waitForFunction(() => !workbench.busy && workbench.scan === null);
     assert.match(await page.locator("#local-tools-summary").textContent(), /完成 1 项/);
     await page.locator('[data-workspace-pane-target="input"]').click();
-    await page.locator("#local-tools-mode").selectOption("empty");
+    await page.locator('[data-file-tool-tab="empty"]').click();
     await page.locator("#local-tools-scan").click();
     await page.waitForFunction(() => workbench.scan?.mode === "empty" && !workbench.busy);
     assert.equal(await page.locator(".local-item-selected").count(), 1);
@@ -116,7 +116,7 @@ async function main() {
     assert.ok((await page.locator("#queue-list").textContent()).includes("已完成"));
     assert.equal(await page.locator("#queue-targets .folder-path-item").count(), 0);
     await openWorkspaceTool(page, "extraction-settings-panel");
-    await page.locator(".backup-section summary").click();
+    await page.locator('[data-settings-tab="backups"]').click();
     await page.locator("#backup-create").click();
     await page.waitForFunction(() => !workbench.backupBusy && workbench.backups?.backups.length === 1);
     const downloading = page.waitForEvent("download");

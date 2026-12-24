@@ -1,3 +1,40 @@
+// 工作台各组页签共享键盘、焦点和选中规则，动态增加的日志页签同样适用。
+const WorkspaceTabs = (() => {
+  function select(tabs, current) {
+    for (const tab of tabs) {
+      const selected = tab === current;
+      tab.classList.toggle("is-active", selected);
+      tab.setAttribute("aria-selected", String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+    }
+  }
+
+  function link(tab, panel) {
+    tab.id ||= panel.id + "-tab";
+    tab.setAttribute("aria-controls", panel.id);
+    panel.setAttribute("aria-labelledby", tab.id);
+    panel.setAttribute("role", "tabpanel");
+  }
+
+  document.addEventListener("keydown", (event) => {
+    const current = event.target.closest?.('[role="tab"]');
+    if (!current || event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
+    const group = current.closest('[role="tablist"]');
+    if (!group) return;
+    const tabs = [...group.querySelectorAll('[role="tab"]')].filter(tab => !tab.disabled && tab.getClientRects().length);
+    const index = tabs.indexOf(current);
+    if (index < 0) return;
+    const targets = { ArrowRight: (index + 1) % tabs.length, ArrowLeft: (index + tabs.length - 1) % tabs.length,
+      Home: 0, End: tabs.length - 1 };
+    const next = tabs[targets[event.key]];
+    if (!next) return;
+    event.preventDefault();
+    next.focus({ preventScroll: true });
+    next.click();
+  });
+  return { select, link };
+})();
+
 // 工作台复用原表单和进度节点，弹窗只改变展示位置。
 const WorkspaceLayout = (() => {
   let initialized = false;
@@ -22,6 +59,17 @@ const WorkspaceLayout = (() => {
   const pickerAnchor = document.createComment("目录浏览区原位置");
   let focusBeforeTools = null;
   let activeTool = null;
+  const settingsTabs = [...document.querySelectorAll("[data-settings-tab]")];
+  const settingsPanes = [...document.querySelectorAll("[data-settings-pane]")];
+
+  function activateSettingsTab(name) {
+    WorkspaceTabs.select(settingsTabs, settingsTabs.find(tab => tab.dataset.settingsTab === name));
+    for (const pane of settingsPanes) {
+      pane.hidden = pane.dataset.settingsPane !== name;
+      if (!pane.hidden && pane.tagName === "DETAILS") pane.open = true;
+    }
+    toolsDialog.querySelector(".workspace-tool-dialog-scroll").scrollTop = 0;
+  }
 
   function visibleChildren(node) {
     return [...node.children].filter((child) => child.getClientRects().length);
@@ -79,7 +127,7 @@ const WorkspaceLayout = (() => {
         const top = panel.getBoundingClientRect().top + (pane?.scrollTop || 0);
         const available = pane === resultContent ? pane.getBoundingClientRect().bottom - top : innerHeight - top - scrollY - 16;
         // 过矮窗口或主动展开详情时允许整页滚动，绝不把结果和按钮裁掉。
-        const minimumList = innerHeight <= 820 ? 200 : 220;
+        const minimumList = numeric(getComputedStyle(list), "minHeight") || 160;
         const height = `${Math.ceil(Math.max(available, measureControls(panel, list) + minimumList))}px`;
         if (panel.style.getPropertyValue("--workspace-panel-height") !== height) {
           panel.style.setProperty("--workspace-panel-height", height);
@@ -124,13 +172,13 @@ const WorkspaceLayout = (() => {
     netdisk.querySelector(".netdisk-task-summary").before(byId("netdisk-scan-progress"));
     const history = byId("extraction-history-panel");
     history.hidden = false;
-    WorkspaceRunRecords.addDetails("extract", "解压过程与逐文件结果", extract.querySelector(".live-log-section"), history);
-    WorkspaceRunRecords.addDetails("cleanup", "清理明细与恢复记录", logPanel, document.querySelector(".quarantine-management-logs"));
-    WorkspaceRunRecords.addDetails("netdisk", "转存明细与网页解析历史",
+    WorkspaceRunRecords.addDetails("extract", "解压明细", extract.querySelector(".live-log-section"), history);
+    WorkspaceRunRecords.addDetails("cleanup", "清理与恢复", logPanel, document.querySelector(".quarantine-management-logs"));
+    WorkspaceRunRecords.addDetails("netdisk", "转存与解析",
       netdisk.querySelector(".netdisk-record-heading"), byId("netdisk-refresh-history-button"), byId("netdisk-task-log"),
       ...netdisk.querySelectorAll(":scope > .netdisk-history"));
-    WorkspaceRunRecords.addDetails("tools", "文件整理明细与撤销", byId("local-history-list").closest("details"));
-    WorkspaceRunRecords.addDetails("monitor", "文件夹监控事件", document.querySelector(".monitor-events:has(#monitor-event-list)"));
+    WorkspaceRunRecords.addDetails("tools", "整理与撤销", byId("local-history-list").closest("details"));
+    WorkspaceRunRecords.addDetails("monitor", "监控事件", document.querySelector(".monitor-events:has(#monitor-event-list)"));
 
     document.querySelector(".netdisk-side-column").remove();
   }
@@ -352,8 +400,11 @@ const WorkspaceLayout = (() => {
     if (!element) return;
     const records = element.closest("[data-workspace-records]");
     const detailGroup = element.closest("[data-run-record-group]");
-    if (detailGroup?.hidden) {
-      switchFeature(detailGroup.dataset.runRecordGroup === "monitor" ? "extract" : detailGroup.dataset.runRecordGroup);
+    if (detailGroup) {
+      const name = detailGroup.dataset.runRecordGroup;
+      const feature = name === "monitor" ? "extract" : name;
+      if (activeFeatureName() !== feature) switchFeature(feature);
+      WorkspaceRunRecords.showDetails(name, { reload: false });
     } else if (records?.hidden) switchFeature(records.dataset.workspaceRecords);
     if (records) {
       selectFileToolForResult(element);
@@ -362,7 +413,11 @@ const WorkspaceLayout = (() => {
       showPane("results");
     } else if (element.closest(".feature-view")) showPane("input");
     const panel = element.closest("[data-workspace-tool]");
-    if (panel) showTool(panel);
+    if (panel) {
+      showTool(panel);
+      const pane = element.closest("[data-settings-pane]");
+      if (pane) activateSettingsTab(pane.dataset.settingsPane);
+    }
     else if (!toolsDialog.contains(element)) closeTools();
     for (let parent = element; parent; parent = parent.parentElement) {
       if (parent.tagName === "DETAILS") parent.open = true;
@@ -377,7 +432,7 @@ const WorkspaceLayout = (() => {
   function showPane(pane) {
     workspace.dataset.workspacePane = pane;
     for (const button of paneButtons) button.setAttribute("aria-pressed", String(button.dataset.workspacePaneTarget === pane));
-    if (pane === "results") WorkspaceRunRecords.refresh();
+    if (pane === "results") WorkspaceRunRecords.resumeVisible();
     refreshViewport();
   }
 
@@ -468,24 +523,12 @@ const WorkspaceLayout = (() => {
       });
     }
     prepareTools();
-    const settingsTabs = [...document.querySelectorAll("[data-settings-tab]")];
-    const settingsPanes = [...document.querySelectorAll("[data-settings-pane]")];
-    const activateSettingsTab = (name) => {
-      for (const tab of settingsTabs) {
-        const active = tab.dataset.settingsTab === name;
-        tab.classList.toggle("is-active", active);
-        tab.setAttribute("aria-selected", String(active));
-        tab.tabIndex = active ? 0 : -1;
-      }
-      for (const pane of settingsPanes) {
-        const active = pane.dataset.settingsPane === name;
-        pane.hidden = !active;
-        if (active && pane.tagName === "DETAILS") pane.open = true;
-      }
-      const scrollBox = toolsDialog.querySelector(".workspace-tool-dialog-scroll");
-      if (scrollBox) scrollBox.scrollTop = 0;
-    };
-    settingsTabs.forEach((tab) => tab.addEventListener("click", () => activateSettingsTab(tab.dataset.settingsTab)));
+    for (const tab of settingsTabs) {
+      const pane = settingsPanes.find(item => item.dataset.settingsPane === tab.dataset.settingsTab);
+      pane.id ||= "settings-" + tab.dataset.settingsTab;
+      WorkspaceTabs.link(tab, pane);
+      tab.addEventListener("click", () => activateSettingsTab(tab.dataset.settingsTab));
+    }
     updateToolsTrigger(document.body.dataset.activeFeature || "extract");
     arrangeRecords();
     placeCompactActions();

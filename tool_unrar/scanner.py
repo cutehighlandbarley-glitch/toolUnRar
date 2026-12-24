@@ -21,6 +21,7 @@ class ScanResult:
     cached: bool = False
     skipped_dirs: Tuple[Path, ...] = ()
     cached_dir_count: int = 0
+    cached_at: str = ""
 
 
 class ArchiveScanProgress:
@@ -55,6 +56,13 @@ class ArchiveScanProgress:
         if archive is not None:
             self._archives.add(self.archive_key(archive))
         self.visit(path)
+
+    def checking_tree(self, path: Path, count: int) -> None:
+        """目录检查单独显示，避免把预检数量重复计入实际扫描。"""
+
+        self.publish(ArchiveScanUpdate(
+            "正在检查目录变化", str(path), count, 0, round(time.monotonic() - self._started, 1), self.initial,
+        ))
 
     def finish(self) -> None:
         self.visit(self._path, force=True)
@@ -145,19 +153,16 @@ class ArchiveScanner:
 
             # 无变更目录树直接跳过（仅需校验目录 mtime，不遍历内部文件）
             if subtree_cache is not None and not follow_symlinks:
-                cached_archives = subtree_cache.check(directory_path)
-                if cached_archives is not None:
+                cached = subtree_cache.check(directory_path, (lambda: cancellation.is_cancelled) if cancellation else None)
+                if cached is not None:
+                    mtimes, cached_archives = cached
                     skipped_dirs.append(directory_path)
                     archives.extend(cached_archives)
                     if progress is not None:
                         for item in cached_archives:
                             progress.checked(item, item, count=0)
                         progress.visit(directory_path)
-                    try:
-                        dir_mtime = os.lstat(directory_path).st_mtime_ns
-                    except OSError:
-                        dir_mtime = 0
-                    return True, {str(directory_path): dir_mtime}, list(cached_archives)
+                    return True, mtimes, list(cached_archives)
 
             if progress is not None:
                 progress.visit(directory_path)
@@ -165,7 +170,12 @@ class ArchiveScanner:
             try:
                 dir_mtime_ns = os.lstat(directory_path).st_mtime_ns
                 with os.scandir(directory_path) as it:
-                    entries = list(it)
+                    entries = []
+                    for entry in it:
+                        if cancellation is not None and cancellation.is_cancelled:
+                            cancelled = True
+                            return False, {}, []
+                        entries.append(entry)
             except OSError as error:
                 warnings.append("无法扫描 {0}：{1}".format(error.filename or directory_path, error.strerror))
                 return False, {}, []
@@ -173,6 +183,9 @@ class ArchiveScanner:
             sub_dirs: List[Path] = []
             file_entries: List[Path] = []
             for entry in entries:
+                if cancellation is not None and cancellation.is_cancelled:
+                    cancelled = True
+                    return False, {}, []
                 entry_path = Path(entry.path)
                 try:
                     is_dir = entry.is_dir(follow_symlinks=follow_symlinks)

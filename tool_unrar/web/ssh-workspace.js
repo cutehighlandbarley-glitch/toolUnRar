@@ -50,7 +50,7 @@ window.SshWorkspace = (() => {
       if (stateNode && !input?.value) stateNode.textContent = editor.dataset.folderNote;
     } else {
       editor.dataset.folderScope = "local";
-      editor.dataset.folderNote = "当前为本机目录，批量解压、垃圾清理和文件工具共用；与 SSH 远端目录完全独立。";
+      editor.dataset.folderNote = "解压、清理和文件工具共用目录与开关，修改后自动保存。";
       if (label) label.textContent = "任务目录（全局共享）";
       if (input) input.placeholder = "输入或粘贴本机文件夹路径（支持多行），回车添加";
       if (picker) picker.textContent = "浏览本机目录";

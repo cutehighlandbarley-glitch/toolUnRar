@@ -158,31 +158,16 @@ const fileToolTabButtons = [...document.querySelectorAll("[data-file-tool-tab]")
 let batchToolMode = "duplicates";
 
 function syncFileToolTabs() {
-  const value = fileToolSelector.value;
-  for (const tab of fileToolTabButtons) {
-    const active = tab.dataset.fileToolTab === value;
-    tab.classList.toggle("is-active", active);
-    tab.setAttribute("aria-selected", String(active));
-    tab.tabIndex = active ? 0 : -1;
-  }
+  WorkspaceTabs.select(fileToolTabButtons, fileToolTabButtons.find(tab => tab.dataset.fileToolTab === fileToolSelector.value));
 }
 
-fileToolTabButtons.forEach((tab, index) => {
+for (const tab of fileToolTabButtons) {
   tab.addEventListener("click", () => {
     if (fileToolSelector.disabled || fileToolSelector.value === tab.dataset.fileToolTab) return;
     fileToolSelector.value = tab.dataset.fileToolTab;
     fileToolSelector.dispatchEvent(new Event("change"));
   });
-  tab.addEventListener("keydown", (event) => {
-    let next = -1;
-    if (event.key === "ArrowRight") next = (index + 1) % fileToolTabButtons.length;
-    else if (event.key === "ArrowLeft") next = (index - 1 + fileToolTabButtons.length) % fileToolTabButtons.length;
-    if (next < 0) return;
-    event.preventDefault();
-    fileToolTabButtons[next].focus();
-    fileToolTabButtons[next].click();
-  });
-});
+}
 
 function fileToolGroup(mode = fileToolSelector.value) {
   return ["flatten", "analysis"].includes(mode) ? mode : "batch";
@@ -341,7 +326,7 @@ workbenchNode("local-tools-select-all").addEventListener("click", () => {
   });
   updateWorkbenchTools();
 });
-async function scanLocalTools(resumeId = "") {
+async function scanLocalTools(resumeId = "", force = false) {
   if (workbench.busy) return;
   if (!resumeId) {
     try { folderEditors.tools.commitDraft(); folderEditors.tools.requireActive(); } catch (error) { toast(error.message, "error"); return; }
@@ -355,7 +340,7 @@ async function scanLocalTools(resumeId = "") {
   try {
     if (!resumeId) await flushSharedFolderSave();
     workbench.scan = await runWorkspaceOperation("/api/local-tools/scan", "local-tools-progress", resumeId,
-      resumeId ? null : readLocalToolSettings());
+      resumeId ? null : { ...readLocalToolSettings(), force_rescan: force }, null, () => scanLocalTools("", true));
     if (resumeId) {
       batchToolMode = workbench.scan.mode;
       if (fileToolGroup() === "batch") selectFileToolForResult(workbenchNode("batch-tools-panel"));

@@ -55,7 +55,7 @@ async function main() {
       for (const feature of ["extract", "cleanup", "netdisk", "tools"]) {
         await page.evaluate(async (name) => { switchFeature(name); await ensureFeatureLoaded(name); scrollTo(0, 0); }, feature);
         await page.waitForFunction(() => getComputedStyle(document.querySelector(".feature-view.is-active")).opacity === "1");
-        const expected = { extract: ["#start-button", "#target-path-add-input"], cleanup: ["#scan-cleanup-button", "#cleanup-target-paths-add-input"], netdisk: ["#netdisk-scan-button", "#netdisk-source-url"], tools: ["#folder-tool-scan", "#folder-tool-targets-add-input"] }[feature];
+        const expected = { extract: ["#start-button", "#target-path-add-input"], cleanup: ["#scan-cleanup-button", "#target-path-add-input"], netdisk: ["#netdisk-scan-button", "#netdisk-source-url"], tools: ["#folder-tool-scan", "#target-path-add-input"] }[feature];
         for (const selector of expected) {
           assert.equal(await page.locator(selector).isVisible(), true);
           const rect = await page.locator(selector).boundingBox();

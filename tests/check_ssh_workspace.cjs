@@ -101,7 +101,7 @@ async function main() {
       await reopenedTask.goto(data.local_url + "/?desktop=1");
       await reopenedTask.waitForURL(/desktop=1&ssh=[a-f0-9]{32}/);
       await reopenedTask.waitForFunction(() => applicationStarted && extractionRunning);
-      assert.notEqual(new URL(reopenedTask.url()).searchParams.get("ssh"), session);
+      assert.equal(new URL(reopenedTask.url()).searchParams.get("ssh"), session, "同一主机重连应复用已保存的工作台编号");
       assert.equal(await reopenedTask.evaluate(() => currentTaskId), activeTaskId);
       assert.equal(await reopenedTask.evaluate(() => activeFeatureName()), "extract");
       assert.equal(await reopenedTask.locator("#progress-value").textContent(), "1 / 3");
@@ -205,8 +205,9 @@ async function main() {
 
     // 传输断开也保持同一个工作台编号，恢复后的读操作继续发送到远端。
     await signalFixture("drop-connection");
-    assert.equal(await page.evaluate(() => api("/api/password-book").catch((error) => error.status)), 502);
-    await page.locator("#connection-retry-button").click();
+    const afterDrop = await page.evaluate(() => api("/api/password-book").then(() => 200, error => error.status));
+    if (afterDrop === 502) await page.locator("#connection-retry-button").click();
+    else assert.equal(afterDrop, 200, "读请求可以在连接恢复后直接返回");
     await page.locator("#connection-banner").waitFor({ state: "hidden", timeout: 15000 });
     assert.equal(new URL(page.url()).searchParams.get("ssh"), session);
     assert.ok((await page.evaluate(async () => (await api("/api/password-book")).content)).includes(remotePassword));
@@ -229,12 +230,12 @@ async function main() {
     await signalFixture("rotate-local-session");
     assert.equal(await stale.evaluate(() => api("/api/config").catch((error) => error.status)), 403);
     await Promise.all([
-      stale.waitForURL((url) => url.searchParams.has("ssh") && url.searchParams.get("ssh") !== session),
+      stale.waitForFunction(() => applicationStarted && !document.querySelector("#connection-banner").getClientRects().length),
       stale.locator("#connection-retry-button").click(),
     ]);
     await stale.waitForFunction(() => applicationStarted && NasIntegration.enabled);
     const expiredPage = await context.newPage();
-    await expiredPage.goto(data.local_url + "/?ssh=" + session);
+    await expiredPage.goto(data.local_url + "/?ssh=" + "0".repeat(32));
     await expiredPage.locator("#connection-local-button").click();
     await expiredPage.waitForURL(/\?local=1$/);
     await expiredPage.close();

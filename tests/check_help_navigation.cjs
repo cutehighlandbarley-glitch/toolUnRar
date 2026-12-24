@@ -36,7 +36,7 @@ async function main() {
     const before = await page.evaluate(() => readSettings());
     const icon = page.locator("#workspace-navigation > summary");
     assert.equal(await icon.getAttribute("aria-label"), "使用提示与快捷定位");
-    assert.equal((await icon.textContent()).trim(), "!");
+    assert.equal((await icon.textContent()).trim(), "?");
     assert.equal(await page.getByText("更多功能与快捷定位", { exact: true }).count(), 0);
     for (const desktop of [false, true]) {
       await page.evaluate((value) => document.body.classList.toggle("is-desktop", value), desktop);
@@ -86,7 +86,7 @@ async function main() {
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);
     assert.equal(dialogs, 0);
-    console.log("感叹号提示入口的桌面与网页尺寸、按需展开、正常文档流、键盘、定位、切换收起及无写入检查通过");
+    console.log("问号帮助入口的桌面与网页尺寸、按需展开、正常文档流、键盘、定位、切换收起及无写入检查通过");
   } finally {
     if (browser) await browser.close();
     if (fixture.exitCode === null) fixture.stdin.end("停止\n");

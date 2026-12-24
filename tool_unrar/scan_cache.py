@@ -7,17 +7,30 @@ import hashlib
 import json
 import os
 import sqlite3
+import time
 import uuid
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
-from typing import Any, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Mapping, Optional, Protocol, Sequence, Tuple
 
 from .path_selection import PathExclusions
+from .progress import report_progress
 
 
+class PreviewService(Protocol):
+    """预览服务负责维护快照，缓存只复用仍能执行的结果。"""
+
+    def scan(self, data: Mapping[str, Any]) -> dict: ...
+    def can_reuse_scan(self, scan_id: str) -> bool: ...
+
+
+FingerprintProgress = Callable[[Path, int], None]
+
+
+MAX_MEMORY_SCANS = 12
 MAX_CACHED_JSON_BYTES = 4 * 1024 * 1024
 MAX_FINGERPRINT_ENTRIES = 120_000
 
@@ -40,7 +53,7 @@ def _options_digest(options: Mapping[str, Any]) -> str:
 
 
 def _cache_key(kind: str, targets: Sequence[Path | str], options_hash: str) -> str:
-    canonical = sorted({_normalize_target_key(item) for item in targets if str(item).strip()})
+    canonical = list(dict.fromkeys(_normalize_target_key(item) for item in targets if str(item).strip()))
     raw = json.dumps({"kind": kind, "targets": canonical, "options": options_hash}, ensure_ascii=False).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()
 
@@ -52,12 +65,28 @@ def compute_tree_fingerprint(
     recursive: bool = True,
     follow_symlinks: bool = False,
     max_entries: int = MAX_FINGERPRINT_ENTRIES,
+    progress: FingerprintProgress | None = None,
+    cancelled: Callable[[], bool] | None = None,
 ) -> Tuple[str, int, bool]:
     """仅读取目录项元数据生成目录树指纹，不读取文件内容。"""
 
     hasher = hashlib.sha256()
     excluded = PathExclusions(tuple(Path(item) for item in disabled_paths))
     count = 0
+    last_report = -1.0
+
+    def interrupted(path: Path, checked: int) -> bool:
+        nonlocal last_report
+        if cancelled and cancelled():
+            return True
+        if progress is not None:
+            now = time.monotonic()
+            if now - last_report >= 0.3:
+                progress(path, checked)
+                last_report = now
+                return bool(cancelled and cancelled())
+        return False
+
     seen_targets: set[str] = set()
     normalized_targets = []
     for raw in targets:
@@ -75,23 +104,27 @@ def compute_tree_fingerprint(
         return "", 0, False
 
     for target_key, target in normalized_targets:
+        if interrupted(target, count):
+            return "", count, False
         if excluded.contains(target):
             continue
         try:
             root_stat = os.stat(target) if follow_symlinks else os.lstat(target)
         except OSError:
             return "", count, False
-        hasher.update(f"ROOT|{target_key}|{root_stat.st_mode}|{root_stat.st_size}|{root_stat.st_mtime_ns}\n".encode("utf-8", "surrogateescape"))
+        hasher.update(f"ROOT|{target_key}|{root_stat.st_dev}|{root_stat.st_ino}|{root_stat.st_mode}|{root_stat.st_size}|{root_stat.st_mtime_ns}\n".encode("utf-8", "surrogateescape"))
         count += 1
         if count > max_entries:
             return "", count, False
-        if not os.path.isdir(target):
+        if (not follow_symlinks and target.is_symlink()) or not os.path.isdir(target):
             continue
 
         visited_dirs: set[str] = set()
         stack: list[Tuple[Path, str]] = [(target, "")]
         while stack:
             current_dir, rel_prefix = stack.pop()
+            if interrupted(current_dir, count):
+                return "", count, False
             try:
                 dir_key = _normalize_target_key(current_dir)
             except OSError:
@@ -101,12 +134,19 @@ def compute_tree_fingerprint(
             visited_dirs.add(dir_key)
             try:
                 with os.scandir(current_dir) as entries:
-                    items = sorted(entries, key=lambda entry: entry.name.casefold())
+                    items = []
+                    for entry in entries:
+                        if interrupted(current_dir, count) or len(items) >= max_entries - count:
+                            return "", count, False
+                        items.append(entry)
+                    items.sort(key=lambda entry: entry.name)
             except OSError:
                 return "", count, False
             sub_dirs: list[Tuple[Path, str]] = []
             for entry in items:
                 entry_path = Path(entry.path)
+                if interrupted(entry_path, count):
+                    return "", count, False
                 if excluded.contains(entry_path):
                     continue
                 try:
@@ -114,18 +154,20 @@ def compute_tree_fingerprint(
                     if is_link and not follow_symlinks:
                         st = entry.stat(follow_symlinks=False)
                         rel = f"{rel_prefix}/{entry.name}" if rel_prefix else entry.name
-                        hasher.update(f"L|{rel}|{st.st_mtime_ns}|{st.st_size}\n".encode("utf-8", "surrogateescape"))
+                        hasher.update(f"L|{rel}|{st.st_dev}|{st.st_ino}|{st.st_ctime_ns}|{st.st_mtime_ns}|{st.st_size}\n".encode("utf-8", "surrogateescape"))
                         count += 1
                         if count > max_entries:
                             return "", count, False
                         continue
                     is_dir = entry.is_dir(follow_symlinks=follow_symlinks)
-                    st = entry.stat(follow_symlinks=follow_symlinks)
+                    # Windows 枚举返回的子目录修改时间可能滞后，直接取目录元数据以避免首次误判。
+                    st = (os.stat(entry.path, follow_symlinks=follow_symlinks)
+                          if os.name == "nt" and is_dir else entry.stat(follow_symlinks=follow_symlinks))
                 except OSError:
                     return "", count, False
                 rel = f"{rel_prefix}/{entry.name}" if rel_prefix else entry.name
                 kind_flag = "D" if is_dir else "F"
-                hasher.update(f"{kind_flag}|{rel}|{st.st_mtime_ns}|{st.st_size}\n".encode("utf-8", "surrogateescape"))
+                hasher.update(f"{kind_flag}|{rel}|{st.st_dev}|{st.st_ino}|{st.st_ctime_ns}|{st.st_mtime_ns}|{st.st_size}\n".encode("utf-8", "surrogateescape"))
                 count += 1
                 if count > max_entries:
                     return "", count, False
@@ -134,6 +176,8 @@ def compute_tree_fingerprint(
             for sub in reversed(sub_dirs):
                 stack.append(sub)
 
+    if progress is not None:
+        progress(target, count)
     return hasher.hexdigest(), count, True
 
 
@@ -212,6 +256,48 @@ class ScanCache:
             connection.close()
             raise
 
+    def preview(
+        self, kind: str, data: Mapping[str, Any], service: PreviewService,
+        *, context: Mapping[str, Any] | None = None,
+    ) -> dict:
+        """统一目录预览的缓存策略。过期、已消费或属于旧进程的编号都需要重新扫描。"""
+
+        targets = data.get("target_paths", [data.get("target_path", "")])
+        disabled = data.get("disabled_target_paths") or []
+        if (not isinstance(targets, list) or not 1 <= len(targets) <= 50
+                or not isinstance(disabled, list)
+                or any(not isinstance(p, str) or not p.strip() or "\x00" in p for p in targets + disabled)):
+            return service.scan(data)
+        paths = [Path(item.strip()) for item in targets]
+        if any(not path.is_absolute() or path.parent == path or path.is_symlink() for path in paths):
+            return service.scan(data)
+        options = {key: value for key, value in data.items()
+                   if key not in ("_progress_id", "force_rescan", "target_paths", "target_path")}
+        if context:
+            options["_extra"] = context
+
+        def valid(payload: Any) -> bool:
+            if not isinstance(payload, dict):
+                return False
+            if payload.get("total_count") == 0 and not payload.get("candidates") and not payload.get("groups"):
+                return True
+            return service.can_reuse_scan(payload.get("scan_id", ""))
+
+        hit, fingerprint, count, complete = self.lookup(
+            kind, paths, options, disabled_paths=disabled,
+            recursive=kind != "cleanup" or data.get("recursive") is not False,
+            accept=valid, force=data.get("force_rescan") is True,
+            progress=lambda path, checked: report_progress("正在检查目录变化", checked, path=path, unit="项"),
+        )
+        if hit is not None:
+            return {**hit.payload, "cached": True, "cached_at": hit.scanned_at,
+                    "message": "目录无变化，已复用上次扫描结果"}
+        result = service.scan(data)
+        if complete and not result.get("truncated") and not result.get("warnings"):
+            self.store(kind, paths, options, fingerprint, count, result,
+                       persist_payload=result.get("total_count") == 0)
+        return result
+
     def lookup(
         self,
         kind: str,
@@ -222,6 +308,10 @@ class ScanCache:
         recursive: bool = True,
         follow_symlinks: bool = False,
         allow_persisted: bool = True,
+        force: bool = False,
+        accept: Callable[[Any], bool] | None = None,
+        progress: FingerprintProgress | None = None,
+        cancelled: Callable[[], bool] | None = None,
     ) -> Tuple[Optional[CachedScanHit], str, int, bool]:
         """检查目录是否有变更；无变更时返回缓存命中与指纹信息。"""
 
@@ -230,8 +320,10 @@ class ScanCache:
             disabled_paths=disabled_paths,
             recursive=recursive,
             follow_symlinks=follow_symlinks,
+            progress=progress,
+            cancelled=cancelled,
         )
-        if not complete or not fingerprint:
+        if not complete or not fingerprint or (cancelled and cancelled()):
             return None, fingerprint, entry_count, False
 
         options_hash = _options_digest(options)
@@ -239,11 +331,17 @@ class ScanCache:
         now = _now()
 
         with self._lock:
+            if force:
+                self._memory.pop(key, None)
+                return None, fingerprint, entry_count, True
             mem = self._memory.get(key)
             if mem is not None and mem[0] == fingerprint and mem[1] == options_hash:
+                if accept and not accept(mem[3]):
+                    self._memory.pop(key, None)
+                    return None, fingerprint, entry_count, True
                 scanned_at = mem[2]
                 payload = copy.deepcopy(mem[3])
-                hit_count = self._record_hit_locked(key, kind, targets, fingerprint, scanned_at, now)
+                hit_count = self._record_hit_locked(key, kind, targets, fingerprint, scanned_at, now, _payload_item_count(payload))
                 return CachedScanHit(payload, scanned_at, hit_count, True, fingerprint), fingerprint, entry_count, True
 
             if not allow_persisted:
@@ -258,6 +356,8 @@ class ScanCache:
                     if row is None or row["tree_fingerprint"] != fingerprint or row["options_hash"] != options_hash:
                         return None, fingerprint, entry_count, True
                     payload = json.loads(row["payload"])
+                    if accept and not accept(payload):
+                        return None, fingerprint, entry_count, True
                     hit_count = int(row["hit_count"]) + 1
                     connection.execute(
                         "UPDATE scan_cache SET hit_count = ?, last_hit_at = ? WHERE cache_key = ?",
@@ -287,6 +387,7 @@ class ScanCache:
         fingerprint: str,
         scanned_at: str,
         now: str,
+        count: int,
     ) -> int:
         hit_count = 1
         try:
@@ -299,12 +400,13 @@ class ScanCache:
                         (hit_count, now, key),
                     )
                 connection.execute(
-                    "INSERT INTO scan_history (id, kind, targets, tree_fingerprint, cached, item_count, scanned_at, message) VALUES (?, ?, ?, ?, 1, 0, ?, ?)",
+                    "INSERT INTO scan_history (id, kind, targets, tree_fingerprint, cached, item_count, scanned_at, message) VALUES (?, ?, ?, ?, 1, ?, ?, ?)",
                     (
                         uuid.uuid4().hex,
                         kind,
                         json.dumps([str(t) for t in targets[:20]], ensure_ascii=False),
                         fingerprint,
+                        count,
                         now,
                         f"目录无变更，复用 {scanned_at[:19].replace('T', ' ')} 的扫描结果",
                     ),
@@ -335,13 +437,18 @@ class ScanCache:
         count_value = _payload_item_count(payload) if item_count is None else int(item_count)
 
         with self._lock:
+            self._memory.pop(key, None)
+            while len(self._memory) >= MAX_MEMORY_SCANS:
+                self._memory.pop(next(iter(self._memory)))
             self._memory[key] = (tree_fingerprint, options_hash, now, copy.deepcopy(payload), kind)
             try:
                 encoded = json.dumps(payload, ensure_ascii=False) if persist_payload else ""
                 if len(encoded.encode("utf-8")) > MAX_CACHED_JSON_BYTES:
                     encoded = ""
                 with closing(self._connect()) as connection, connection:
-                    if encoded:
+                    if not encoded:
+                        connection.execute("DELETE FROM scan_cache WHERE cache_key = ?", (key,))
+                    else:
                         connection.execute(
                             """INSERT INTO scan_cache
                                (cache_key, kind, targets, options_hash, tree_fingerprint, entry_count, payload, scanned_at, hit_count, last_hit_at)
@@ -512,7 +619,9 @@ class SubtreeCacheSession:
         self._cached = cached_entries
         self._pending: list[tuple[str, str, int, dict[str, int], tuple[str, ...]]] = []
 
-    def check(self, directory: Path) -> Optional[Tuple[Path, ...]]:
+    def check(
+        self, directory: Path, cancelled: Callable[[], bool] | None = None,
+    ) -> tuple[dict[str, int], tuple[Path, ...]] | None:
         """若该目录及其所有已知子目录的 mtime 均未变化，则返回缓存压缩包列表。"""
 
         key = _normalize_target_key(directory)
@@ -524,14 +633,15 @@ class SubtreeCacheSession:
             if os.lstat(directory).st_mtime_ns != expected_mtime:
                 return None
             for sub_path, sub_mtime in subdir_mtimes.items():
-                if os.lstat(sub_path).st_mtime_ns != sub_mtime:
+                if (cancelled and cancelled()) or os.lstat(sub_path).st_mtime_ns != sub_mtime:
                     return None
         except OSError:
             return None
         resolved_archives = tuple(Path(item) for item in cached_archives)
-        if any(not path.exists() for path in resolved_archives):
+        if any((cancelled and cancelled()) or not path.exists() for path in resolved_archives):
             return None
-        return resolved_archives
+        # 父目录重新建基线时必须继承整个子树，避免下次漏掉孙目录中的新增文件。
+        return {str(directory): expected_mtime, **subdir_mtimes}, resolved_archives
 
     def record_completed(
         self,

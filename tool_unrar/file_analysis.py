@@ -85,6 +85,16 @@ class FileAnalysisService:
             raise ValueError("请至少添加并启用一个可分析的文件夹")
         return tuple(path for path in targets if not any(parent != path and parent in path.parents for parent in targets))
 
+    def _current_snapshot(self, scan_id: str) -> dict | None:
+        with self._snapshot_lock:
+            snapshot = self._snapshot
+            if snapshot is None or snapshot["id"] != scan_id or time.monotonic() - snapshot["created"] > ANALYSIS_TTL:
+                return None
+            return snapshot
+
+    def can_reuse_scan(self, scan_id: str) -> bool:
+        return not self._operation.locked() and self._current_snapshot(scan_id) is not None
+
     def scan(self, data: Mapping) -> dict:
         if not self._operation.acquire(blocking=False):
             raise ValueError("已有空间分析或文件校验正在进行")
@@ -209,10 +219,9 @@ class FileAnalysisService:
             self._operation.release()
 
     def _hash_files(self, data: Mapping) -> dict:
-        with self._snapshot_lock:
-            snapshot = self._snapshot
-            if snapshot is None or snapshot["id"] != data.get("scan_id") or time.monotonic() - snapshot["created"] > ANALYSIS_TTL:
-                raise ValueError("空间分析结果已失效，请重新分析目录")
+        snapshot = self._current_snapshot(data.get("scan_id"))
+        if snapshot is None:
+            raise ValueError("空间分析结果已失效，请重新分析目录")
         ids = data.get("selected_ids")
         if not isinstance(ids, list) or not 1 <= len(ids) <= MAX_HASH_FILES or any(not isinstance(item, str) or item not in snapshot["files"] for item in ids):
             raise ValueError("请选择本次分析中的 1～20 个文件进行校验")

@@ -32,7 +32,7 @@ async function main() {
     page.on("request", (request) => { if (request.method() === "POST" && new URL(request.url()).pathname !== "/api/workspace-settings") writes.push(new URL(request.url()).pathname); });
     await page.goto(data.url);
     await page.waitForFunction(() => applicationStarted);
-    assert.equal(await page.locator("#workspace-location").innerText(), "本机");
+    assert.equal(await page.locator("#workspace-location").innerText(), "本机模式");
     const before = await page.evaluate(async () => {
       for (const name of ["netdisk", "tools", "extract"]) { switchFeature(name); await ensureFeatureLoaded(name); }
       const folders = ["E:\\测试下载", "F:\\测试下载\\较长的目录名称 [275P 1.11GB]"];

@@ -6,6 +6,7 @@ import os
 import re
 from collections import deque
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path, PurePath
 from typing import Callable, Deque, Dict, List, Optional, Sequence, Tuple
 
@@ -60,6 +61,7 @@ def scan_configured_targets(
         raise ValueError("请至少添加并启用一个待扫描路径")
 
     cache_options = {
+        "cache_format": 2,
         "extensions": [ext.casefold() for ext in settings.extensions],
         "excluded_extensions": [ext.casefold() for ext in settings.excluded_extensions],
         "include_extensionless_files": bool(settings.include_extensionless_files),
@@ -78,11 +80,14 @@ def scan_configured_targets(
             disabled_paths=settings.disabled_target_paths,
             recursive=settings.recursive,
             follow_symlinks=settings.follow_symlinks,
-            allow_persisted=True,
+            progress=progress.checking_tree if progress else None,
+            cancelled=(lambda: cancellation.is_cancelled) if cancellation else None,
         )
+        if cancellation and cancellation.is_cancelled:
+            return ScanResult((), cancelled=True)
         if hit is not None and isinstance(hit.payload, dict):
             cached_archives = tuple(Path(item) for item in hit.payload.get("archives", ()))
-            if all(path.exists() for path in cached_archives):
+            if all(not (cancellation and cancellation.is_cancelled) and path.exists() for path in cached_archives):
                 if progress is not None:
                     for archive in cached_archives:
                         progress.checked(archive, archive, count=0)
@@ -91,12 +96,14 @@ def scan_configured_targets(
                     cached_archives,
                     tuple(str(w) for w in hit.payload.get("warnings", ())),
                     cached=True,
+                    cached_at=hit.scanned_at,
                 )
 
     active_scanner = scanner or ArchiveScanner()
     subtree_session = (
         scan_cache.open_subtree_session("extract", cache_options)
-        if scan_cache is not None and not settings.follow_symlinks
+        # 无后缀识别依赖内容，原地改写文件时目录时间可能不变。
+        if scan_cache is not None and not settings.follow_symlinks and not settings.include_extensionless_files
         else None
     )
     archives: List[Path] = []
@@ -154,7 +161,7 @@ def scan_configured_targets(
                 cached_dir_count=cached_dir_count,
             )
 
-    if scan_cache is not None and complete and fingerprint:
+    if scan_cache is not None and complete and fingerprint and not warnings:
         scan_cache.store(
             "extract",
             targets,
@@ -269,7 +276,11 @@ class BatchExtractionService:
 
         total = len(scan_result.archives)
         if scan_result.cached:
-            scan_message = "目录无变更，跳过重复扫描，复用上次结果（找到 {0} 个压缩包）".format(total)
+            try:
+                stamp = datetime.fromisoformat(scan_result.cached_at).astimezone().strftime("%m-%d %H:%M")
+            except (ValueError, TypeError, OverflowError, OSError):
+                stamp = "上次"
+            scan_message = f"目录无变更，复用{stamp}的扫描结果，找到 {total} 个压缩包"
         elif scan_result.skipped_dirs:
             scan_message = "找到 {0} 个压缩包（已跳过 {1} 个无变更目录树）".format(total, len(scan_result.skipped_dirs))
         else:

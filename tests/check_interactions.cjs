@@ -47,7 +47,7 @@ async function main() {
         if (key === "queue") WorkspaceLayout.reveal(document.getElementById("queue-title"));
         folderEditors[key].setValues([target], [target]);
       }, { key, view, target: data.target });
-      const editorId = { extract: "target-path-editor", cleanup: "cleanup-target-paths-editor", tools: "folder-tool-targets-editor", queue: "queue-targets-editor" }[key];
+      const editorId = { extract: "target-path-editor", cleanup: "target-path-editor", tools: "target-path-editor", queue: "queue-targets-editor" }[key];
       await page.locator(`#${editorId}`).getByRole("button", { name: `复制路径 ${data.target}`, exact: true }).click();
       assert.equal(await page.evaluate(() => testClipboard.at(-1)), data.target);
       assert.equal(await page.evaluate((name) => folderEditors[name].disabledValues.length, key), 1);
@@ -55,20 +55,21 @@ async function main() {
 
     await page.evaluate(() => { switchFeature("cleanup"); folderEditors.cleanup.setValues([]); });
     await page.locator("#scan-cleanup-button").click();
-    assert.equal(await page.evaluate(() => document.activeElement.id), "cleanup-target-paths-add-input");
-    assert.match(await page.locator("#cleanup-target-paths-state").textContent(), /先输入或浏览/);
+    assert.equal(await page.evaluate(() => document.activeElement.id), "target-path-add-input");
+    assert.match(await page.locator("#target-path-state").textContent(), /先输入或浏览/);
     assert.equal(posts.filter((url) => url === "/api/cleanup/scan").length, 0);
-    await page.locator("#cleanup-target-paths-add-input").fill(data.target);
+    await page.locator("#target-path-add-input").fill(data.target);
     await page.locator("#scan-cleanup-button").click();
     await page.locator(".cleanup-candidate-checkbox").first().waitFor();
-    await mode.selectOption("extract");
+    await tablist.getByRole("tab", { name: "批量解压" }).click();
     assert.equal(await page.locator("#workspace-records #task-title").isVisible(), true);
     assert.equal(await page.locator("#workspace-records #cleanup-results-title").isVisible(), false);
     await page.waitForFunction(() => !cleanupBusy && cleanupScanId);
-    await mode.selectOption("cleanup");
+    await tablist.getByRole("tab", { name: "垃圾清理" }).click();
     assert.equal(await page.locator("#workspace-records #cleanup-results-title").isVisible(), true);
     await page.locator("#run-record-list").getByText("扫描垃圾文件", { exact: true }).waitFor();
 
+    await page.locator("#clear-cleanup-selection-button").click();
     const search = page.locator("#cleanup-result-search");
     const visible = page.locator("#cleanup-candidate-list .candidate-item:visible");
     const selected = page.locator(".cleanup-candidate-checkbox:checked");
@@ -141,7 +142,7 @@ async function main() {
       if (width < 960) await page.locator('[data-workspace-pane-target="results"]').click();
       await page.locator(".result-explorer").screenshot({ path: path.join(output, `interaction-results-${width}.png`) });
       if (width < 960) await page.locator('[data-workspace-pane-target="input"]').click();
-      await page.locator("#cleanup-target-paths-editor").screenshot({ path: path.join(output, `interaction-folders-${width}.png`) });
+      await page.locator("#target-path-editor").screenshot({ path: path.join(output, `interaction-folders-${width}.png`) });
     }
     await page.getByRole("switch", { name: `启用路径 ${data.target}`, exact: true }).setChecked(false);
     assert.equal(await page.locator("#cleanup-candidate-list .candidate-item").count(), 0);

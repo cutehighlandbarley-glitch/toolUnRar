@@ -27,7 +27,7 @@ async function main() {
     await page.waitForFunction(() => applicationStarted);
     await page.evaluate(async () => { switchFeature("cleanup"); await ensureFeatureLoaded("cleanup"); });
     await expandSecondaryPanels(page);
-    await page.locator("#cleanup-target-paths-add-input").fill(data.target);
+    await page.locator("#target-path-add-input").fill(data.target);
     await page.locator("#scan-cleanup-button").click();
     const panel = page.locator("#cleanup-progress");
     await page.waitForFunction(() => document.querySelector("#cleanup-progress .operation-progress-stage")?.textContent === "测试：盘点目录");
@@ -41,7 +41,8 @@ async function main() {
     await page.waitForFunction(() => !cleanupBusy && cleanupScanId);
     assert.equal(await panel.getAttribute("data-state"), "completed");
     assert.equal(mutations.filter((url) => url === "/api/cleanup/scan").length, 1);
-    assert.equal(await page.locator(".cleanup-candidate-checkbox:checked").count(), 0);
+    assert.equal(await page.locator(".cleanup-candidate-checkbox:checked").count(), await page.locator(".cleanup-candidate-checkbox").count());
+    await page.locator("#clear-cleanup-selection-button").click();
 
     // 服务已经完成操作后丢弃响应，页面必须只读取原结果，不能再次清理。
     await page.route("**/api/cleanup/clean", async (route) => { await route.fetch(); await route.abort("failed"); });
@@ -96,7 +97,7 @@ async function main() {
     });
     await page.waitForRequest((request) => request.url().includes("/api/run-records?scope=cleanup&"));
     await page.locator('[data-workspace-tab="tools"]').click();
-    await page.locator("#local-tools-mode").selectOption("analysis");
+    await page.locator('[data-file-tool-tab="analysis"]').click();
     await recordList.getByText("分析目录空间", { exact: true }).waitFor();
     const previousResponse = page.waitForResponse((response) => response.url().includes("/api/run-records?scope=cleanup&"));
     releaseCleanup();
@@ -116,9 +117,12 @@ async function main() {
     await recordList.getByText("清理选中项", { exact: true }).waitFor();
     assert.equal(await page.locator("#workspace-run-records").evaluate((element) => element.scrollWidth <= element.clientWidth + 1), true);
     assert.ok((await page.locator("#workspace-run-records").boundingBox()).height >= 190, "有记录时窄屏也应保留足够阅读空间");
-    await page.locator("#run-record-details > summary").click();
+    assert.ok(await recordList.evaluate(list => [...list.children].filter(row =>
+      row.getBoundingClientRect().bottom <= list.getBoundingClientRect().bottom + 1).length >= 2), "窄屏至少完整显示两条记录");
+    await page.locator('[data-run-record-tab="summary"]').press("ArrowRight");
     assert.ok((await page.locator("#run-record-details").boundingBox()).height > 100, "展开后为历史明细让出空间");
-    await page.locator("#run-record-details > summary").click();
+    await page.locator('[data-run-record-tab="cleanup"]').press("Home");
+    await recordList.waitFor();
     await page.locator("#workspace-records").screenshot({ path: path.join(root, "build/ui-check/task-results-360.png") });
     assert.deepEqual(errors, []);
     console.log("实时进度、未知总量、有界阶段百分比、只读轮询、断线结果恢复、清理只执行一次及四种尺寸检查通过");

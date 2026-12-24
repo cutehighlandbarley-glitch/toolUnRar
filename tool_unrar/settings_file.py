@@ -26,10 +26,18 @@ PRIVATE_SECTIONS = frozenset(("ssh", "website_accounts", "website_credentials"))
 
 
 def read_json(path: Path) -> dict[str, Any]:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except FileNotFoundError:
-        return {}
+    # Windows 在其他进程原子替换配置时可能短暂拒绝读取。权限持续不足时保留原始错误。
+    for attempt in range(5):
+        try:
+            text = path.read_text(encoding="utf-8-sig")
+            break
+        except FileNotFoundError:
+            return {}
+        except PermissionError:
+            if os.name != "nt" or attempt == 4:
+                raise
+            time.sleep(0.025)
+    data = json.loads(text)
     if not isinstance(data, dict):
         raise ValueError("配置文件最外层必须是 JSON 对象")
     return data

@@ -57,7 +57,7 @@ async function main() {
         && root.querySelector(".picker-button")?.dataset.target === id
         && getComputedStyle(root).containerName === "folder-list";
     }));
-    assert.deepEqual(mounted, Array(5).fill(true), "本机、SSH、清理、文件工具和队列共享目录组件");
+    assert.deepEqual(mounted, Array(3).fill(true), "本机、SSH、清理、文件工具和队列共享目录组件");
     const values = (key) => page.evaluate((name) => folderEditors[name].values, key);
     async function add(id, text) {
       await page.locator(`#${id}-add-input`).fill(text);
@@ -115,22 +115,22 @@ async function main() {
     assert.equal((await values("extract")).length, 4);
 
     await page.evaluate(async () => { switchFeature("cleanup"); await ensureFeatureLoaded("cleanup"); });
-    await page.locator("#use-extract-target-button").click();
-    await saved("cleanup");
+    assert.equal(await page.evaluate(() => folderEditors.extract === folderEditors.cleanup && folderEditors.cleanup === folderEditors.tools), true);
+    assert.equal(await page.locator("#cleanup-view #target-path-editor").isVisible(), true);
     assert.deepEqual(await values("cleanup"), await values("extract"));
     // 删空后刷新不能用解压目录重新填满。
-    while (await page.locator("#cleanup-target-paths .folder-path-item").count()) {
-      await page.locator("#cleanup-target-paths .extension-remove").first().click();
+    while (await page.locator("#target-path .folder-path-item").count()) {
+      await page.locator("#target-path .extension-remove").first().click();
     }
     await saved("cleanup");
     await page.reload();
     await page.waitForFunction(() => applicationStarted && folderEditors.cleanup.loaded);
     assert.deepEqual(await values("cleanup"), []);
-    await add("cleanup-target-paths", data.paths[1]);
+    await add("target-path", [...data.paths.slice(0, 3), data.paths[4]].join("\n"));
     await saved("cleanup");
 
     await page.evaluate(() => switchFeature("tools"));
-    await add("folder-tool-targets", data.paths[5]);
+    await add("target-path", data.paths[5]);
     assert.deepEqual(await values("extract"), [...data.paths.slice(0, 3), data.paths[4], data.paths[5]]);
     await saved("extract");
     await page.getByRole("button", { name: `移除路径 ${data.paths[0]}`, exact: true }).click();
@@ -144,11 +144,12 @@ async function main() {
     assert.equal(await legacyImport.isVisible(), false);
     await page.reload();
     await page.waitForFunction(() => applicationStarted && folderEditors.tools.loaded);
-    assert.deepEqual(await values("tools"), [data.paths[1], data.paths[2], data.paths[4], data.paths[5], data.paths[6]]);
+    // 清空并刷新后，旧版保存的第一个目录也属于可选导入项，只有点击导入才会追加。
+    assert.deepEqual(await values("tools"), [data.paths[1], data.paths[2], data.paths[4], data.paths[5], data.paths[0], data.paths[6]]);
     assert.deepEqual(await values("tools"), await values("extract"));
     assert.equal(await legacyImport.isVisible(), false);
     await page.evaluate(() => folderEditors.tools.addPaths(["D:\\<script>列表只显示文本</script>\\" + "长文件夹名称".repeat(24)]));
-    assert.equal(await page.locator("#folder-tool-targets script").count(), 0);
+    assert.equal(await page.locator("#target-path script").count(), 0);
 
     await page.evaluate(() => { switchFeature("extract"); WorkspaceLayout.reveal(document.getElementById("queue-title")); });
     await add("queue-targets", data.paths.slice(0, 50).join("\n"));

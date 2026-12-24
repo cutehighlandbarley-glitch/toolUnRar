@@ -101,7 +101,7 @@ async function main() {
     await expandSecondaryPanels(page);
     await page.evaluate(() => { switchFeature("tools"); setLocalToolState("预览已就绪", "success"); });
     assert.equal(await page.locator("#local-tools-state").getAttribute("data-state"), "success");
-    await page.locator("#local-tools-mode").selectOption("rename");
+    await page.locator('[data-file-tool-tab="rename"]').click();
     assert.equal(await page.locator("#local-tools-state").getAttribute("data-state"), "idle", "切换工具后不能保留旧成功状态");
     assert.deepEqual(await page.evaluate(() => readSettings()), settingsBefore);
     assert.deepEqual(writes, [], "纯展示和展开操作不能自动修改文件或配置");

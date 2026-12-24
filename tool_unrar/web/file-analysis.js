@@ -135,7 +135,7 @@ function renderRestoredHashResults(result) {
   analysisNode("summary").textContent = `已校验 ${result.results.length} 个文件`;
 }
 
-async function scanFileAnalysis(resumeId = "") {
+async function scanFileAnalysis(resumeId = "", force = false) {
   if (analysisBusy || (!resumeId && analysisNode("scan").disabled)) return;
   if (!resumeId) {
     try { folderEditors.tools.commitDraft(); folderEditors.tools.requireActive(); }
@@ -149,7 +149,8 @@ async function scanFileAnalysis(resumeId = "") {
     if (!resumeId) await flushSharedFolderSave();
     const scan = await runWorkspaceOperation("/api/file-analysis/scan", "file-analysis-progress", resumeId, {
       target_paths: folderEditors.tools.values, disabled_target_paths: folderEditors.tools.disabledValues,
-    });
+      force_rescan: force,
+    }, null, () => scanFileAnalysis("", true));
     fileAnalysis.scan = scan;
     renderAnalysisDistribution(scan);
     renderAnalysisFiles(scan);

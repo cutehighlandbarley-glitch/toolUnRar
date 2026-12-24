@@ -316,7 +316,7 @@ def run_desktop(
                             const start = document.querySelector('#start-button').getBoundingClientRect();
                             const checks = {
                                 desktop_mode: document.body.classList.contains('is-desktop'),
-                                feature_count: document.querySelectorAll('#workspace-mode option').length,
+                                feature_count: document.querySelectorAll('#workspace-tabs [role="tab"]').length,
                                 plaintext_passwords: Boolean(document.querySelector('#password-statistics-list')) &&
                                     document.querySelectorAll('#password-statistics-list input[type="password"]').length === 0,
                                 password_book_append_only: !document.querySelector('#password-book-content') &&
@@ -344,9 +344,10 @@ def run_desktop(
                                 controls_in_document_flow: ['.quick-navigation', '.task-status-strip', '.connection-banner'].every(
                                     selector => getComputedStyle(document.querySelector(selector)).position === 'static'
                                 ),
-                                folder_lists_available: ['target-path', 'cleanup-target-paths', 'folder-tool-targets', 'queue-targets', 'remote-target-path'].every(
+                                folder_lists_available: ['target-path', 'queue-targets', 'remote-target-path'].every(
                                     id => document.getElementById(id)?.tagName === 'UL') &&
-                                    document.querySelectorAll('.folder-list-editor').length === 5 &&
+                                    document.querySelectorAll('.folder-list-editor').length === 3 &&
+                                    folderEditors.extract === folderEditors.cleanup && folderEditors.extract === folderEditors.tools &&
                                     Object.values(folderEditors).every(editor => Array.isArray(editor.values)),
                                 folder_switches_available: Object.values(folderEditors).every(editor =>
                                     Array.isArray(editor.disabledValues) && Array.isArray(editor.activeValues) &&
@@ -355,7 +356,7 @@ def run_desktop(
                                     Boolean(document.querySelector('.extraction-input-panel #target-path')) &&
                                     Boolean(document.querySelector('#workspace-run-records #event-log')) &&
                                     document.querySelectorAll('[data-extraction-tool-panel]').length === 3,
-                                compact_help_available: document.querySelector('#workspace-navigation > summary')?.textContent.trim() === '!' &&
+                                compact_help_available: document.querySelector('#workspace-navigation > summary')?.textContent.trim() === '?' &&
                                     Boolean(document.querySelector('.brand-lockup #workspace-navigation')) &&
                                     !document.getElementById('workspace-navigation').open,
                                 unified_theme_loaded: [...document.styleSheets].some(sheet => sheet.href?.endsWith('/ui-theme.css')) &&
@@ -388,7 +389,7 @@ def run_desktop(
                                 document.querySelector('[data-download-option="protect_collections"]').checked &&
                                 Boolean((await api('/api/cleanup/rules')).download);
                             checks.live_operation_progress_available = typeof runWorkspaceOperation === 'function' &&
-                                Boolean(document.getElementById('workspace-mode')) &&
+                                Boolean(document.getElementById('workspace-tabs')) &&
                                 ['cleanup-progress', 'folder-tool-progress', 'local-tools-progress'].every(id => Boolean(document.getElementById(id)));
                             checks.live_scan_results_available = typeof renderCleanupScanProgress === 'function' &&
                                 cleanupCandidateRows instanceof Map;
@@ -409,8 +410,8 @@ def run_desktop(
                             checks.interaction_tools_available = cleanupResults instanceof CleanupResultsView &&
                                 Boolean(document.getElementById('cleanup-result-search')) &&
                                 typeof FolderListEditor.prototype.focusIssue === 'function' &&
-                                document.querySelectorAll('#workspace-mode').length === 1 &&
-                                document.querySelectorAll('dialog').length === 1 && !document.querySelector('dialog[open]');
+                                document.querySelectorAll('#workspace-tabs').length === 1 &&
+                                ['workspace-tool-dialog', 'ssh-workspace-settings'].every(id => document.getElementById(id)?.tagName === 'DIALOG') && !document.querySelector('dialog[open]');
                             switchFeature('tools');
                             checks.tools_loaded = activeFeatureName() === 'tools';
                             checks.tools_save_available = Boolean(document.querySelector('#folder-tool-save-settings'));

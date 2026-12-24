@@ -36,9 +36,9 @@ async function main() {
     await page.waitForFunction(() => applicationStarted);
     await page.evaluate(() => switchFeature("tools"));
     await expandSecondaryPanels(page);
-    await page.locator("#folder-tool-targets-add-input").fill([data.target, data.closed].join("\n"));
-    await page.locator("#folder-tool-targets-add-input").press("Enter");
-    await page.locator("#folder-tool-targets").getByRole("switch", { name: `启用路径 ${data.closed}`, exact: true }).uncheck();
+    await page.locator("#target-path-add-input").fill([data.target, data.closed].join("\n"));
+    await page.locator("#target-path-add-input").press("Enter");
+    await page.locator("#target-path").getByRole("switch", { name: `启用路径 ${data.closed}`, exact: true }).uncheck();
 
     async function scan() {
       await page.locator("#folder-tool-scan").click();

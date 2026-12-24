@@ -693,6 +693,18 @@ class JunkLibrary:
             raise JunkLibraryError("无法读取垃圾文件特征") from error
         return tuple(self._signature_from_row(row) for row in rows)
 
+    def signature_revision(self) -> str:
+        """替换样本即使总数相同也应刷新预览，单纯命中计数变化不影响规则。"""
+
+        digest = hashlib.sha256()
+        try:
+            with self._session() as connection:
+                for row in connection.execute("SELECT id, sha256, sample_name FROM junk_signatures ORDER BY id"):
+                    digest.update(json.dumps(tuple(row)).encode("utf-8"))
+        except sqlite3.Error as error:
+            raise JunkLibraryError("无法读取垃圾样本版本") from error
+        return digest.hexdigest()
+
     def signature_count(self) -> int:
         try:
             with self._session() as connection:

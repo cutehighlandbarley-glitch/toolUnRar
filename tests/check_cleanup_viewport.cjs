@@ -46,7 +46,7 @@ async function main() {
       elements.cleanupTotalCount.textContent = "111";
       elements.cleanupTotalSize.textContent = "950.2 KB";
       setCleanupNotices(["已保护 52 个正常合集成员或打包标记文件，不参与大小或重复推测。",
-        "发现 111 项下载附带候选，默认不勾选新增的疑似项。",
+        "发现 111 项下载附带候选，已默认全选，清理前请核对。",
         "本次结果不完整：部分图片尚未分析，请缩小目录重试。",
         ...Array.from({ length: 8 }, () => "F:\\示例下载目录：二维码分析达到本轮数量或读取预算；未分析的图片不会被当作已检查。".repeat(3))],
         { truncated: true, protectedCount: 52, downloadCount: 111, warningCount: 8 });
@@ -141,7 +141,7 @@ async function main() {
       if (height >= 768) assert.ok(panel.y + panel.height <= height + 1, `${width}×${height} 桌面窗口应同屏显示操作与结果：${JSON.stringify(panel)}`);
     }
     assert.equal(await page.locator(".cleanup-candidate-checkbox").count(), 111);
-    assert.equal(await page.locator(".cleanup-candidate-checkbox:checked").count(), 0);
+    assert.equal(await page.locator(".cleanup-candidate-checkbox:checked").count(), 111);
     assert.ok(!posts.some((url) => /\/api\/cleanup\/(scan|clean)/.test(url)), "排版与展开不能触发扫描或清理");
     assert.deepEqual(errors, []);
     await page.evaluate(() => resetCleanupSnapshot());

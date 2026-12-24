@@ -42,7 +42,7 @@ async function main() {
     let targetsPayload = null;
     let delayedTask = false;
     let remoteTaskStatus = "running";
-    let interruptPoll = false;
+    let interruptedReads = 0;
     let dropSubmission = false;
     let cancelled = false;
     let submissionCount = 0;
@@ -129,7 +129,7 @@ async function main() {
       }
       if (name === "/api/remote/task") {
         if (missingTask) return route.fulfill({ status: 404, json: { error: "远端解压任务不存在或已过期" } });
-        if (interruptPoll) { interruptPoll = false; return route.abort("failed"); }
+        if (interruptedReads > 0) { interruptedReads -= 1; return route.abort("failed"); }
         if (delayedTask) return route.fulfill({ json: { status: remoteTaskStatus, events: [{ sequence: 1, type: "remote_progress", index: 0, total: 1, path: "/home/root/a.7z", stage: "正在远端解压" }] } });
         if (cancelled) return route.fulfill({ json: { status: "cancelled", events: [{ sequence: 2, type: "remote_cancelled", message: "已停止" }] } });
         return route.fulfill({
@@ -234,7 +234,8 @@ async function main() {
     // 任务提交与轮询丢失响应后，只读取同一编号；表单、目录和主按钮共同锁定。
     delayedTask = true;
     dropSubmission = true;
-    interruptPoll = true;
+    // 首次只读轮询和一次网络重试都失败后，任务仍应保持锁定并等待重新连接。
+    interruptedReads = 2;
     await closeWorkspaceTool(page);
     await page.locator("#remote-target-path-add-input").fill("/home/root/草稿目录");
     await page.locator("#start-button").click();

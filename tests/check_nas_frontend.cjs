@@ -66,7 +66,15 @@ async function main() {
     await page.waitForFunction((folder) => folderEditors.extract.values.includes(folder), data.folder);
     assert.ok(!writes.includes("/api/pick"), "NAS 浏览目录不得调用本机选择窗口");
     assert.ok(!writes.includes("/api/start"), "选目录不能自动执行任务");
+    // 首次只读请求中断时应自动恢复，写入操作仍然只发送一次。
+    let ruleReads = 0;
+    await page.route("**/api/cleanup/rules", route => {
+      if (route.request().method() === "GET" && ++ruleReads === 1) return route.abort("failed");
+      return route.continue();
+    });
     await page.evaluate(async () => { switchFeature("cleanup"); await ensureFeatureLoaded("cleanup"); });
+    assert.equal(ruleReads, 2, "只读规则请求应在网络中断后重新读取一次");
+    await page.unroute("**/api/cleanup/rules");
     await page.evaluate(() => { folderEditors.cleanup.setValues([folderEditors.extract.values.at(-1)]); pickLocalJunkSamples(); });
     await page.locator("#workspace-browser").waitFor();
     await page.locator("#workspace-browser").getByText("垃圾样本.txt", { exact: true }).click();

@@ -14,6 +14,7 @@ window.WorkspaceRunRecords = (() => {
   const groups = new Map();
   const groupTabs = new Map();
   let activeTab = "summary";
+  const scopeViews = new Map();
 
   function setCollapsed(collapsed) {
     panel.classList.toggle("is-collapsed", collapsed);
@@ -21,6 +22,7 @@ window.WorkspaceRunRecords = (() => {
       collapseButton.setAttribute("aria-expanded", String(!collapsed));
       collapseButton.textContent = collapsed ? "展开" : "收起";
     }
+    if (!collapsed) resumeVisible();
     WorkspaceLayout.refreshViewport();
   }
   collapseButton?.addEventListener("click", () => setCollapsed(!panel.classList.contains("is-collapsed")));
@@ -50,8 +52,15 @@ window.WorkspaceRunRecords = (() => {
       || (name === "tools" && ["batch", "flatten"].includes(scope));
   }
 
-  function activateTab(tabName) {
-    if (panel.classList.contains("is-collapsed")) setCollapsed(false);
+  // 窄屏结果区或日志收起时无法测量滚动位置，在恢复显示后按原跟随状态定位。
+  function resumeVisible() {
+    if (activeTab === "summary") refresh();
+    if (activeTab === "extract") scrollLiveLogToLatest();
+    if (activeTab === "netdisk" && netdiskLogFollowing) scrollNetdiskLogToEnd();
+  }
+
+  function activateTab(tabName, { reveal = true, reload = true } = {}) {
+    if (reveal && panel.classList.contains("is-collapsed")) setCollapsed(false);
     activeTab = tabName;
     const isSummary = tabName === "summary";
     panel.dataset.recordTab = tabName;
@@ -59,23 +68,20 @@ window.WorkspaceRunRecords = (() => {
     if (options) options.hidden = !isSummary;
     more.hidden = !isSummary || !more.dataset.canLoadMore;
     details.hidden = isSummary;
-    for (const tab of tabsBar.querySelectorAll("[data-run-record-tab]")) {
-      const selected = tab.dataset.runRecordTab === tabName;
-      tab.classList.toggle("is-active", selected);
-      tab.setAttribute("aria-selected", String(selected));
-      tab.tabIndex = selected ? 0 : -1;
-    }
+    const tabs = [...tabsBar.querySelectorAll("[data-run-record-tab]")];
+    WorkspaceTabs.select(tabs, tabs.find(tab => tab.dataset.runRecordTab === tabName));
     for (const [name, group] of groups) {
       group.hidden = isSummary || name !== tabName;
     }
-    if (!isSummary && groups.has(tabName)) {
-      if (tabName === "extract") scrollLiveLogToLatest();
-      if (tabName === "netdisk") scrollNetdiskLogToEnd();
+    if (reveal) resumeVisible();
+    if (reload && !isSummary && groups.has(tabName)) {
       loaders[tabName]().catch((error) => toast(error.message, "error"));
     }
   }
 
-  tabsBar.querySelector('[data-run-record-tab="summary"]')?.addEventListener("click", () => activateTab("summary"));
+  const summaryTab = tabsBar.querySelector('[data-run-record-tab="summary"]');
+  WorkspaceTabs.link(summaryTab, list);
+  summaryTab.addEventListener("click", () => activateTab("summary"));
 
   function addDetails(name, label, ...content) {
     const group = document.createElement("section");
@@ -94,15 +100,17 @@ window.WorkspaceRunRecords = (() => {
     tab.tabIndex = -1;
     tab.dataset.runRecordTab = name;
     tab.textContent = label;
+    group.id = "run-record-group-" + name;
+    WorkspaceTabs.link(tab, group);
     tab.hidden = true;
     tab.addEventListener("click", () => activateTab(name));
     tabsBar.append(tab);
     groupTabs.set(name, tab);
   }
 
-  function showDetails(name) {
+  function showDetails(name, options) {
     if (!groups.has(name)) return;
-    activateTab(name);
+    activateTab(name, options);
     groupTabs.get(name)?.focus({ preventScroll: true });
   }
 
@@ -188,11 +196,13 @@ window.WorkspaceRunRecords = (() => {
         runs = currentRuns;
         render();
       }
+      feedback.classList.toggle("is-error", Boolean(data.partial));
       feedback.textContent = data.partial ? "部分历史暂时无法读取。" : runs.length ? `最近 ${runs.length} 条` : "";
       more.dataset.canLoadMore = !data.has_more || limit >= 200 ? "" : "1";
       more.hidden = activeTab !== "summary" || !more.dataset.canLoadMore;
     } catch (error) {
       if (id !== request) return;
+      feedback.classList.add("is-error");
       if (error.status === 404) {
         supported = false;
         feedback.textContent = "远端版本暂未提供任务摘要，已切换至详细日志";
@@ -212,26 +222,30 @@ window.WorkspaceRunRecords = (() => {
 
   function setScope(nextScope) {
     if (scope === nextScope) return;
+    if (scope) scopeViews.set(scope, { tab: activeTab, search: search.value, state: state.value, filters: options.open });
     scope = nextScope;
+    const saved = scopeViews.get(scope);
     request += 1;
     activeRequest = "";
     runs = [];
     limit = 30;
     previous = "";
-    search.value = state.value = "";
+    search.value = saved?.search || "";
+    state.value = saved?.state || "";
+    options.open = Boolean(saved?.filters);
     feedback.textContent = "";
     more.dataset.canLoadMore = "";
     more.hidden = true;
     for (const [name, tab] of groupTabs) {
       tab.hidden = !isGroupInScope(name);
     }
-    activateTab("summary");
+    activateTab(saved?.tab || "summary", { reveal: false, reload: !panel.classList.contains("is-collapsed") });
     list.scrollTop = details.scrollTop = 0;
     render();
-    refresh();
+    resumeVisible();
   }
 
   window.setInterval(refresh, 2500);
   document.addEventListener("visibilitychange", refresh);
-  return { addDetails, setScope, refresh };
+  return { addDetails, setScope, refresh, resumeVisible, showDetails };
 })();

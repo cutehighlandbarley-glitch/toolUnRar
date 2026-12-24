@@ -5,7 +5,7 @@ const path = require("node:path");
 const readline = require("node:readline");
 const { spawn } = require("node:child_process");
 const { chromium } = require("playwright");
-const { expandSecondaryPanels } = require("./ui_helpers.cjs");
+const { expandSecondaryPanels, openWorkspaceTool, closeWorkspaceTool, openRunRecordDetails } = require("./ui_helpers.cjs");
 
 const root = path.resolve(__dirname, "..");
 const output = path.join(root, "build/ui-check");
@@ -30,18 +30,18 @@ async function checkPanelSpacing(page, label) {
   const problems = await page.evaluate(() => {
     const panels = [...document.querySelectorAll(".feature-view.is-active .panel")]
       .filter((element) => element.getClientRects().length);
-    const expected = Number.parseFloat(getComputedStyle(panels[0]).paddingLeft);
+    const expected = getComputedStyle(panels[0]);
     return panels.flatMap((panel) => {
       const style = getComputedStyle(panel);
       const name = panel.getAttribute("aria-labelledby") || panel.className;
       const issues = [];
       for (const side of ["Top", "Right", "Bottom", "Left"]) {
-        if (Math.abs(Number.parseFloat(style[`padding${side}`]) - expected) > 1) {
-          issues.push(`${name} 的 ${side} 留白不一致：${style[`padding${side}`]}，预期 ${expected}`);
+        if (Math.abs(parseFloat(style["padding" + side]) - parseFloat(expected["padding" + side])) > 1) {
+          issues.push(`${name} 的 ${side} 留白不一致：${style[`padding${side}`]}，预期 ${expected["padding" + side]}`);
         }
       }
       const heading = panel.querySelector(":scope > .section-heading");
-      if (heading && heading.getBoundingClientRect().left - panel.getBoundingClientRect().left < expected) {
+      if (heading && heading.getBoundingClientRect().left - panel.getBoundingClientRect().left + 1 < parseFloat(expected.paddingLeft)) {
         issues.push(`${name} 标题贴边`);
       }
       return issues;
@@ -53,23 +53,25 @@ async function checkPanelSpacing(page, label) {
 async function checkPrimaryActions(page, feature, label) {
   const anchors = {
     extract: { "start-button": "target-path", "cancel-button": "target-path" },
-    cleanup: { "scan-cleanup-button": "cleanup-target-paths", "preview-download-junk": "download-junk-enabled", "clean-selected-button": "cleanup-candidate-list" },
+    cleanup: { "scan-cleanup-button": "target-path", "preview-download-junk": "download-junk-enabled", "clean-selected-button": "cleanup-candidate-list" },
     netdisk: { "netdisk-scan-button": "netdisk-source-url", "netdisk-transfer-button": "netdisk-link-list" },
-    tools: { "folder-tool-scan": "folder-tool-targets", "folder-tool-apply": "folder-tool-list", "local-tools-scan": "local-tools-mode", "local-tools-apply": "local-tools-preview" },
+    tools: { "folder-tool-scan": "target-path", "folder-tool-apply": "folder-tool-list", "local-tools-scan": "target-path", "local-tools-apply": "local-tools-preview" },
   };
   const problems = await page.evaluate((mapping) => {
     const issues = [];
     for (const [id, anchorId] of Object.entries(mapping)) {
       const button = document.getElementById(id);
-      const toolbar = button?.closest(".panel-primary-toolbar");
-      if (document.querySelectorAll(`#${id}`).length !== 1) issues.push(`${id} 不唯一`);
-      const heading = toolbar?.previousElementSibling || toolbar?.parentElement?.previousElementSibling;
-      if (!heading?.classList.contains("section-heading")) {
-        issues.push(`${id} 未在标题下方`);
+      const toolbar = button?.closest(".panel-primary-toolbar, [data-workspace-action-compact]");
+      if (document.querySelectorAll("#" + id).length !== 1) issues.push(id + " 不唯一");
+      if (!toolbar || !toolbar.closest(".panel")?.querySelector(":scope > .section-heading")) {
+        issues.push(id + " 未在操作区");
         continue;
       }
-      if (getComputedStyle(toolbar).position !== "static") issues.push(`${id} 的操作栏悬浮`);
-      if (!(button.compareDocumentPosition(document.getElementById(anchorId)) & Node.DOCUMENT_POSITION_FOLLOWING)) issues.push(`${id} 仍在输入或结果之后`);
+      if (getComputedStyle(toolbar).position !== "static") issues.push(id + " 的操作栏悬浮");
+      const anchor = toolbar.matches("[data-workspace-action-compact]") && id === "cancel-button"
+        ? document.getElementById("progress-bar")
+        : document.getElementById(anchorId);
+      if (!anchor || !(button.compareDocumentPosition(anchor) & Node.DOCUMENT_POSITION_FOLLOWING)) issues.push(id + " 仍在输入或结果之后");
       const rect = button.getBoundingClientRect();
       if (rect.left < 0 || rect.right > innerWidth + 1 || button.scrollWidth > button.clientWidth + 1) issues.push(`${id} 未完整显示`);
     }
@@ -148,6 +150,7 @@ async function checkMonitorWorkspace(page, label) {
 }
 
 async function checkNetdiskWorkspace(page, label) {
+  await openRunRecordDetails(page, "netdisk");
   await page.evaluate(() => {
     // 分享地址只是用于排版的虚构文本，不请求网页或真实网盘。
     const shareUrl = `https://pan.baidu.com/s/1-${"UiTest".repeat(15)}`;
@@ -179,6 +182,7 @@ async function checkNetdiskWorkspace(page, label) {
     switchFeature("extract");
     appendNetdiskTaskEvent({ kind: "info", message: "后台新增记录也保留阅读状态。" });
     switchFeature("netdisk");
+    WorkspaceLayout.showPane("results");
   });
   assert.equal(await page.locator("#netdisk-task-log").evaluate((log) => log.scrollTop), 0);
   await page.locator("#netdisk-log-jump").click();
@@ -196,6 +200,7 @@ async function checkNetdiskWorkspace(page, label) {
     switchFeature("extract");
     appendNetdiskTaskEvent({ kind: "info", message: "自动跟随开启时在后台新增记录。" });
     switchFeature("netdisk");
+    WorkspaceLayout.showPane("results");
   });
   assert.equal(await page.locator("#netdisk-task-log").evaluate((log) => log.scrollHeight - log.clientHeight - log.scrollTop < 2), true);
   if ([1280, 360].includes(page.viewportSize().width)) {
@@ -211,23 +216,28 @@ async function checkFolderTools(page, label) {
   await checkLayout(page, `${label} 文件工具移动预览`);
   await checkReadableDetails(page, ".folder-tool-copy code", `${label} 整理预览完整路径`);
   const requests = [];
-  const listener = (request) => { if (request.method() === "POST") requests.push(request.url()); };
+  const listener = (request) => {
+    const endpoint = new URL(request.url()).pathname;
+    if (request.method() === "POST" && !["/api/config", "/api/workspace-settings", "/api/cleanup/rules"].includes(endpoint)) requests.push(endpoint);
+  };
   page.on("request", listener);
   try {
-    await page.locator("#folder-tool-targets-add-input").fill("D:\\界面测试目录\nD:\\界面测试目录");
-    await page.locator("#folder-tool-targets-add-input").press("Enter");
+    await page.locator("#target-path-add-input").fill("D:\\界面测试目录\nD:\\界面测试目录");
+    await page.locator("#target-path-add-input").press("Enter");
+    await openWorkspaceTool(page, "folder-processing-settings");
     await page.locator("#folder-tool-naming").selectOption("folder_file");
     await page.locator("#folder-tool-conflict").selectOption("rename");
     await page.locator("#folder-tool-save-settings").click();
-    await page.waitForFunction(() => JSON.parse(localStorage.getItem("toolUnRar.folderToolSettings")).conflict_mode === "rename");
+    await page.waitForFunction(async () => (await api("/api/workspace-settings")).folder_tools.conflict_mode === "rename");
     await page.locator("#folder-tool-conflict").selectOption("skip");
     await page.keyboard.press("Control+s");
-    await page.waitForFunction(() => JSON.parse(localStorage.getItem("toolUnRar.folderToolSettings")).conflict_mode === "skip");
-    const stored = await page.evaluate(() => JSON.parse(localStorage.getItem("toolUnRar.folderToolSettings")));
-    assert.deepEqual(stored.target_paths, ["D:\\界面测试目录"]);
+    await page.waitForFunction(async () => (await api("/api/workspace-settings")).folder_tools.conflict_mode === "skip");
+    await page.evaluate(() => flushSharedFolderSave());
+    const stored = await page.evaluate(async () => (await api("/api/workspace-settings")).folder_tools);
     assert.equal(stored.naming_mode, "folder_file");
-    await page.evaluate(() => { folderEditors.tools.setValues([]); loadFolderToolSettings(); });
-    assert.deepEqual(await page.evaluate(() => folderEditors.tools.values), ["D:\\界面测试目录"]);
+    const saved = await page.evaluate(async () => (await api("/api/config")).target_paths);
+    assert.equal(saved.filter(value => value === "D:\\界面测试目录").length, 1);
+    assert.deepEqual(await page.evaluate(() => folderEditors.tools.values), saved);
     assert.deepEqual(requests, [], `${label} 文件工具保存不能调用网盘设置或提交文件操作`);
   } finally {
     page.off("request", listener);
@@ -235,6 +245,7 @@ async function checkFolderTools(page, label) {
 }
 
 async function checkJunkLibrary(page, label) {
+  await openWorkspaceTool(page, "junk-library-panel");
   await page.evaluate(() => {
     // 只渲染虚构样本和记录，不上传、移动、删除或学习真实文件。
     const signatures = Array.from({ length: 8 }, (_, index) => ({
@@ -268,7 +279,7 @@ async function checkJunkLibrary(page, label) {
     await checkReadableDetails(page, ".quarantine-item-copy code, .quarantine-item-title strong", `${label} 隔离记录完整路径`);
   }
   if (tabbed) {
-    for (const view of ["logs", "quarantine", "samples"]) {
+    for (const view of ["quarantine", "samples"]) {
       await page.locator(`[data-library-view="${view}"]`).click();
       await checkLayout(page, `${label} 样本库 ${view}`);
       if (view === "quarantine") {
@@ -490,6 +501,8 @@ async function main() {
     for (const viewport of viewports) {
       await page.setViewportSize(viewport);
       await page.goto(url + (viewport.desktop ? "?desktop=1" : ""));
+      await page.waitForFunction(() => applicationStarted);
+      await page.evaluate(() => switchFeature("extract"));
       await page.waitForFunction(() => applicationStarted && loadedFeatures.has("extract"));
       await expandSecondaryPanels(page);
       const label = `${viewport.width}×${viewport.height}`;
@@ -503,6 +516,7 @@ async function main() {
         if (feature === "cleanup") await checkJunkLibrary(page, label);
         if (feature === "netdisk") await checkNetdiskWorkspace(page, label);
         if (feature === "tools") await checkFolderTools(page, label);
+        await closeWorkspaceTool(page);
       }
       await page.evaluate(() => {
         switchFeature("extract");
@@ -523,6 +537,8 @@ async function main() {
       assert.ok(progress.y >= 0 && progress.y + progress.height <= viewport.height,
         `${label} 开始按钮应在首屏内可见，当前纵向位置 ${progress.y}，高度 ${progress.height}`);
       await checkPasswordStatistics(page, label);
+      await closeWorkspaceTool(page);
+      await openRunRecordDetails(page, "extract");
       await seedLogs(page);
       await checkLayout(page, `${label} 长日志`);
       const before = await page.locator(".task-status-strip").evaluate((element) => ({ top: element.getBoundingClientRect().top, scroll: scrollY }));
