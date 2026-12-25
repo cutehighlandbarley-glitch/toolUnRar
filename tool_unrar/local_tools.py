@@ -174,11 +174,24 @@ def group_snapshot(path: Path) -> Dict[str, object]:
 def move_group(source: Path, destination: Path, expected: Mapping[str, object]) -> Dict[str, object]:
     """整组移动只允许同盘无覆盖改名。撤销时使用相同约束。"""
     source, destination = plain_path(source), plain_path(destination)
-    if (source.name != destination.name or source in destination.parents or destination in source.parents
-            or source == destination or os.path.lexists(destination)):
+    collapse = source.parent == destination
+    restore = destination.parent == source
+    if (source.name != destination.name or source == destination
+            or (not collapse and os.path.lexists(destination))
+            or (not restore and source in destination.parents)
+            or (not collapse and destination in source.parents)):
         raise ValueError("原名发生变化、路径嵌套或目标已存在")
     if not expected.get("files") or group_snapshot(source) != expected:
         raise ValueError("原项目为空或自预览以来发生变化")
+    if collapse or restore:
+        if not source.is_dir():
+            raise ValueError("仅目录可以收缩同名外层")
+        if collapse:
+            check_wrapper(source)
+        _move_nested_entry(source, destination, exclusive=True)
+        if group_snapshot(destination) != expected:
+            raise ValueError("同名目录归位后结构变化，请核对")
+        return dict(expected)
     destination.parent.mkdir(parents=True, exist_ok=True)
     plain_path(destination.parent)
     if source.lstat().st_dev != destination.parent.stat().st_dev:
@@ -216,7 +229,21 @@ def move_directory_exclusive(source: Path, destination: Path, expected: Mapping[
     return verified
 
 
-def _move_nested_entry(source: Path, destination: Path) -> None:
+def check_wrapper(source: Path) -> None:
+    """只收缩与内层完全同名、权限一致且没有其他内容的外层。"""
+    outer = plain_path(source.parent)
+    source = plain_path(source)
+    if source.name != outer.name or not source.is_dir() or list(outer.iterdir()) != [source]:
+        raise ValueError("同名外层不再只有一个子目录")
+    if source.is_mount() or outer.is_mount():
+        raise ValueError("不收缩挂载点")
+    attrs = ("st_mode", "st_dev", "st_uid", "st_gid")
+    inner_stat, outer_stat = source.stat(), outer.stat()
+    if any(getattr(inner_stat, k) != getattr(outer_stat, k) for k in attrs):
+        raise ValueError("同名内外层的所有者、设备或权限不同")
+
+
+def _move_nested_entry(source: Path, destination: Path, *, exclusive: bool = False) -> None:
     """安全收缩或还原多层外壳；仅删除已校验身份的空目录，中断时尽量原路恢复。"""
 
     collapse = destination in source.parents
@@ -239,7 +266,16 @@ def _move_nested_entry(source: Path, destination: Path) -> None:
         child, current = current, current.parent
     staging = boundary.parent / (".toolUnRar-moving-" + uuid.uuid4().hex)
     removed, created = [], []
-    source.rename(staging)
+    def rename(start, end):
+        if exclusive:
+            try:
+                rename_no_replace(start, end)
+            except NotImplementedError as exc:
+                raise ValueError("系统不支持无覆盖改名") from exc
+        else:
+            start.rename(end)
+
+    rename(source, staging)
     try:
         if collapse:
             for wrapper, identity in wrappers:
@@ -256,7 +292,7 @@ def _move_nested_entry(source: Path, destination: Path) -> None:
                 created.append(wrapper)
         if os.path.lexists(destination):
             raise ValueError("目标已有同名项目，未覆盖")
-        staging.rename(destination)
+        rename(staging, destination)
     except (OSError, ValueError) as error:
         try:
             for wrapper in reversed(created):
@@ -267,7 +303,7 @@ def _move_nested_entry(source: Path, destination: Path) -> None:
                 wrapper.mkdir()
             if not os.path.lexists(source):
                 plain_path(source)
-                staging.rename(source)
+                rename(staging, source)
         except (OSError, ValueError):
             pass
         if staging.exists():

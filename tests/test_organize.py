@@ -107,6 +107,37 @@ class OrganizeTests(unittest.TestCase):
                 self.execute()
         self.assertTrue((self.group / "测试.mp4").is_file())
 
+    def make_wrapper(self):
+        outer = self.root / "归档" / "一辑"
+        outer.mkdir(parents=True)
+        self.group.rename(outer / "一辑")
+        with report_writer(self.request, ROUTES) as write:
+            write("归档/一辑/一辑", "归档", "同名套层")
+        return outer
+
+    def test_collapse_is_opt_in_and_reversible(self):
+        outer = self.make_wrapper()
+        args = self.library, self.config, self.root
+        with self.assertRaises(ValueError):
+            organize(*args, self.request, self.plan)
+        organize(*args, self.request, self.plan, collapse_same=True, notify=lambda _: None)
+        with self.assertRaises(ValueError):
+            self.execute()
+        organize(*args, self.plan, self.out, True, lambda _: None, collapse_same=True)
+        self.assertTrue((outer / "字幕" / "测试.srt").is_file())
+        row = next(read_rows(self.out, RESULT))
+        self.assertEqual(self.journal.undo([row["操作编号"]])["succeeded"], 1)
+        self.assertTrue((outer / "一辑" / "字幕" / "测试.srt").is_file())
+
+    def test_collapse_new_sibling_protected(self):
+        outer = self.make_wrapper()
+        args = self.library, self.config, self.root
+        organize(*args, self.request, self.plan, collapse_same=True, notify=lambda _: None)
+        (outer / ".隐藏说明").touch()
+        with self.assertRaises(ValueError):
+            organize(*args, self.plan, self.out, True, lambda _: None, collapse_same=True)
+        self.assertTrue((outer / "一辑" / "测试.mp4").is_file())
+
     @unittest.skipUnless(os.name == "posix", "仅在支持普通用户创建符号链接的系统验证")
     def test_symlink_child(self):
         (self.group / "链接").symlink_to(self.data)
