@@ -389,7 +389,7 @@ async function loadLocalOperationHistory() {
   const data = await api("/api/local-tools/history");
   const list = workbenchNode("local-history-list");
   list.replaceChildren();
-  const labels = { rename: "重命名", classify: "后缀分类", duplicates: "隔离重复文件", flatten: "单文件提取", flatten_directory: "唯一子文件夹上移", empty: "空目录清理" };
+  const labels = { rename: "重命名", classify: "后缀分类", organize: "整组归位", duplicates: "隔离重复文件", flatten: "单文件提取", flatten_directory: "唯一子文件夹上移", empty: "空目录清理" };
   const states = { done: "已完成", undone: "已撤销", failed: "失败", pending: "操作中断，需核对文件" };
   for (const item of data.operations) {
     const row = workbenchElement("article", undefined, "workbench-item");

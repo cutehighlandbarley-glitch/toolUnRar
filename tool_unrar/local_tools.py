@@ -138,6 +138,60 @@ def _matches_file_metadata(actual: Mapping[str, object], expected: Mapping[str, 
     return all(actual.get(key) == expected.get(key) for key in ("size", "mtime_ns", "device", "inode"))
 
 
+def group_snapshot(path: Path) -> Dict[str, object]:
+    """为同盘整组改名计算目录结构和文件身份摘要，不读取媒体正文。"""
+    path = plain_path(path)
+    device = path.lstat().st_dev
+    digest = hashlib.sha256()
+    pending = [path]
+    files = folders = size = 0
+    while pending:
+        current = pending.pop()
+        info = current.lstat()
+        if (info.st_dev != device or stat.S_ISLNK(info.st_mode)
+                or getattr(info, "st_file_attributes", 0) & 0x400):
+            raise ValueError("目录内有链接、联接点或跨设备路径")
+        if stat.S_ISDIR(info.st_mode):
+            if current.name.casefold() in {".git", ".sync", "@eadir", "@recycle", "#recycle", "$recycle.bin"}:
+                raise ValueError("目录含系统或同步管理路径")
+            folders += 1
+            pending.extend(sorted(current.iterdir(), reverse=True))
+        elif stat.S_ISREG(info.st_mode):
+            if current.name.casefold().endswith((".xltd", ".bc!", ".!qb", ".!ut", ".aria2", ".part",
+                                                  ".crdownload", ".download", ".downloading", ".partial")):
+                raise ValueError("存在未完成下载")
+            files += 1
+            size += info.st_size
+        else:
+            raise ValueError("不处理特殊文件")
+        # 顶层对象重命名会更新自身的状态变更时间，子项不应发生任何变化。
+        row = (current.relative_to(path).as_posix(), info.st_dev, info.st_ino, info.st_mode,
+               info.st_size, info.st_mtime_ns, info.st_ctime_ns if current != path else None)
+        digest.update(json.dumps(row, ensure_ascii=False).encode("utf-8") + b"\n")
+    return {"type": "group", "files": files, "folders": folders, "size": size, "manifest": digest.hexdigest()}
+
+
+def move_group(source: Path, destination: Path, expected: Mapping[str, object]) -> Dict[str, object]:
+    """整组移动只允许同盘无覆盖改名。撤销时使用相同约束。"""
+    source, destination = plain_path(source), plain_path(destination)
+    if (source.name != destination.name or source in destination.parents or destination in source.parents
+            or source == destination or os.path.lexists(destination)):
+        raise ValueError("原名发生变化、路径嵌套或目标已存在")
+    if not expected.get("files") or group_snapshot(source) != expected:
+        raise ValueError("原项目为空或自预览以来发生变化")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    plain_path(destination.parent)
+    if source.lstat().st_dev != destination.parent.stat().st_dev:
+        raise ValueError("整组归位不支持跨盘移动")
+    try:
+        rename_no_replace(source, destination)
+    except NotImplementedError as exc:
+        raise ValueError("系统不支持无覆盖改名，已跳过") from exc
+    if os.path.lexists(source) or group_snapshot(destination) != expected:
+        raise ValueError("移动后目录或文件身份发生变化，请核对两个位置")
+    return dict(expected)
+
+
 def move_directory_exclusive(source: Path, destination: Path, expected: Mapping[str, object]) -> Dict[str, object]:
     """同盘整体重命名目录；嵌套外壳的收缩与撤销通过中转完成，不合并目录。"""
 
@@ -323,7 +377,9 @@ class OperationJournal:
                                (operation_id, batch_id, kind, str(source), str(destination), json.dumps(dict(snapshot)), now_text(), now_text()))
             connection.commit()
             try:
-                if snapshot.get("type") == "directory":
+                if kind == "organize":
+                    actual = move_group(source, destination, snapshot)
+                elif snapshot.get("type") == "directory":
                     actual = move_directory_exclusive(source, destination, snapshot)
                 else:
                     actual = move_exclusive(source, destination, snapshot)
@@ -387,7 +443,9 @@ class OperationJournal:
                         source.mkdir()
                     else:
                         expected = json.loads(row["snapshot"])
-                        if expected.get("type") == "directory":
+                        if row["kind"] == "organize":
+                            move_group(destination, source, expected)
+                        elif expected.get("type") == "directory":
                             move_directory_exclusive(destination, source, expected)
                         else:
                             move_exclusive(destination, source, expected)

@@ -62,6 +62,11 @@ def build_parser():
     verify.add_argument("--root", type=Path, required=True, action="append", help="原扫描目录，可重复")
     verify.add_argument("--report", type=Path, required=True, action="append", help="本轮隔离回执，可重复")
     verify.add_argument("--output", type=Path, help="核对成功后新建汇总回执")
+    organize = commands.add_parser("organize", help="按自定义分类清单整组归位，保留合集内部结构")
+    organize.add_argument("--root", type=Path, required=True, help="来源和目标共同的根目录")
+    organize.add_argument("--report", type=Path, required=True, help="分类清单，执行时改用预览清单")
+    organize.add_argument("--output", type=Path, required=True, help="新建预览清单或执行回执")
+    organize.add_argument("--execute", action="store_true", help="按预览清单执行同盘无覆盖移动")
     move = commands.add_parser("isolate", help="按复核编号隔离，保留原目录")
     move.add_argument("--root", type=Path, required=True, action="append", help="允许处理的目录，可重复")
     move.add_argument("--report", type=Path, required=True, help="待复核清单")
@@ -96,6 +101,9 @@ def run(args):
                                 lambda s: print(s, flush=True))
     if args.action == "verify":
         return verify_receipts(library, args.root, args.report, args.output, lambda s: print(s, flush=True))
+    if args.action == "organize":
+        from .organize import organize
+        return organize(library, config, args.root, args.report, args.output, args.execute, lambda s: print(s, flush=True))
     if args.execute and not args.output:
         raise ValueError("执行操作需要指定新的回执路径")
     output = args.output if args.execute else None
