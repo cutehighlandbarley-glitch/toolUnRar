@@ -112,6 +112,7 @@ from .website_auth import (
     WebsiteCredentialVault,
 )
 from .archive_preview import preview_archives
+from .managed_paths import application_paths
 from .service import BatchExtractionService
 from .scan_cache import ScanCache
 from .task_queue import PauseGate, TaskQueueRepository
@@ -378,7 +379,8 @@ class WebTaskController:
         self._pending = deque()
         self._queue_stopped = False
         self.after_extraction = None
-        self.protected_output_paths: Tuple[Path, ...] = ()
+        self.protected_output_paths: Tuple[Path, ...] = application_paths(self.config_path)
+        self.managed_provider: Callable[[], Tuple[Path, ...]] = tuple
         self.backups = LocalBackups(self.config_path.parent, settings.password_file)
 
     def get_settings(self) -> Dict[str, Any]:
@@ -655,6 +657,11 @@ class WebTaskController:
             allow_queue=True,
         ).task_id
 
+    def protected_paths(self) -> Tuple[Path, ...]:
+        """本次任务的固定路径和最新隔离目录，不改变用户的持久化目录开关。"""
+
+        return (*self.protected_output_paths, *self.managed_provider())
+
     def get_settings_model(self) -> AppSettings:
         """为同一进程内的监控服务提供不可变配置快照。"""
 
@@ -869,7 +876,7 @@ class WebTaskController:
                 backend,
                 config_path=self.config_path,
                 scan_cache=getattr(self, "scan_cache", None),
-                protected_output_paths=self.protected_output_paths,
+                protected_output_paths=self.protected_paths(),
             ).run(
                 settings=settings,
                 password_book=password_book,
@@ -2852,7 +2859,9 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, result)
             elif parsed.path == "/api/extract/preview":
                 settings = self.server.controller.parse_settings(data)
-                result = self.server.controller.local_action(lambda: preview_archives(settings, preview_token))
+                result = self.server.controller.local_action(
+                    lambda: preview_archives(settings, preview_token, self.server.controller.protected_paths())
+                )
                 self._send_json(HTTPStatus.OK, result)
             elif parsed.path == "/api/extract/preview/stop":
                 accepted = self.server.operation_progress.request_stop(
@@ -3511,28 +3520,23 @@ def create_web_server(
         if active_netdisk_controller.account_store is not None
         else ()
     )
+    # 各入口共享数据边界，隔离目录由每次操作开始时的设置决定。
+    protected = tuple(dict.fromkeys((
+        *nas_managed, *controller.protected_output_paths, settings.password_file,
+        *active_history.managed_paths(), *controller.password_statistics_paths(), *controller.queue.managed_paths(),
+        *journal.managed_paths(), *run_records.managed_paths(), *scan_cache.managed_paths(),
+        *active_monitor_repository.managed_paths(), *active_junk_library.database_paths(),
+        *active_netdisk_controller.history.managed_paths(), *account_managed_paths,
+        active_netdisk_controller.settings_store.path,
+    )))
+    controller.protected_output_paths = protected
+    controller.managed_provider = active_junk_library.managed_paths
     cleanup_controller = CleanupWebController(
         rule_path=config.section("cleanup"),
         junk_library=active_junk_library,
         initial_target=(settings.scan_targets[0] if settings.scan_targets else None),
         service=cleanup_service,
-        managed_paths=(
-            *nas_managed,
-            *config.managed_paths(),
-            *active_history.managed_paths(),
-            *controller.password_statistics_paths(),
-            *controller.queue.managed_paths(),
-            *journal.managed_paths(),
-            *run_records.managed_paths(),
-            *scan_cache.managed_paths(),
-            config_directory / "backups",
-            config_directory / "backup_settings.json",
-            config_directory / "pending_restore.json",
-            *active_monitor_repository.managed_paths(),
-            *active_netdisk_controller.history.managed_paths(),
-            active_netdisk_controller.settings_store.path,
-            *account_managed_paths,
-        ),
+        managed_paths=protected,
     )
     native_update = (NativeWorkspaceUpdate(os.environ.get("TOOL_UNRAR_NATIVE_CONTROL", ""))
                      if getattr(nas_runtime, "native_identity", "") else None)
@@ -3553,21 +3557,7 @@ def create_web_server(
         start_archives=start_monitored_archives,
         start_worker=False,
         run_records=run_records,
-        managed_paths=(
-            *nas_managed,
-            *config.managed_paths(),
-            *active_history.managed_paths(),
-            *controller.password_statistics_paths(),
-            *controller.queue.managed_paths(),
-            *journal.managed_paths(),
-            *run_records.managed_paths(),
-            *scan_cache.managed_paths(),
-            config_directory / "backups",
-            *active_junk_library.managed_paths(),
-            *active_netdisk_controller.history.managed_paths(),
-            active_netdisk_controller.settings_store.path,
-            *account_managed_paths,
-        ),
+        managed_provider=controller.protected_paths,
     )
     session_token_path = config_directory / ".session_token"
     session_token = ""
@@ -3593,16 +3583,8 @@ def create_web_server(
         config_path=config.path,
     )
     active_folder_tools = folder_tool_service or FolderToolService(journal=journal)
-    local_tools = LocalFileTools(journal, active_junk_library.get_quarantine_directory,
-                                excluded=(*nas_managed, *config.managed_paths(), *journal.managed_paths(), *run_records.managed_paths(), *scan_cache.managed_paths(), *controller.queue.managed_paths(), *controller.password_statistics_paths(),
-                                          *active_history.managed_paths(), *active_monitor_repository.managed_paths(), *active_junk_library.managed_paths(),
-                                          *active_netdisk_controller.history.managed_paths(), *account_managed_paths,
-                                          config_directory / "backups", settings.password_file,
-                                          config_directory / "desktop_profile", config_directory / "_desktop_runtime",
-                                          config_directory / "backup_settings.json", config_directory / "pending_restore.json",
-                                          *(config_directory / name for name in (".session_token", "toolUnRar-Desktop.exe", "toolUnRar-Launcher.exe", "7z.exe", "7z.dll", "7zzs", "desktop.instance", "desktop_state.json", "desktop.log", "tool_unrar", "build", "tests", "scripts", "dist")),
-                                          active_netdisk_controller.settings_store.path))
-    controller.protected_output_paths = local_tools.protected_paths
+    local_tools = LocalFileTools(journal, active_junk_library.get_quarantine_directory, excluded=protected)
+    active_folder_tools.managed_provider = active_junk_library.managed_paths
     controller.after_extraction = OutputWorkflow(cleanup_controller, active_folder_tools, local_tools).run
     active_folder_tools.excluded_paths = tuple(dict.fromkeys((*active_folder_tools.excluded_paths, *local_tools.protected_paths)))
     active_backups.maybe_backup()

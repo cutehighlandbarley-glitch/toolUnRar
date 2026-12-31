@@ -17,7 +17,8 @@ from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Seque
 from .settings_file import SettingsFile, SettingsSection
 from .models import AppSettings, CancellationToken
 from .scanner import ArchiveScanner, ArchiveScanProgress
-from .path_selection import PathExclusions
+from .path_selection import PathExclusions, plain_path
+from .managed_paths import scan_exclusions
 from .download_readiness import DownloadReadiness, inspect_download
 from .progress import report_progress
 from .run_records import RunRecords
@@ -850,6 +851,7 @@ class FolderMonitorService:
         start_worker: bool = True,
         managed_paths: Sequence[Path] = (),
         run_records: Optional[RunRecords] = None,
+        managed_provider: Callable[[], Sequence[Path]] = tuple,
     ) -> None:
         self._repository = repository
         self._settings_provider = settings_provider
@@ -857,10 +859,8 @@ class FolderMonitorService:
         self._scanner = scanner or ArchiveScanner()
         self._clock = clock
         self._run_records = run_records
-        self._managed_path_keys = {
-            _path_key(path)
-            for path in (*repository.managed_paths(), *managed_paths)
-        }
+        self._managed_paths = (*repository.managed_paths(), *managed_paths)
+        self._managed_provider = managed_provider
         self._cancellation = CancellationToken()
         self._scan_lock = threading.Lock()
         self._wake = threading.Event()
@@ -916,6 +916,12 @@ class FolderMonitorService:
         payload["message"] = "文件夹监控设置已保存"
         return payload
 
+    def _excluded(self, settings: AppSettings) -> PathExclusions:
+        managed = (*self._managed_paths, *self._managed_provider(), settings.password_file)
+        return PathExclusions(scan_exclusions(
+            settings.scan_targets, settings.disabled_target_paths, managed, settings.follow_symlinks,
+        ))
+
     def scan_now(self, allow_auto_extract: bool = False) -> Dict[str, Any]:
         """立即扫描一次；同一时刻只允许一个扫描过程。"""
 
@@ -923,6 +929,7 @@ class FolderMonitorService:
             raise FolderMonitorError("文件夹监控正在扫描，请稍后重试")
         try:
             settings = self._settings_provider()
+            excluded = self._excluded(settings)
             roots: List[Path] = []
             files_by_key: Dict[str, Tuple[Path, Path, int, int]] = {}
             readiness = {}
@@ -943,7 +950,13 @@ class FolderMonitorService:
                 if not path.is_dir():
                     warnings.append("监控文件夹不存在：{0}".format(path))
                     continue
-                root = path.resolve()
+                try:
+                    root = path.resolve() if settings.follow_symlinks else plain_path(path).resolve()
+                except (OSError, ValueError, RuntimeError) as error:
+                    warnings.append(f"监控已跳过 {path}（{error}）")
+                    continue
+                if excluded.contains(root):
+                    continue
                 roots.append(root)
                 result = self._scanner.scan(
                     root,
@@ -953,7 +966,7 @@ class FolderMonitorService:
                     excluded_extensions=settings.excluded_extensions,
                     include_extensionless_files=settings.include_extensionless_files,
                     cancellation=self._cancellation,
-                    excluded_paths=settings.disabled_target_paths,
+                    excluded_paths=excluded.paths,
                     progress=progress,
                 )
                 if result.cancelled:
@@ -961,7 +974,7 @@ class FolderMonitorService:
                 warnings.extend(result.warnings)
                 for index, archive in enumerate(result.archives):
                     report_progress("核对下载状态", index, len(result.archives), archive, unit="个压缩包")
-                    if _path_key(archive) in self._managed_path_keys:
+                    if excluded.contains_plain(archive):
                         continue
                     if len(files_by_key) >= MAX_MONITOR_CANDIDATES:
                         warnings.append(
@@ -1028,10 +1041,13 @@ class FolderMonitorService:
         raw = data.get("path")
         if not isinstance(raw, str) or not raw or any(ord(char) < 32 for char in raw):
             raise FolderMonitorError("下载完成回调需要有效的文件或目录路径")
-        path = Path(raw).expanduser().resolve()
         settings = self._settings_provider()
+        try:
+            path = plain_path(Path(raw).expanduser()).resolve()
+        except (OSError, ValueError, RuntimeError) as error:
+            raise FolderMonitorError(f"下载完成路径无效（{error}）") from error
         roots = tuple(root.resolve() for root in settings.scan_targets if root.is_dir())
-        excluded = PathExclusions(settings.disabled_target_paths)
+        excluded = self._excluded(settings)
         root = next((root for root in roots if path == root or root in path.parents), None)
         if root is None or excluded.contains(path):
             raise FolderMonitorError("回调路径不在已启用的监控目录内")
@@ -1041,7 +1057,7 @@ class FolderMonitorService:
             return {"accepted": 0, "found": 0, "already_received": True, "message": "该下载内容已登记处理，未重复入队"}
         result = self._scanner.scan(path, settings.extensions, recursive=settings.recursive,
             follow_symlinks=settings.follow_symlinks, excluded_extensions=settings.excluded_extensions,
-            include_extensionless_files=settings.include_extensionless_files, excluded_paths=settings.disabled_target_paths)
+            include_extensionless_files=settings.include_extensionless_files, excluded_paths=excluded.paths)
         if result.warnings:
             raise FolderMonitorError("回调目录扫描未完整完成：" + "；".join(result.warnings[:3]))
         if len(result.archives) > MAX_MONITOR_CANDIDATES:
@@ -1050,8 +1066,6 @@ class FolderMonitorService:
         directory_cache = {}
         for archive in result.archives:
             if excluded.contains(archive) or not (archive == root or root in archive.parents):
-                continue
-            if _path_key(archive) in self._managed_path_keys:
                 continue
             file_stat = archive.stat()
             if archive.parent not in directory_cache:
@@ -1101,7 +1115,7 @@ class FolderMonitorService:
         item_ids: List[int] = []
         rejected: List[str] = []
         settings = self._settings_provider()
-        excluded = PathExclusions(settings.disabled_target_paths)
+        excluded = self._excluded(settings)
         active_root_keys = {
             _path_key(path)
             for path in settings.scan_targets

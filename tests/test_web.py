@@ -1274,6 +1274,24 @@ class LocalWebServerTests(unittest.TestCase):
         with self.assertRaises(KeyError):
             controller.image_preview(item["preview_scan_id"], item["id"])
 
+    def test_archive_preview_protects_backup_and_updated_quarantine_without_changing_switches(self):
+        backup = self.root / "backups"
+        backup.mkdir(exist_ok=True)
+        (backup / "备份.7z").touch()
+        updated = self.root / "新隔离目录"
+        updated.mkdir()
+        (updated / "广告.7z").touch()
+        payload = {"target_paths": [str(self.root)]}
+        snapshot = self.request("/api/config")[2]
+        self.assertEqual(self.request("/api/extract/preview", "POST", payload)[2]["total_count"], 2)
+        self.server.cleanup_controller._junk_library.set_quarantine_directory(updated)
+        result = self.request("/api/extract/preview", "POST", payload)[2]
+        self.assertEqual(result["total_count"], 1)
+        self.assertTrue(self.archive.samefile(result["items"][0]["path"]))
+        current = self.request("/api/config")[2]
+        for key in ("target_paths", "disabled_target_paths"):
+            self.assertEqual(snapshot[key], current[key])
+
     def test_archive_preview_does_not_queue_persist_settings_or_run_extractor(self):
         identity = "9" * 32
         prior = self.request("/api/config")[2]

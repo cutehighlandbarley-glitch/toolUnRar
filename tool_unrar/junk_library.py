@@ -860,15 +860,19 @@ class JunkLibrary:
             raise JunkLibraryError("无法保存待清理目录列表") from error
         return tuple(normalized)
 
-    def managed_paths(self) -> Tuple[Path, ...]:
-        """返回扫描时必须排除的数据库及其辅助文件。"""
+    def database_paths(self) -> Tuple[Path, ...]:
+        """数据库及其辅助文件的位置固定，可在启动时读取。"""
 
         return (
             self.database_path,
             Path(str(self.database_path) + "-wal"),
             Path(str(self.database_path) + "-shm"),
-            self.get_quarantine_directory(),
         )
+
+    def managed_paths(self) -> Tuple[Path, ...]:
+        """按本轮配置读取隔离目录，路径更改无须重启。"""
+
+        return (*self.database_paths(), self.get_quarantine_directory())
 
     @contextmanager
     def review_journal(self, entries):

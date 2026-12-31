@@ -128,6 +128,7 @@ class FolderToolService:
         self._scans: Dict[str, FolderToolScan] = {}
         self.journal = journal
         self.excluded_paths = tuple(Path(path).resolve() for path in excluded_paths)
+        self.managed_provider = tuple
 
     def scan(self, data: Mapping[str, object]) -> Dict[str, object]:
         """由深到浅合并连续的唯一子项外壳，预览一次执行后的最终位置。"""
@@ -144,7 +145,7 @@ class FolderToolService:
             raise FolderToolError("同名文件处理方式无效")
 
         candidates: List[FolderContentCandidate] = []
-        managed = PathExclusions(self.excluded_paths)
+        managed = PathExclusions((*self.excluded_paths, *self.managed_provider()))
         warnings = []
         all_directories = set()
         report_progress("盘点待整理目录", unit="个目录")
@@ -301,7 +302,7 @@ class FolderToolService:
         results = []
         moved = skipped = failed = renamed = overwritten = 0
         excluded = PathExclusions(scan.disabled_target_paths)
-        managed = PathExclusions(self.excluded_paths)
+        managed = PathExclusions((*self.excluded_paths, *self.managed_provider()))
         # 忽略客户端勾选顺序，始终使用扫描时的由深到浅顺序。
         selected_set = set(selected_ids)
         for index, item in enumerate(candidate for candidate in scan.candidates if candidate.item_id in selected_set):

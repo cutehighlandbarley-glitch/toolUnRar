@@ -14,6 +14,7 @@ from .archive_sources import ArchiveSources, source_volumes
 from .archive_index import DirectoryListing
 from .backend import ArchiveBackend
 from .extraction_output import output_stage, publish_output
+from .managed_paths import application_paths, scan_exclusions
 from .models import (
     AppSettings,
     ArchivePhase,
@@ -59,6 +60,7 @@ def scan_configured_targets(
     cancellation: Optional[CancellationToken] = None,
     progress: Optional[ArchiveScanProgress] = None,
     scan_cache: Optional[ScanCache] = None,
+    managed_paths: Sequence[Path] = (),
 ) -> ScanResult:
     """按配置顺序扫描多个路径，并对重复压缩包和警告去重；目录无变更时复用上次扫描结果。"""
 
@@ -66,6 +68,7 @@ def scan_configured_targets(
     if not targets:
         raise ValueError("请至少添加并启用一个待扫描路径")
 
+    excluded_paths = scan_exclusions(targets, settings.disabled_target_paths, managed_paths, settings.follow_symlinks)
     cache_options = {
         "cache_format": 3,
         "extensions": [ext.casefold() for ext in settings.extensions],
@@ -73,7 +76,7 @@ def scan_configured_targets(
         "include_extensionless_files": bool(settings.include_extensionless_files),
         "recursive": bool(settings.recursive),
         "follow_symlinks": bool(settings.follow_symlinks),
-        "disabled_target_paths": sorted(str(p) for p in settings.disabled_target_paths),
+        "disabled_target_paths": sorted(str(p) for p in excluded_paths),
     }
     fingerprint = ""
     entry_count = 0
@@ -86,7 +89,7 @@ def scan_configured_targets(
             targets,
             cache_options,
             inventory=inventory,
-            disabled_paths=settings.disabled_target_paths,
+            disabled_paths=excluded_paths,
             recursive=settings.recursive,
             follow_symlinks=settings.follow_symlinks,
             progress=progress.checking_tree if progress else None,
@@ -99,7 +102,8 @@ def scan_configured_targets(
             if isinstance(names, list) and all(isinstance(name, str) for name in names):
                 cached_archives = tuple(Path(item) for item in names)
                 # 只有盘点中见过的普通文件或用户指定的单个文件才可以进入执行队列。
-                single_targets = {absolute_path(path) for path in targets if path.is_file()}
+                omitted = PathExclusions(excluded_paths)
+                single_targets = {absolute_path(path) for path in targets if path.is_file() and not omitted.contains(path)}
                 by_dir = {}
                 for item in cached_archives:
                     if item not in single_targets:
@@ -152,7 +156,7 @@ def scan_configured_targets(
             cancellation=cancellation,
             excluded_extensions=settings.excluded_extensions,
             include_extensionless_files=settings.include_extensionless_files,
-            excluded_paths=settings.disabled_target_paths,
+            excluded_paths=excluded_paths,
             progress=progress,
             directory_index=directory_index,
         )
@@ -213,7 +217,8 @@ class BatchExtractionService:
         self._password_statistics = password_statistics
         self._config_path = config_path
         self._scan_cache = scan_cache
-        self._protected_output_paths = tuple(protected_output_paths)
+        built_in = application_paths(config_path) if config_path is not None else ()
+        self._protected_output_paths = tuple(dict.fromkeys((*built_in, *protected_output_paths)))
 
     def scan(
         self,
@@ -227,6 +232,7 @@ class BatchExtractionService:
             cancellation=cancellation,
             progress=progress,
             scan_cache=self._scan_cache,
+            managed_paths=(*self._protected_output_paths, settings.password_file),
         )
 
     @staticmethod
@@ -253,7 +259,7 @@ class BatchExtractionService:
         checkpoint_writer: Optional[QueueCheckpoint] = None,
     ) -> BatchSummary:
         token = cancellation or CancellationToken()
-        excluded = PathExclusions(settings.disabled_target_paths)
+        excluded = PathExclusions((*settings.disabled_target_paths, *self._protected_output_paths, settings.password_file))
         if initial_queue is not None:
             initial_queue = tuple((path, depth) for path, depth in initial_queue if not excluded.contains(path))
         self._emit(callback, ExtractionEvent(EventKind.SCAN_STARTED))
@@ -410,6 +416,7 @@ class BatchExtractionService:
                     settings=settings,
                     candidates=archive_candidates,
                     published=published,
+                    excluded=excluded,
                     pending_keys=pending_keys,
                     cancellation=token,
                     callback=callback,
@@ -600,6 +607,7 @@ class BatchExtractionService:
         settings: AppSettings,
         candidates: Sequence[PasswordCandidate],
         published: List[Path],
+        excluded: PathExclusions,
         pending_keys: set[str],
         cancellation: CancellationToken,
         callback: Optional[EventCallback],
@@ -607,10 +615,9 @@ class BatchExtractionService:
         total: int,
     ) -> Tuple[ExtractionResult, Optional[PasswordCandidate]]:
         destination = self.destination_for(archive, settings)
-        excluded = PathExclusions(settings.disabled_target_paths)
         if excluded.contains(archive) or excluded.contains(destination):
             return ExtractionResult(archive=archive, status=ResultStatus.FAILED, attempts=0,
-                                    message="源路径或解压输出路径已关闭，未执行解压"), None
+                                    message="源路径或解压输出路径已关闭或由程序管理，未执行解压"), None
         if not candidates:
             return (
                 ExtractionResult(

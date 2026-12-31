@@ -32,6 +32,7 @@ from .models import (
 from .passwords import PasswordBook, PasswordBookError, ensure_empty_book
 from .path_selection import absolute_path
 from .scanner import ArchiveScanner
+from .managed_paths import cli_paths
 from .service import BatchExtractionService, scan_configured_targets
 from .web_app import WebAppError
 
@@ -305,14 +306,14 @@ def _print_event(event: ExtractionEvent, verbose: bool) -> None:
             print("  输出：{0}".format(event.result.output_directory))
 
 
-def _run_dry_scan(settings: AppSettings) -> int:
+def _run_dry_scan(settings: AppSettings, managed: tuple[Path, ...] = ()) -> int:
     targets = settings.scan_targets
     if not targets:
         raise ConfigError("请至少添加并启用一个待扫描路径")
     for target in targets:
         if not target.exists():
             raise ConfigError("目标路径不存在：{0}".format(target))
-    result = scan_configured_targets(settings, scanner=ArchiveScanner())
+    result = scan_configured_targets(settings, scanner=ArchiveScanner(), managed_paths=managed)
     for warning in result.warnings:
         print("[警告] {0}".format(warning), file=sys.stderr)
     print("找到 {0} 个压缩包：".format(len(result.archives)))
@@ -327,7 +328,6 @@ def _run_output_workflow(settings: AppSettings, summary, cancellation: Cancellat
     from .folder_tools import FolderToolService
     from .junk_library import JunkLibrary
     from .local_tools import LocalFileTools, OperationJournal
-    from .password_stats import PasswordStatistics
     from .web_app import CleanupWebController
     from .workflows import OutputWorkflow
     from .settings_file import SettingsFile
@@ -338,11 +338,7 @@ def _run_output_workflow(settings: AppSettings, summary, cancellation: Cancellat
     config = SettingsFile(config_path)
     config.migrate_legacy()
     library = JunkLibrary(directory / "junk_library.sqlite3", directory / "junk_files", config.section("junk"))
-    protected = (*config.managed_paths(), settings.password_file,
-                 directory / "backups", directory / "backup_settings.json", directory / "pending_restore.json",
-                 *journal.managed_paths(), *library.managed_paths(),
-                 *PasswordStatistics.for_password_file(settings.password_file).managed_paths(),
-                 *(directory / name for name in ("extraction_history.sqlite3", "task_queue.sqlite3", "netdisk_history.sqlite3", "folder_monitor.sqlite3", "netdisk_settings.json", "website_credentials.json", "tool_unrar", "build", "dist", "tests", "scripts", "_desktop_runtime", "desktop_profile", "7z.exe", "7z.dll", "7zzs", "toolUnRar-Desktop.exe", "toolUnRar-Launcher.exe")))
+    protected = (*cli_paths(config_path, settings.password_file), *library.managed_paths())
     cleanup = CleanupWebController(config.section("cleanup"), library, managed_paths=protected)
     tools = LocalFileTools(journal, library.get_quarantine_directory, protected)
     folder_tools = FolderToolService(journal=journal, excluded_paths=protected)
@@ -351,8 +347,10 @@ def _run_output_workflow(settings: AppSettings, summary, cancellation: Cancellat
 
 
 def _run_cli(settings: AppSettings, verbose: bool, dry_run: bool, config_path: Optional[Path] = None) -> int:
+    active_config = config_path or DEFAULT_CONFIG_PATH
+    managed = cli_paths(active_config, settings.password_file)
     if dry_run:
-        return _run_dry_scan(settings)
+        return _run_dry_scan(settings, managed)
     validate_for_run(settings)
     backend = SevenZipBackend.discover(settings.seven_zip_path)
     password_book = PasswordBook.from_file(
@@ -360,13 +358,12 @@ def _run_cli(settings: AppSettings, verbose: bool, dry_run: bool, config_path: O
         include_no_password=settings.try_empty_password,
     )
     cancellation = CancellationToken()
-    summary = BatchExtractionService(backend, config_path=config_path or DEFAULT_CONFIG_PATH).run(
+    summary = BatchExtractionService(backend, config_path=active_config, protected_output_paths=managed).run(
         settings=settings,
         password_book=password_book,
         cancellation=cancellation,
         callback=lambda event: _print_event(event, verbose),
     )
-    active_config = config_path or DEFAULT_CONFIG_PATH
     _run_output_workflow(settings, summary, cancellation, active_config.parent, active_config)
     print(
         "完成：共处理 {0} 个，成功 {1} 个，失败 {2} 个，取消 {3} 个。".format(

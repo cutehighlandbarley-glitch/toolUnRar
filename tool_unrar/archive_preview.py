@@ -31,7 +31,8 @@ def _destination_state(path: Path, excluded: PathExclusions) -> str:
         return "blocked"
 
 
-def preview_archives(settings: AppSettings, cancellation: CancellationToken) -> dict[str, object]:
+def preview_archives(settings: AppSettings, cancellation: CancellationToken,
+                     managed_paths: tuple[Path, ...] = ()) -> dict[str, object]:
     """统计当前可见的首卷和独立压缩包，列表和诊断数量有界。"""
 
     validate_scan_targets(settings)
@@ -41,9 +42,10 @@ def preview_archives(settings: AppSettings, cancellation: CancellationToken) -> 
                         detail=f"已发现 {update.archives} 个压缩包", unit="个文件")
 
     progress = ArchiveScanProgress(publish, "扫描待解压文件")
-    result = scan_configured_targets(settings, cancellation=cancellation, progress=progress)
+    protected = (*managed_paths, settings.password_file)
+    result = scan_configured_targets(settings, cancellation=cancellation, progress=progress, managed_paths=protected)
     progress.finish()
-    excluded = PathExclusions(settings.disabled_target_paths)
+    excluded = PathExclusions((*settings.disabled_target_paths, *protected))
     items = []
     for archive in result.archives[:PREVIEW_LIMIT]:
         if cancellation.is_cancelled:
