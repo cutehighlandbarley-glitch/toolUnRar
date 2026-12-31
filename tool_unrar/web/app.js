@@ -259,7 +259,6 @@ const cleanupRuleEditors = Object.fromEntries([
   },
 })]));
 let cleanupBusy = false;
-let historyBusy = false;
 let cleanupScanId = "";
 let cleanupCandidates = [];
 const cleanupCandidateRows = new Map();
@@ -311,7 +310,6 @@ let connectionCheckRunning = false;
 let workspaceSettingsLoaded = false;
 let serviceOnline = true;
 let applicationStarted = false;
-let extractionHistoryData = null;
 let checkedSevenZipPath = null;
 const loadedFeatures = new Set();
 const loadingFeatures = new Map();
@@ -1686,281 +1684,6 @@ function appendArchiveResult(result, position, total) {
   insertLiveRow(createArchiveResultCard(result, position, total, "live"));
 }
 
-function runStatusMeta(run) {
-  if (run.status === "running" || run.status === "preparing") {
-    return { label: "正在运行", tone: "running", icon: "↻" };
-  }
-  if (run.status === "cancelled") {
-    return { label: "任务已取消", tone: "cancelled", icon: "·" };
-  }
-  if (run.status === "interrupted") {
-    return { label: "异常中断", tone: "failed", icon: "!" };
-  }
-  if (run.status === "error") {
-    return { label: "任务失败", tone: "failed", icon: "!" };
-  }
-  if (Number(run.total) === 0) {
-    return { label: "未发现压缩包", tone: "empty", icon: "0" };
-  }
-  if (Number(run.failed) > 0) {
-    return { label: "完成但有失败", tone: "partial", icon: "!" };
-  }
-  return { label: "全部成功", tone: "success", icon: "✓" };
-}
-
-function createHistoryEmpty(titleText, detailText) {
-  const empty = document.createElement("div");
-  empty.className = "history-empty";
-  const title = document.createElement("strong");
-  title.textContent = titleText;
-  const detail = document.createElement("span");
-  detail.textContent = detailText;
-  empty.append(title, detail);
-  return empty;
-}
-
-function createRunMetric(labelText, value, tone = "") {
-  const metric = document.createElement("span");
-  metric.className = tone ? `history-run-metric ${tone}` : "history-run-metric";
-  const label = document.createElement("small");
-  label.textContent = labelText;
-  const count = document.createElement("strong");
-  count.textContent = String(Number(value) || 0);
-  metric.append(label, count);
-  return metric;
-}
-
-function appendHistoryResultGroup(container, titleText, results, tone) {
-  if (!results.length) return;
-  const group = document.createElement("section");
-  group.className = "history-result-group";
-  group.dataset.state = tone;
-  const heading = document.createElement("h5");
-  heading.textContent = `${titleText} ${results.length}`;
-  group.append(heading);
-  results.forEach((result) => {
-    group.append(
-      createArchiveResultCard(result, result.position, 0, "history"),
-    );
-  });
-  container.append(group);
-}
-
-function historyDateValue(value) {
-  const date = new Date(value || "");
-  if (Number.isNaN(date.getTime())) return "";
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
-function historyRunMatches(run) {
-  const query = normalizeSearchText(elements.historySearch.value);
-  const statusFilter = elements.historyStatusFilter.value;
-  const dateFilter = elements.historyDateFilter.value;
-  const results = Array.isArray(run.results) ? run.results : [];
-  const searchable = normalizeSearchText([
-    ...(Array.isArray(run.target_paths) ? run.target_paths : []),
-    run.error || "",
-    ...(Array.isArray(run.scan_warnings) ? run.scan_warnings : []),
-    ...results.flatMap((item) => [
-      item.archive_path || "",
-      item.output_directory || "",
-      item.message || "",
-    ]),
-  ].join(" "));
-  if (query && !searchable.includes(query)) return false;
-  if (dateFilter && historyDateValue(run.started_at) < dateFilter) return false;
-  if (statusFilter === "success") {
-    return run.status === "completed" && Number(run.failed) === 0;
-  }
-  if (statusFilter === "failed") {
-    return Number(run.failed) > 0 || ["error", "interrupted"].includes(run.status);
-  }
-  if (statusFilter === "cancelled") {
-    return ["cancelled", "interrupted"].includes(run.status);
-  }
-  if (statusFilter === "running") {
-    return ["running", "preparing"].includes(run.status);
-  }
-  return true;
-}
-
-async function retryFailedRun(run) {
-  try {
-    if (passwordBookAddRequest) await passwordBookAddRequest;
-    if (!extractionRunning) await saveConfiguration(false);
-    const result = await api("/api/queue/retry", { method: "POST", body: JSON.stringify({ run_id: run.run_id }) });
-    switchFeature("extract");
-    WorkspaceLayout.reveal(document.getElementById("queue-title"));
-    await window.loadQueueOverview?.();
-    toast(result.message);
-  } catch (error) { toast(error.message, "error"); }
-}
-
-function renderExtractionHistory(data) {
-  extractionHistoryData = data;
-  const allRuns = Array.isArray(data.runs) ? data.runs : [];
-  const runs = allRuns.filter(historyRunMatches);
-  const totalRuns = Number(data.run_count) || allRuns.length;
-  elements.historyCount.textContent = totalRuns > allRuns.length
-    ? `最近 ${allRuns.length} / ${totalRuns} 次`
-    : `${totalRuns} 次任务`;
-  elements.historyFilterState.textContent = `显示 ${runs.length} / ${allRuns.length}`;
-  elements.extractionHistoryList.replaceChildren();
-  if (!runs.length) {
-    elements.extractionHistoryList.append(
-      createHistoryEmpty(
-        allRuns.length ? "没有匹配的历史记录" : "暂无解压历史",
-        allRuns.length
-          ? "可以清空搜索条件或切换任务状态。"
-          : "开始任务后，每个压缩包的最终状态都会保存在这里。",
-      ),
-    );
-    return;
-  }
-
-  const fragment = document.createDocumentFragment();
-  runs.forEach((run, index) => {
-    const status = runStatusMeta(run);
-    const card = document.createElement("details");
-    card.className = "history-run-card";
-    card.dataset.state = status.tone;
-    card.open = index === 0 && (
-      Number(run.failed) > 0 || Number(run.total) <= 12
-    );
-
-    const summary = document.createElement("summary");
-    summary.className = "history-run-summary";
-    const marker = document.createElement("span");
-    marker.className = "history-run-marker";
-    marker.textContent = status.icon;
-    marker.setAttribute("aria-hidden", "true");
-    const copy = document.createElement("span");
-    copy.className = "history-run-copy";
-    const title = document.createElement("strong");
-    title.textContent = run.execution_host ? `${status.label} · 远端 ${run.execution_host}` : status.label;
-    const time = document.createElement("small");
-    time.textContent = formatTimestamp(run.started_at);
-    copy.append(title, time);
-    const metrics = document.createElement("span");
-    metrics.className = "history-run-metrics";
-    metrics.append(
-      createRunMetric("成功", run.succeeded, "success"),
-      createRunMetric("失败", run.failed, "failed"),
-      createRunMetric("总计", run.total),
-    );
-    summary.append(marker, copy, metrics);
-
-    const body = document.createElement("div");
-    body.className = "history-run-body";
-    const targets = Array.isArray(run.target_paths) ? run.target_paths : [];
-    if (targets.length) {
-      const targetBlock = document.createElement("div");
-      targetBlock.className = "history-run-targets";
-      const targetLabel = document.createElement("small");
-      targetLabel.textContent = `扫描位置 ${targets.length} 个`;
-      targetBlock.append(targetLabel);
-      targets.forEach((target) => {
-        const path = document.createElement("code");
-        path.textContent = target;
-        path.title = target;
-        targetBlock.append(path);
-      });
-      body.append(targetBlock);
-    }
-
-    if (run.error) {
-      const error = document.createElement("p");
-      error.className = "history-run-error";
-      error.textContent = run.error;
-      body.append(error);
-    }
-    const warnings = Array.isArray(run.scan_warnings) ? run.scan_warnings : [];
-    warnings.forEach((warning) => {
-      const item = document.createElement("p");
-      item.className = "history-run-warning";
-      item.textContent = `扫描警告：${warning}`;
-      body.append(item);
-    });
-
-    const results = Array.isArray(run.results) ? run.results : [];
-    const failedResults = results.filter((item) => item.status === "failed");
-    if (failedResults.length || run.error) {
-      const tools = document.createElement("div");
-      tools.className = "history-run-tools";
-      if (failedResults.length) {
-        const retryButton = document.createElement("button");
-        retryButton.type = "button";
-        retryButton.textContent = "仅重试失败压缩包";
-        retryButton.addEventListener("click", () => {
-          if (run.execution_host) RemoteExtraction.retry(run).catch((error) => toast(error.message, "error"));
-          else retryFailedRun(run);
-        });
-        tools.append(retryButton);
-      }
-      const errorText = [
-        run.error || "",
-        ...failedResults.map((item) => `${item.archive_path}\n${item.message || "解压失败"}`),
-      ].filter(Boolean).join("\n\n");
-      if (errorText) {
-        const copyButton = document.createElement("button");
-        copyButton.type = "button";
-        copyButton.textContent = "复制本次失败信息";
-        copyButton.addEventListener("click", () => {
-          copyText(errorText, "本次失败信息已复制")
-            .catch((error) => toast(error.message, "error"));
-        });
-        tools.append(copyButton);
-      }
-      body.append(tools);
-    }
-    if (!results.length) {
-      body.append(
-        createHistoryEmpty(
-          run.status === "running" ? "任务正在扫描" : "没有压缩包明细",
-          run.status === "running"
-            ? "发现并处理压缩包后，文件结果会自动出现。"
-            : "本次任务没有生成可记录的压缩包结果。",
-        ),
-      );
-    } else {
-      const resultList = document.createElement("div");
-      resultList.className = "history-result-list";
-      appendHistoryResultGroup(
-        resultList,
-        "失败文件",
-        results.filter((item) => item.status === "failed"),
-        "failed",
-      );
-      appendHistoryResultGroup(
-        resultList,
-        "成功文件",
-        results.filter((item) => item.status === "success"),
-        "success",
-      );
-      appendHistoryResultGroup(
-        resultList,
-        "取消文件",
-        results.filter((item) => item.status === "cancelled"),
-        "cancelled",
-      );
-      body.append(resultList);
-    }
-    if (run.results_truncated) {
-      const note = document.createElement("p");
-      note.className = "history-truncated-note";
-      note.textContent = `本次任务共记录 ${run.result_count} 个文件，界面仅显示前 ${data.max_results_per_run} 个；数据库保留完整记录。`;
-      body.append(note);
-    }
-
-    card.append(summary, body);
-    fragment.append(card);
-  });
-  elements.extractionHistoryList.append(fragment);
-}
-
 function formatHash(value) {
   const hash = String(value || "");
   if (!hash) return "SHA-256 未知";
@@ -3206,21 +2929,6 @@ async function loadQuarantine() {
   return data;
 }
 
-async function loadExtractionHistory(showToast = false) {
-  if (historyBusy) return null;
-  historyBusy = true;
-  elements.refreshHistoryButton.disabled = true;
-  try {
-    const data = await api("/api/history?limit=12");
-    renderExtractionHistory(data);
-    if (showToast) toast("解压历史已刷新");
-    return data;
-  } finally {
-    historyBusy = false;
-    elements.refreshHistoryButton.disabled = false;
-  }
-}
-
 async function saveQuarantineSettings(showToast = true) {
   elements.saveQuarantineButton.disabled = true;
   try {
@@ -3955,15 +3663,10 @@ elements.checkSevenZipButton.addEventListener("click", async () => {
   }
 });
 
-[elements.historySearch, elements.historyStatusFilter, elements.historyDateFilter]
-  .forEach((control) => {
-    control.addEventListener("input", () => {
-      if (extractionHistoryData) renderExtractionHistory(extractionHistoryData);
-    });
-    control.addEventListener("change", () => {
-      if (extractionHistoryData) renderExtractionHistory(extractionHistoryData);
-    });
-  });
+elements.historySearch.addEventListener("input", scheduleHistorySearch);
+elements.historySearch.addEventListener("compositionend", scheduleHistorySearch);
+elements.historyStatusFilter.addEventListener("change", scheduleHistorySearch);
+elements.historyDateFilter.addEventListener("change", scheduleHistorySearch);
 
 window.addEventListener("online", () => checkServiceHealth(true));
 window.addEventListener("offline", () => {

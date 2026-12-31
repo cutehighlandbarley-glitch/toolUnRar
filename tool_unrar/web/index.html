@@ -19,6 +19,7 @@
     <script src="/nas.js" defer></script>
     <script src="/workspace-activity.js" defer></script>
     <script src="/run-records.js" defer></script>
+    <script src="/extraction-history.js" defer></script>
     <script src="/app.js" defer></script>
     <script src="/workbench.js" defer></script>
     <script src="/file-analysis.js" defer></script>
@@ -563,7 +564,7 @@
               <div class="history-filter-toolbar">
                 <label>
                   <span>搜索路径或错误</span>
-                  <input id="history-search" type="search" autocomplete="off" placeholder="输入文件名、目录或失败原因">
+                  <input id="history-search" type="search" autocomplete="off" maxlength="256" placeholder="搜索全部历史中的文件、目录或错误">
                 </label>
                 <label>
                   <span>任务状态</span>
@@ -581,6 +582,7 @@
                 </label>
                 <span id="history-filter-state" class="history-filter-state">显示最近记录</span>
               </div>
+              <div id="history-pages"></div>
               <div id="extraction-history-list" class="extraction-history-list">
                 <div class="history-empty">
                   <strong>暂无解压历史</strong>

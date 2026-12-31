@@ -2650,6 +2650,46 @@ textarea:focus {
   background: var(--warning-soft);
 }
 
+.history-file-controls,
+.history-pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.history-file-controls {
+  justify-content: space-between;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line, #dde7f4);
+}
+
+.history-file-controls select,
+.history-file-controls > button {
+  width: auto;
+  min-height: 32px;
+  max-width: 100%;
+  margin: 0;
+  padding: 4px 10px;
+  border: 1px solid #d2dfef;
+  border-radius: 8px;
+  color: var(--brand-dark);
+  background: white;
+  font-size: inherit;
+}
+
+.history-pager {
+  justify-content: flex-end;
+}
+
+.history-pager button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .history-result-list {
   display: grid;
   gap: 12px;

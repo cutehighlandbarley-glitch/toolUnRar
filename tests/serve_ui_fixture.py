@@ -44,6 +44,9 @@ def main() -> None:
         try:
             url = service.start()
             service.server.netdisk_controller.connector = WebFakeNetdiskConnector()
+            if "--history-pages" in sys.argv:
+                from tests.test_history_pages import populate_history
+                populate_history(service.server.controller._history)
             if "--stream-results" in sys.argv:
                 import time
                 from tool_unrar.progress import report_progress

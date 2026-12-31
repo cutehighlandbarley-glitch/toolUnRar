@@ -948,6 +948,15 @@ class WebTaskController:
 
         return self._history.to_mapping(limit)
 
+    def history_page(self, query: Mapping[str, list[str]]) -> Dict[str, object]:
+        def field(name, default=""):
+            return query.get(name, [default])[0]
+
+        return self._history.page(
+            field("view"), limit=int(field("limit", "12")), offset=int(field("offset", "0")),
+            query=field("q"), since=field("since"), status=field("status", "all"), run_id=field("run_id"),
+        )
+
     def get_run_headers(self, limit: int) -> list[dict]:
         return self._history.run_headers(limit)
 
@@ -2593,8 +2602,10 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
                 return
             query = parse_qs(parsed.query)
             try:
-                limit = int(query.get("limit", ["12"])[0])
-                payload = self.server.controller.get_history(limit)
+                if "view" in query:
+                    payload = self.server.controller.history_page(query)
+                else:
+                    payload = self.server.controller.get_history(int(query.get("limit", ["12"])[0]))
             except ValueError as error:
                 self._send_error_json(HTTPStatus.BAD_REQUEST, str(error))
                 return
