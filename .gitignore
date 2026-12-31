@@ -38,6 +38,7 @@ config.json
 cleanup_rules.json
 desktop_state.json
 desktop.instance
+.workbench.instance
 desktop.log*
 backup_settings.json
 pending_restore.json

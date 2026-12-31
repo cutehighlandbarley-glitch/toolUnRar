@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import http.client
 import io
 import json
 import logging
@@ -13,16 +14,19 @@ import time
 import webbrowser
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence
+from urllib.parse import urlparse
 from urllib.request import ProxyHandler, build_opener
 
 from . import __version__
 from .config import application_directory, load_settings
 from .settings_file import SettingsFile, SettingsSection, settings_store
+from .workspace_instance import InstanceFile
 from .web_app import (
     NativeDirectoryOpener,
     PathPickerError,
     ToolUnRarHTTPServer,
     WebAppError,
+    WorkspaceInUse,
     create_web_server,
     local_web_url,
 )
@@ -76,66 +80,64 @@ class DesktopState:
             LOGGER.exception("无法保存桌面窗口状态")
 
 
-class DesktopInstance:
-    """使用操作系统文件锁确保同一数据目录只启动一个桌面客户端。"""
+class DesktopInstance(InstanceFile):
+    """同一个数据目录只保留一个桌面窗口。"""
 
-    def __init__(self, path: Path) -> None:
-        self.path = path
-        self._file: Any = None
+    def publish(self, url: str, *, attached: bool = False) -> None:
+        self.save({"url": url, "pid": os.getpid(), "attached": attached})
 
-    def acquire(self) -> bool:
-        stream = self.path.open("a+b")
-        if self.path.stat().st_size == 0:
-            stream.write(b" ")
-            stream.flush()
-        stream.seek(0)
-        try:
-            if os.name == "nt":
-                import msvcrt
+    @staticmethod
+    def _activate_attached(pid: int) -> bool:
+        """网页服务属于另一个进程时，直接定位同名且进程号匹配的 Windows 窗口。"""
 
-                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            stream.close()
+        if os.name != "nt" or type(pid) is not int or pid <= 0:
             return False
-        self._file = stream
-        return True
+        import ctypes
+        from ctypes import wintypes
 
-    def publish(self, url: str) -> None:
-        """锁定首字节，其他进程仅读取后面的激活地址。"""
-
-        stream = self._file
-        stream.seek(1)
-        stream.truncate()
-        stream.write(json.dumps({"url": url, "pid": os.getpid()}).encode("utf-8"))
-        stream.flush()
-
-    def activate_existing(self) -> bool:
-        for _ in range(20):
-            try:
-                with self.path.open("rb") as stream:
-                    stream.seek(1)
-                    metadata = json.loads(stream.read().decode("utf-8"))
-                url = str(metadata.get("url", ""))
-                # 只使用本机地址，避免损坏的锁文件将激活请求发到其他来源。
-                from urllib.parse import urlparse
-
-                parsed = urlparse(url)
-                if parsed.scheme != "http" or parsed.hostname != "127.0.0.1":
-                    return False
-                with LOCAL_OPENER.open(url + "api/desktop/activate", timeout=2) as response:
-                    return bool(json.load(response).get("activated"))
-            except (OSError, ValueError):
-                time.sleep(0.1)
+        user32 = ctypes.WinDLL("user32")
+        find = user32.FindWindowExW
+        find.argtypes = (wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR)
+        find.restype = wintypes.HWND
+        owner = wintypes.DWORD()
+        previous = None
+        while handle := find(None, previous, None, WINDOW_TITLE):
+            hwnd = wintypes.HWND(handle)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+            if owner.value == pid:
+                if user32.IsIconic(hwnd):
+                    user32.ShowWindowAsync(hwnd, 9)  # 还原最小化窗口。
+                return bool(user32.SetForegroundWindow(hwnd))
+            previous = handle
         return False
 
-    def close(self) -> None:
-        if self._file is not None:
-            self._file.close()
-            self._file = None
+    def activate_existing(self) -> bool:
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            try:
+                metadata = self.read()
+                if metadata.get("attached"):
+                    if self._activate_attached(metadata.get("pid")):
+                        return True
+                else:
+                    # 只请求本机激活地址，不跟随重定向。
+                    parsed = urlparse(str(metadata.get("url", "")))
+                    if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or not parsed.port:
+                        return False
+                    client = http.client.HTTPConnection("127.0.0.1", parsed.port, timeout=2)
+                    try:
+                        client.request("GET", "/api/desktop/activate")
+                        response = client.getresponse()
+                        if response.status == 200:
+                            data = json.loads(response.read(8192))
+                            if isinstance(data, dict) and data.get("activated") is True:
+                                return True
+                    finally:
+                        client.close()
+            except (OSError, ValueError, http.client.HTTPException):
+                pass
+            time.sleep(0.1)
+        return False
 
 
 class DesktopService:
@@ -149,7 +151,15 @@ class DesktopService:
 
     def start(self) -> str:
         settings = load_settings(self.config_path)
-        server = create_web_server(settings, self.config_path, port=self.preferred_port, fallback_if_port_in_use=True)
+        try:
+            server = create_web_server(settings, self.config_path, port=self.preferred_port, fallback_if_port_in_use=True)
+        except WorkspaceInUse as error:
+            url = error.instance.existing_url()
+            if not url:
+                raise
+            # 只有启动服务的进程可以关闭它，附加的桌面窗口不会停止网页任务。
+            LOGGER.info("复用已启动的本机工作台 %s", url)
+            return url
         self.server = server
         self.thread = threading.Thread(
             target=server.serve_forever,
@@ -173,13 +183,12 @@ class DesktopService:
         if server is None:
             return
         self.server = None
-        server.folder_monitor.close()
-        server.controller.cancel_current()
-        server.netdisk_controller.cancel_current()
-        server.shutdown()
-        server.server_close()
-        if self.thread is not None:
-            self.thread.join(timeout=5)
+        try:
+            server.shutdown()
+        finally:
+            server.server_close()
+            if self.thread is not None:
+                self.thread.join(timeout=5)
 
 
 class DesktopPathPicker:
@@ -250,8 +259,11 @@ def run_desktop(
         state = DesktopState(config.section("desktop"))
         service = DesktopService(config.path, state.port)
         url = service.start()
-        state.save(port=service.server.server_address[1])
-        instance.publish(url)
+        if service.server is not None:
+            state.save(port=service.server.server_address[1])
+        elif self_test:
+            raise WebAppError("独立自检需要使用未被占用的数据目录")
+        instance.publish(url, attached=service.server is None)
         window = webview.create_window(
             WINDOW_TITLE,
             url=url + "?desktop=1",
@@ -263,7 +275,6 @@ def run_desktop(
             zoomable=True,
             **state.window_options(),
         )
-        service.server.path_picker = DesktopPathPicker(window, webview, data_directory)
 
         def activate() -> None:
             if window.events.shown.wait(15):
@@ -272,9 +283,11 @@ def run_desktop(
                 window.on_top = True
                 window.on_top = False
 
-        service.server.desktop_activate = lambda: threading.Thread(
-            target=activate, name="激活桌面窗口", daemon=True,
-        ).start()
+        if service.server is not None:
+            service.server.path_picker = DesktopPathPicker(window, webview, data_directory)
+            service.server.desktop_activate = lambda: threading.Thread(
+                target=activate, name="激活桌面窗口", daemon=True,
+            ).start()
 
         maximized = state.window_options()["maximized"]
 

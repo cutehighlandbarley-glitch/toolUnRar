@@ -10,6 +10,8 @@ from unittest.mock import patch
 
 from scripts.prepare_native_assets import prepare
 from tool_unrar.native_assets import ASSET_DIGESTS, verified_assets
+from tool_unrar.release_files import RUNTIME_FILES, runtime_files
+from tool_unrar.remote import RemoteError
 from tool_unrar.ssh_native import workspace_bundle
 
 
@@ -43,9 +45,12 @@ class NativeAssetsTests(unittest.TestCase):
         self.assertFalse(list(self.directory.iterdir()))
 
     def test_only_verified_files_are_uploaded(self):
-        web = self.directory / "workspace_sources/tool_unrar/web"
-        web.mkdir(parents=True)
-        (web / "index.html").write_text("<main></main>", encoding="utf-8")
+        source = self.directory / "workspace_sources/tool_unrar"
+        for name, path in runtime_files(Path(__file__).resolve().parents[1] / "tool_unrar"):
+            target = source / name
+            target.parent.mkdir(exist_ok=True, parents=True)
+            target.write_bytes(path.read_bytes())
+        (source / "web/local.txt").write_text("不随程序上传", encoding="utf-8")
         assets = self.directory / "workspace_wheels"
         assets.mkdir()
         (assets / self.name).write_bytes(self.content)
@@ -54,5 +59,14 @@ class NativeAssetsTests(unittest.TestCase):
         self.addCleanup(workspace_bundle.cache_clear)
         with patch("sys.frozen", True, create=True), patch("sys._MEIPASS", str(self.directory), create=True):
             with zipfile.ZipFile(io.BytesIO(workspace_bundle(False, "cp311-x86_64"))) as bundle:
-                self.assertEqual(set(bundle.namelist()), {"tool_unrar/web/index.html", f"wheels/{self.name}"})
+                expected = {"tool_unrar/" + name for name in RUNTIME_FILES}
+                self.assertEqual(set(bundle.namelist()), expected | {f"wheels/{self.name}"})
                 self.assertEqual(bundle.read(f"wheels/{self.name}"), self.content)
+
+    def test_incomplete_frozen_workspace_is_rejected_before_upload(self):
+        web = self.directory / "workspace_sources/tool_unrar/web"
+        web.mkdir(parents=True)
+        (web / "index.html").write_text("<main></main>", encoding="utf-8")
+        with patch("sys.frozen", True, create=True), patch("sys._MEIPASS", str(self.directory), create=True):
+            with self.assertRaisesRegex(RemoteError, "__init__.py"):
+                workspace_bundle.__wrapped__(False, "cp311-x86_64")

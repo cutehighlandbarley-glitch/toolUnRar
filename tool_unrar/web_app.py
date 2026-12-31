@@ -18,7 +18,9 @@ import time
 import uuid
 import webbrowser
 from collections import deque
+from contextlib import ExitStack
 from dataclasses import asdict, replace
+from functools import wraps
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -115,6 +117,7 @@ from .archive_preview import preview_archives
 from .managed_paths import application_paths
 from .scanner import ArchiveScanner
 from .service import BatchExtractionService
+from .workspace_instance import WorkspaceInstance
 from .scan_cache import ScanCache
 from .task_queue import PauseGate, TaskQueueRepository
 from .local_tools import LocalFileTools, OperationJournal
@@ -132,6 +135,14 @@ MAX_REQUEST_BYTES = 1024 * 1024
 
 class WebAppError(RuntimeError):
     """本地网页无法启动或执行请求时抛出的异常。"""
+
+
+class WorkspaceInUse(WebAppError):
+    """同一数据目录已在服务中，不能再次初始化数据库或恢复备份。"""
+
+    def __init__(self, instance: WorkspaceInstance):
+        super().__init__("这个数据目录已有工作台运行，请使用已启动的页面，或为其他实例指定独立数据目录")
+        self.instance = instance
 
 
 class TaskConflictError(WebAppError):
@@ -2370,6 +2381,7 @@ class ToolUnRarHTTPServer(ThreadingHTTPServer):
         self.folder_tools = folder_tools
         self.netdisk_controller = netdisk_controller
         self.remote_controller = remote_controller
+        self.instance: Optional[WorkspaceInstance] = None
         self.ssh_workspaces = SshWorkspaces(remote_controller.store if remote_controller is not None else None)
         self.session_token = session_token
         self.path_picker = NativePathPicker
@@ -2406,18 +2418,26 @@ class ToolUnRarHTTPServer(ThreadingHTTPServer):
             super().server_bind()
 
     def server_close(self) -> None:
-        """关闭 HTTP 监听前先停止文件夹监控线程。"""
+        """统一关闭各入口的后台任务，最后才释放数据目录和监听端口。"""
 
-        self.folder_monitor.close()
-        self.controller.cancel_current()
-        self.ssh_workspaces.close()
-        if self.remote_controller is not None:
-            self.remote_controller.close()
-        # 桌面端退出同样需要等待子进程停止、暂存目录清理和最后的检查点提交。
+        # 回调逆序执行。即使某项清理失败，也要通知其他任务退出并释放系统资源。
+        with ExitStack() as cleanup:
+            if self.instance:
+                cleanup.callback(self.instance.close)
+            cleanup.callback(super().server_close)
+            cleanup.callback(self._join_extraction)
+            if self.remote_controller is not None:
+                cleanup.callback(self.remote_controller.close)
+            cleanup.callback(self.ssh_workspaces.close)
+            cleanup.callback(self.netdisk_controller.cancel_current)
+            cleanup.callback(self.controller.cancel_current)
+            cleanup.callback(self.folder_monitor.close)
+
+    def _join_extraction(self) -> None:
+        # 子进程结束后还需要清理暂存目录并提交最后的检查点。
         task = self.controller._current_task
         if task is not None and task.thread is not None and task.thread is not threading.current_thread():
             task.thread.join(timeout=10)
-        super().server_close()
 
 
 class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
@@ -2578,6 +2598,7 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
                     "status": "ok",
                     "version": __version__,
                     "ssh_workspace_api": WORKSPACE_API_VERSION,
+                    "instance": self.server.instance.identity if self.server.instance else "",
                     "native_workspace": getattr(self.server.nas_runtime, "native_identity", ""),
                     "time": time.time(),
                 },
@@ -3458,6 +3479,32 @@ def workspace_settings(config_path: Path, changes: Optional[Mapping[str, Any]] =
         return {name: document.get(name, {}) for name in _WORKSPACE_SETTINGS_SECTIONS}
 
 
+def _single_workbench(create):
+    @wraps(create)
+    def start(settings, config_path, *args, **kwargs):
+        # 必须在建表、恢复备份及标记中断任务之前取得所有权，端口是否空闲不能代表目录可用。
+        instance = WorkspaceInstance(config_path)
+        try:
+            if not instance.acquire():
+                raise WorkspaceInUse(instance)
+        except OSError as error:
+            raise WebAppError(f"无法锁定数据目录，请检查目录权限和文件系统，{error}") from error
+        server = None
+        try:
+            server = create(settings, config_path, *args, **kwargs)
+            server.instance = instance
+            instance.publish(server.server_port, local=server.nas_runtime is None)
+            return server
+        except BaseException:
+            if server is not None:
+                server.server_close()
+            instance.close()
+            raise
+
+    return start
+
+
+@_single_workbench
 def create_web_server(
     settings: AppSettings,
     config_path: Path,
@@ -3650,7 +3697,16 @@ def launch_web_ui(
 ) -> None:
     """启动本机网页服务，并按需在默认浏览器中打开页面。"""
 
-    server = create_web_server(settings, config_path, port=port, fallback_if_port_in_use=fallback_if_port_in_use)
+    try:
+        server = create_web_server(settings, config_path, port=port, fallback_if_port_in_use=fallback_if_port_in_use)
+    except WorkspaceInUse as error:
+        url = error.instance.existing_url()
+        if not url:
+            raise
+        print(f"已接回当前工作台 {url}")
+        if open_browser:
+            webbrowser.open(url, new=2)
+        return
     url = local_web_url(server)
     if port and server.server_port != port:
         print(f"端口 {port} 无法独占监听，已改用 {server.server_port}。")
@@ -3661,6 +3717,4 @@ def launch_web_ui(
     try:
         server.serve_forever(poll_interval=0.2)
     finally:
-        server.folder_monitor.close()
-        server.controller.cancel_current()
         server.server_close()

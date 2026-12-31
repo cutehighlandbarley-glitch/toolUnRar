@@ -59,7 +59,7 @@ class ReleaseTests(unittest.TestCase):
         for name in ["config.json", "sub/Passwords.txt", r"a\desktop_profile\cache", "../config.example.json",
                      "/abs", "C:relative", "junk_files/sample.png", "a/b/history.sqlite3-wal", "data.db",
                      "abc/website_credentials.json", ".config.json-state/lock", "nested/.session_token",
-                     "a/.env.production", "cache.sqlite3-journal", "Desktop_State.json", "pending_restore.json"]:
+                     "a/.env.production", "cache.sqlite3-journal", "Desktop_State.json", "pending_restore.json", ".workbench.instance"]:
             with self.subTest(name=name), self.assertRaises(ValueError):
                 check_entry(name)
         self.assertEqual(check_entry(r"tool_unrar\web\app.js"), "tool_unrar/web/app.js")

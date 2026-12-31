@@ -20,7 +20,7 @@ MODULES = (
     "release_files.py", "remote.py", "remote_batch.py", "review_analysis.py", "review_groups.py",
     "review_reports.py", "run_records.py", "scan_cache.py", "scanner.py", "self_check.py", "service.py",
     "settings_file.py", "ssh_native.py", "ssh_workspace.py", "task_queue.py", "web_app.py",
-    "website_auth.py", "workflows.py",
+    "website_auth.py", "workflows.py", "workspace_instance.py",
 )
 WEB_FILES = (
     "web/app-icon.ico", "web/app-icon.png", "web/app-icon.svg", "web/app.css", "web/app.js",
