@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 
 from tool_unrar import __version__
+from tool_unrar.release_files import runtime_files
 from tool_unrar.native_assets import ASSET_DIGESTS, verified_assets
 
 
@@ -31,13 +32,11 @@ def inputs(root: Path, *, desktop: bool) -> dict:
              (str(root / "7zzs"), ".")]
     binaries += [(str(root / name), ".") for name in ("7z.exe", "7z.dll")]
     sources = root / "tool_unrar"
-    for asset in sorted((sources / "web").iterdir()):
-        if asset.is_file() and not asset.is_symlink() and asset.suffix in {".js", ".css", ".html", ".png", ".svg", ".ico"}:
-            for folder in ("tool_unrar/web", "workspace_sources/tool_unrar/web"):
-                data.append((str(asset), folder))
-    data += [(str(path), "workspace_sources/tool_unrar") for path in sorted(sources.glob("*.py"))
-             if not path.is_symlink()]
-    data.append((str(sources / "licenses"), "workspace_sources/tool_unrar/licenses"))
+    for name, source in runtime_files(sources):
+        folder = (Path("tool_unrar") / name).parent.as_posix()
+        data.append((str(source), "workspace_sources/" + folder))
+        if name.startswith("web/"):
+            data.append((str(source), folder))
     resources = verified_assets(root / "build/native-python311-wheels")
     if resources and len(resources) != len(ASSET_DIGESTS):
         raise ValueError("原生工作台组件不完整，请先运行 python scripts/prepare_native_assets.py")

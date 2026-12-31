@@ -10,7 +10,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from scripts.build_release import ROOT, RUNTIME, check_defaults, check_entry, install_program
+from scripts.build_release import ROOT, RUNTIME, check_defaults, check_entry, install_program, verify_workspace
+from tool_unrar.release_files import RUNTIME_FILES, WEB_FILES, runtime_files
 from tool_unrar import __version__, cli
 from tool_unrar.backend import BackendNotFoundError, SevenZipBackend
 from tool_unrar.desktop import main as desktop_main
@@ -27,10 +28,38 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "默认配置"):
             check_defaults(json.dumps(edited).encode())
 
+    def test_release_inventory_contains_all_modules_and_ui_files(self):
+        package = ROOT / "tool_unrar"
+        files = {name for name, _ in runtime_files(package)}
+        self.assertEqual(len(files), len(RUNTIME_FILES))
+        sources = [*package.glob("*.py"), *(package / "web").iterdir(), *(package / "licenses").iterdir()]
+        self.assertEqual(files, {item.relative_to(package).as_posix() for item in sources if item.is_file()})
+
+    def test_release_rejects_missing_modified_or_extra_workspace_files(self):
+        files = {}
+        for name, path in runtime_files(ROOT / "tool_unrar"):
+            files["workspace_sources/tool_unrar/" + name] = path.read_bytes()
+            if name in WEB_FILES:
+                files["tool_unrar/" + name] = path.read_bytes()
+        verify_workspace(files, files.__getitem__)
+        for key in ("tool_unrar/web/archive-preview.js", "workspace_sources/tool_unrar/service.py"):
+            with self.subTest(name=key):
+                content = files.pop(key)
+                with self.assertRaisesRegex(ValueError, "发布清单"):
+                    verify_workspace(files, files.__getitem__)
+                files[key] = b""
+                with self.assertRaisesRegex(ValueError, "源码不一致"):
+                    verify_workspace(files, files.__getitem__)
+                files[key] = content
+        files["workspace_sources/tool_unrar/私人笔记.py"] = b""
+        with self.assertRaisesRegex(ValueError, "发布清单"):
+            verify_workspace(files, files.__getitem__)
+
     def test_reject_private_and_unsafe_paths(self):
         for name in ["config.json", "sub/Passwords.txt", r"a\desktop_profile\cache", "../config.example.json",
                      "/abs", "C:relative", "junk_files/sample.png", "a/b/history.sqlite3-wal", "data.db",
-                     "abc/website_credentials.json", ".config.json-state/lock", "nested/.session_token"]:
+                     "abc/website_credentials.json", ".config.json-state/lock", "nested/.session_token",
+                     "a/.env.production", "cache.sqlite3-journal", "Desktop_State.json", "pending_restore.json"]:
             with self.subTest(name=name), self.assertRaises(ValueError):
                 check_entry(name)
         self.assertEqual(check_entry(r"tool_unrar\web\app.js"), "tool_unrar/web/app.js")

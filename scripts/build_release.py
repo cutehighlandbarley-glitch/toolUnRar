@@ -22,6 +22,7 @@ from scripts.windows_inputs import verify_tools
 from tool_unrar import __version__
 from tool_unrar.native_assets import ASSET_DIGESTS, verified_assets
 from tool_unrar.settings_file import atomic_text
+from tool_unrar.release_files import NOTICES, WEB_FILES, runtime_files
 
 BUILD = ROOT / "build"
 RELEASES = BUILD / "releases" / __version__
@@ -32,7 +33,7 @@ DEFAULTS_HASH = "a12c3cda1b4f283205b4019185c0f4d75ccca0e90cf3e047adda4cfd48aae90
 PRIVATE_NAMES = frozenset({
     "config.json", "passwords.txt", "remote_hosts.json", "website_accounts.json", "website_credentials.json",
     "cleanup_rules.json", "netdisk_settings.json", "nas_download_key.txt", ".session_token", "desktop.instance",
-    "desktop-check.json", "desktop_profile", ".env", "junk_files", "backups", "cleanup_reports",
+    "backup_settings.json", "pending_restore.json", "desktop_state.json", "desktop-check.json", "desktop_profile", ".env", "junk_files", "backups", "cleanup_reports",
 })
 
 
@@ -55,10 +56,27 @@ def check_entry(name: str) -> str:
     if not path.parts or path.is_absolute() or ".." in path.parts or ":" in name:
         raise ValueError(f"发布包内的路径不合法，{name}")
     if (PRIVATE_NAMES.intersection(part.lower() for part in path.parts)
-            or any(part.startswith(".config.json") for part in path.parts)
-            or path.name.lower().endswith((".sqlite3", ".db", ".log", ".tmp", ".sqlite3-shm", ".sqlite3-wal"))):
+            or any(part.lower().startswith((".config.json", ".env.", ".toolunrar-stage-")) for part in path.parts)
+            or path.name.lower().endswith((".sqlite3", ".db", ".log", ".tmp", ".sqlite3-shm", ".sqlite3-wal", ".sqlite3-journal"))):
         raise ValueError(f"发布包含有运行数据，{name}")
     return path.as_posix()
+
+
+def verify_workspace(files, read) -> None:
+    """不仅检查工作台版本号，还要核对每个模块、许可与两份网页资源的实际内容。"""
+
+    required = {}
+    for name, source in runtime_files(ROOT / "tool_unrar"):
+        required["workspace_sources/tool_unrar/" + name] = source
+        if name in WEB_FILES:
+            required["tool_unrar/" + name] = source
+    actual = {name for name in files if name.startswith(("workspace_sources/", "tool_unrar/web/"))}
+    if actual != required.keys():
+        difference = sorted(actual.symmetric_difference(required))
+        raise ValueError("程序与发布清单不一致，请检查 " + "、".join(difference[:5]))
+    for name, source in required.items():
+        if read(name) != source.read_bytes():
+            raise ValueError(f"程序文件与源码不一致，{name}")
 
 
 def inspect_program(program: Path, variant: str) -> None:
@@ -86,11 +104,7 @@ def inspect_program(program: Path, variant: str) -> None:
     for name in ("7z.exe", "7z.dll", "7zzs"):
         if hashlib.sha256(read(name)).hexdigest() != sha256(ROOT / name):
             raise ValueError(f"内置工具与原件不一致，{name}")
-    for name in ("index.html", "app.js", "app.css", "extraction-history.js", "app-icon.ico"):
-        expected = (ROOT / "tool_unrar/web" / name).read_bytes()
-        for prefix in ("tool_unrar/web/", "workspace_sources/tool_unrar/web/"):
-            if read(prefix + name) != expected:
-                raise ValueError(f"桌面和 SSH 的界面资源不一致，{name}")
+    verify_workspace(files, read)
     if __version__.encode() not in read("workspace_sources/tool_unrar/__init__.py"):
         raise ValueError("远程工作台版本与本机不一致")
     expected_assets = verified_assets(BUILD / "native-python311-wheels")
@@ -135,7 +149,11 @@ def write_notices(destination: Path) -> None:
     shutil.copy2(ROOT / "LICENSE", destination / "LICENSE.txt")
     shutil.copy2(ROOT / "docs/便携版使用说明.md", destination / "使用说明.md")
     notices = destination / "第三方许可"
-    shutil.copytree(ROOT / "tool_unrar/licenses", notices / "7-Zip")
+    for name in NOTICES:
+        source = ROOT / "tool_unrar" / name
+        target = notices / ("Tesseract" if source.name == "tessdata-fast.txt" else "7-Zip") / source.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
     python_license = Path(sys.base_prefix) / "LICENSE.txt"
     if python_license.is_file():
         shutil.copy2(python_license, notices / "Python.txt")
@@ -159,6 +177,20 @@ def write_notices(destination: Path) -> None:
             target = notices / name / Path(*PurePosixPath(filename).parts[1:])
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(dist.locate_file(entry), target)
+    for asset in verified_assets(BUILD / "native-python311-wheels"):
+        if asset.suffix == ".traineddata":
+            versions.append(f"{asset.name}  https://github.com/tesseract-ocr/tessdata_fast")
+            continue
+        library, version = asset.name.split("-")[:2]
+        versions.append(f"SSH 离线组件 {library} {version}  https://pypi.org/project/{library}/{version}/")
+        with zipfile.ZipFile(asset) as wheel:
+            for item in wheel.infolist():
+                name = PurePosixPath(check_entry(item.filename))
+                if (not item.is_dir() and name.parts[0].endswith(".dist-info")
+                        and name.name.upper().startswith(("LICENSE", "COPYING", "NOTICE", "COPYRIGHT"))):
+                    target = notices / "SSH" / library / Path(*name.parts[1:])
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(wheel.read(item))
     (notices / "构建依赖.txt").write_text("\n".join(versions) + "\n", encoding="utf-8-sig")
 
 

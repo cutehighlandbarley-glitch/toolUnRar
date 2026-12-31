@@ -17,6 +17,7 @@ from pathlib import Path
 from . import __version__
 from .native_assets import verified_assets
 from .progress import report_progress
+from .release_files import runtime_files
 from .remote import ParamikoConnection, RemoteError, RemoteHost, local_tool_binary
 
 
@@ -31,15 +32,11 @@ def workspace_bundle(include_tool: bool, wheel_tag: str = "") -> bytes:
     source = source_directory()
     content = io.BytesIO()
     with zipfile.ZipFile(content, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
-        if not (source / "web" / "index.html").is_file():
-            raise RemoteError("安装包缺少原生工作台程序资源")
-        for path in sorted((*source.glob("*.py"), *(source / "web").iterdir())):
-            if path.is_file() and path.suffix in {".py", ".html", ".js", ".css", ".png", ".svg", ".ico"}:
-                bundle.writestr("tool_unrar/" + path.relative_to(source).as_posix(), path.read_bytes())
-        for license_name in ("7-Zip.md", "7-Zip-linux.txt", "7-Zip-windows.txt", "LGPL-2.1.txt"):
-            notice = source / "licenses" / license_name
-            if notice.is_file():
-                bundle.writestr("tool_unrar/licenses/" + license_name, notice.read_bytes())
+        try:
+            for name, path in runtime_files(source):
+                bundle.writestr("tool_unrar/" + name, path.read_bytes())
+        except (OSError, ValueError, RuntimeError) as error:
+            raise RemoteError(f"无法准备原生工作台更新包，{error}") from error
         if include_tool:
             executable = local_tool_binary()
             if executable and executable.is_file():
@@ -49,6 +46,8 @@ def workspace_bundle(include_tool: bool, wheel_tag: str = "") -> bytes:
                       else source.parent / "build" / "native-python311-wheels")
             for asset in verified_assets(wheels):
                 bundle.write(asset, f"wheels/{asset.name}")
+        if sum(item.file_size for item in bundle.infolist()) > 64 * 1024 * 1024:
+            raise RemoteError("原生工作台更新包超出远端解包限制，请检查离线组件")
     return content.getvalue()
 
 
