@@ -13,15 +13,15 @@
 图片、视频和离线中文识别组件按远端 Python 与 CPU 匹配。针对 CPython 3.11、Linux x86_64 的可选离线组件，可在客户端重新打包前下载到 `build/native-python311-wheels`。客户端仅将匹配的安装包交给远端工作台，安装目录与系统 Python 环境独立。其他环境可使用本机已安装的 Pillow 和 zxing-cpp，缺少时解压、清理规则和文件整理仍可用。
 
 ```powershell
-python -m pip download --only-binary=:all: --platform manylinux_2_28_x86_64 --implementation cp --python-version 3.11 --abi cp311 --no-deps --dest build/native-python311-wheels "Pillow>=12.0,<13" "zxing-cpp>=3.0,<4" "av>=16,<20" "tesserocr>=2.7,<3"
-python deploy/fnos/prepare_ocr.py
+python scripts/prepare_native_assets.py
+python scripts/prepare_native_assets.py --check
 ```
 
-准备脚本从 Tesseract 官方 tessdata_fast 仓库下载简体中文与英文模型并核对摘要。只在打包前联网，SSH 连接后离线安装到工作台私有目录。也可以使用系统已安装的 Tesseract 和简体中文语言数据。Docker 镜像通过系统软件包提供文字识别。
+准备脚本校验固定版本的离线依赖和中英文识别模型。运行 `python scripts/build_release.py --with-native` 将它们包含在 Windows 便携版中。安装包准备阶段需要联网，连接后可以把组件离线安装到工作台私有目录。已配置的系统 Tesseract 也可使用，Docker 镜像自带中文和英文识别。
 
 ## Docker 兼容部署
 
-## 目录与运行用户
+### 目录与运行用户
 
 配置、下载、结果和垃圾隔离使用四个独立目录，不挂载整块磁盘或 Docker 控制接口。配置目录保存 `config.json`、密码本、数据库和下载回调密钥。镜像中仅包含程序。
 
@@ -29,11 +29,17 @@ python deploy/fnos/prepare_ocr.py
 2. 将项目上传到 NAS，在 `deploy/fnos` 中复制 `.env.example` 为 `.env`，填写实际路径。
 3. `PUID`、`PGID` 分别填写 NAS 用户的 UID 和主组 GID，可通过 `id 用户名` 查询；所选目录需要允许该用户读写。应用不会自动更改其他文件的所有者或权限。
 4. 在该目录执行 `docker compose run --rm --build toolunrar --check` 检查目录和解压工具。
-5. 执行 `docker compose up -d --build`，访问 `http://NAS地址:8765/`。地址不包含 token，密码本保持明文。
+5. 执行 `docker compose up -d --build` 并用 `docker compose ps` 查看状态。默认仅将容器端口发布到 NAS 本机，建议从桌面工作台的「SSH 连接」进入。也可在电脑执行以下命令并保留终端，再打开 [本机转发的工作台](http://127.0.0.1:18766/)。
 
-已导入本地镜像时可执行 `docker compose up -d --no-build`。默认镜像名为 `toolunrar-fnos:5.26.18`。
+```sh
+ssh -N -L 127.0.0.1:18766:127.0.0.1:8765 用户名@NAS地址
+```
 
-如果 Windows 通过共享目录访问同一下载位置，可在 `.env` 设置 `DOWNLOAD_SMB_PREFIX='\\cutefn\Main\Baidu'`。网页任务可继续使用这一共享路径或其子目录，服务会在已挂载的 `/downloads` 中处理。共享前缀填写对应 `DOWNLOADS_DIR` 的完整路径。
+**访问范围**　工作台没有独立的多用户登录。能打开页面的人也能读取明文密码本和操作挂载文件。确需局域网直连时，将 `.env` 的 `WEB_BIND` 设为 NAS 的具体内网地址，限制允许访问的设备，再运行 `docker compose up -d`，使用 `http://NAS地址:8765/`。不要将端口发布到公网。旧版 `.env` 中显式填写的 `0.0.0.0` 会继续生效，改为 `127.0.0.1` 后重新创建容器即可恢复仅本机访问。直接执行 `python -m tool_unrar.nas` 和 SSH 原生工作台默认只在本机监听。
+
+已导入本地镜像时可执行 `docker compose up -d --no-build`。默认镜像名为 `toolunrar-fnos:5.27.0`。
+
+如果 Windows 通过共享目录访问同一下载位置，可在 `.env` 设置 `DOWNLOAD_SMB_PREFIX='\\NAS\Main\Baidu'`。网页任务可继续使用这一共享路径或其子目录，服务会在已挂载的 `/downloads` 中处理。共享前缀填写对应 `DOWNLOADS_DIR` 的完整路径。
 
 需要在网页中浏览和解压下载目录之外的文件时，可在 `compose.yaml` 同目录创建 `compose.override.yaml`。将 `source` 改为飞牛上的实际目录，`target` 和 `TOOL_UNRAR_EXTRA_SCAN_DIR` 填写同一个容器路径。重新创建容器后，可在「本地解压 → 浏览添加」中选择这个目录。
 
@@ -60,7 +66,7 @@ services:
 
 新数据目录默认启用监控和自动入队，并开启成功输出中的精确垃圾样本隔离。遇到同名输出会自动改名。第一次扫描为已有文件建立基线。后续新增或变化的压缩包会等待整组分卷稳定。出现 `.aria2` 等下载标记、空文件或中间缺卷时暂缓。
 
-文件暂时不变并不证明下载完成。建议下载器接入下方完成回调；密码和压缩包完整性测试通过、正式解压无警告后才删除源包。垃圾的推测识别保留预览和手动勾选，自动隔离只匹配已经学习的内容特征。
+文件暂时不变并不证明下载完成。建议下载器接入下方完成回调；默认开启「成功后删除源包」，密码和完整性测试通过、输出数量与体积核对成功且没有警告后才会删源。需要保留原件时先关闭该开关。垃圾的推测识别保留预览和手动勾选，自动隔离只匹配已经学习的内容特征。
 
 监控目录、每个目录的开关及解压选项都在同一个网页修改。监控可以关闭，自动入队可以独立关闭。停止队列后，监控不会擅自恢复已停止的执行。服务重启后，旧的中断队列需要在网页明确继续，新发现的下载继续按当前监控设置观察。
 

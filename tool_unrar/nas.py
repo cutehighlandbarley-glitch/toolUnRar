@@ -202,6 +202,14 @@ def prepare_nas(environment: Mapping[str, str] = os.environ):
     return runtime, settings, config_path
 
 
+def service_host(runtime: NasRuntime, environment: Mapping[str, str] = os.environ) -> str:
+    """只有容器内监听所有接口，由宿主机控制发布范围。原生工作台始终只监听本机。"""
+
+    if not runtime.native_identity and environment.get("TOOL_UNRAR_CONTAINER") == "1":
+        return "0.0.0.0"
+    return "127.0.0.1"
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="toolUnRar NAS 常驻服务")
     parser.add_argument("--check", action="store_true", help="只检查挂载目录和解压工具，不启动任务")
@@ -221,13 +229,13 @@ def main(argv=None) -> int:
             print(json.dumps({"passed": True, "version": __version__, "data_directory": str(runtime.data_directory), "seven_zip": str(backend.executable)}, ensure_ascii=False))
             return 0
         from .web_app import create_web_server
-        bind_host = "127.0.0.1" if runtime.native_identity else "0.0.0.0"
+        bind_host = service_host(runtime)
         server = create_web_server(settings, config_path, host=bind_host, port=port, nas_runtime=runtime)
         def stop(signum, frame):
             threading.Thread(target=server.shutdown, daemon=True).start()
         signal.signal(signal.SIGTERM, stop)
         signal.signal(signal.SIGINT, stop)
-        print("NAS 服务已启动，端口 {0}；持久化数据目录：{1}".format(port, runtime.data_directory), flush=True)
+        print(f"NAS 服务已启动，监听 {bind_host}:{port}，数据目录位于 {runtime.data_directory}", flush=True)
         try:
             server.serve_forever(poll_interval=0.2)
         finally:

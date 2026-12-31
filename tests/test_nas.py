@@ -14,7 +14,7 @@ from pathlib import Path
 
 from tests.test_folder_monitor import MutableClock
 from tool_unrar.folder_monitor import FolderMonitorRepository, FolderMonitorService, FolderMonitorError
-from tool_unrar.nas import prepare_nas
+from tool_unrar.nas import prepare_nas, service_host
 from tool_unrar.web_app import create_web_server, WebAppError
 from tool_unrar.nas_seed import export_seed
 from tool_unrar.password_stats import PasswordStatistics
@@ -39,6 +39,14 @@ class NasTests(unittest.TestCase):
     def tearDown(self):
         self.monitor.close()
         self.temporary.cleanup()
+
+    def test_network_binding_is_local_except_inside_docker(self):
+        from dataclasses import replace
+
+        self.assertEqual(service_host(self.runtime, {}), "127.0.0.1")
+        docker = {"TOOL_UNRAR_CONTAINER": "1"}
+        self.assertEqual(service_host(self.runtime, docker), "0.0.0.0")
+        self.assertEqual(service_host(replace(self.runtime, native_identity="本机"), docker), "127.0.0.1")
 
     def test_initialization_is_persistent_and_does_not_rewrite_existing_data(self):
         self.assertTrue(self.settings.workflow_cleanup)

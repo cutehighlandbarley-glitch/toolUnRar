@@ -1,11 +1,21 @@
 # 仅允许源码和依赖清单进入构建上下文，不发送本机配置、密码或数据库。
-*
-!tool_unrar/
-!tool_unrar/**
+**
+!tool_unrar/*.py
+!tool_unrar/web/*.html
+!tool_unrar/web/*.css
+!tool_unrar/web/*.js
+!tool_unrar/web/app-icon.ico
+!tool_unrar/web/app-icon.png
+!tool_unrar/web/app-icon.svg
+!tool_unrar/licenses/*
 !requirements.txt
 !7zzs
-!deploy/
-!deploy/fnos/
 !deploy/fnos/Dockerfile
 **/__pycache__/
 **/*.pyc
+**/.env*
+**/*.sqlite3*
+**/passwords.txt
+**/*.json
+**/backups/
+**/junk_files/

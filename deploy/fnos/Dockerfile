@@ -1,6 +1,6 @@
 FROM python:3.12-slim-trixie
 
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/config TZ=Asia/Shanghai
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/config TZ=Asia/Shanghai TOOL_UNRAR_CONTAINER=1
 WORKDIR /app
 
 # RAR 解码插件来自 Debian 官方 non-free 仓库，避免容器只能处理 ZIP 和 7z。

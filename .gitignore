@@ -43,3 +43,13 @@ backup_settings.json
 pending_restore.json
 nas_download_key.txt
 deploy/fnos/.env
+# 本地依赖、备份和诊断结果可能含有个人路径或私有配置
+.venv/
+.venv-*/
+.env
+.env.local
+backups/
+desktop-check.json
+.toolunrar-stage-*/
+*.sqlite3-journal
+node_modules/
