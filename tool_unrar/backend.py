@@ -21,6 +21,8 @@ from .models import (
     PasswordCheckStatus,
 )
 from .process_utils import background_process_options
+from .process_output import read_tool_output
+from .progress import report_archive
 
 
 class BackendNotFoundError(RuntimeError):
@@ -214,11 +216,11 @@ class SevenZipBackend(ArchiveBackend):
             str(self.executable),
             command,
             "-y",
-            "-bd",
             "-bb0",
             "-sccUTF-8",
             "-spd",
-            "-bsp0",
+            "-bsp2",
+            "-bse1",
         ]
         if candidate.value:
             arguments.append("-p" + candidate.value)
@@ -233,7 +235,7 @@ class SevenZipBackend(ArchiveBackend):
                 arguments,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
+                stderr=subprocess.PIPE,
                 **background_process_options(),
             )
         except OSError as error:
@@ -242,32 +244,19 @@ class SevenZipBackend(ArchiveBackend):
                 output="无法启动 7-Zip：{0}".format(error),
             )
 
-        output = b""
-        while True:
-            if cancellation.is_cancelled:
-                process.terminate()
-                try:
-                    output, _ = process.communicate(timeout=2)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    output, _ = process.communicate()
-                decoded = self._decode_output(output)
-                return CommandResult(
-                    return_code=process.returncode or 255,
-                    output=self._redact(decoded, candidate),
-                    cancelled=True,
-                )
-            try:
-                output, _ = process.communicate(timeout=0.2)
-                break
-            except subprocess.TimeoutExpired:
-                continue
-
+        stage = "正在测试压缩包" if command == "t" else "正在解压文件"
+        try:
+            output, cancelled = read_tool_output(
+                process, cancellation, lambda percent: report_archive(stage, percent),
+            )
+        except OSError as error:
+            return CommandResult(return_code=7, output=str(error))
         decoded = self._decode_output(output)
         return CommandResult(
-            return_code=process.returncode or 0,
+            return_code=process.returncode if process.returncode is not None else 255,
             output=self._redact(decoded, candidate),
-            totals=seven_zip_totals(decoded),
+            cancelled=cancelled,
+            totals=None if cancelled else seven_zip_totals(decoded),
         )
 
     @staticmethod

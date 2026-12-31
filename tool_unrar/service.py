@@ -16,6 +16,7 @@ from .backend import ArchiveBackend
 from .extraction_output import output_stage, publish_output
 from .models import (
     AppSettings,
+    ArchivePhase,
     BatchSummary,
     CancellationToken,
     EventKind,
@@ -26,6 +27,7 @@ from .models import (
     ResultStatus,
 )
 from .passwords import PasswordBook
+from .progress import observe_archive, report_archive
 from .password_stats import PasswordRanking, PasswordStatistics, PasswordStatisticsError
 from .scan_cache import ScanCache
 from .task_queue import QueueCheckpoint
@@ -374,35 +376,46 @@ class BatchExtractionService:
                     total=total,
                 ),
             )
-            archive_fingerprint = None
-            # 删除成功的源包不会留在原处，若以后出现同名文件，恢复时始终把它当作新输入。
-            if (checkpoint_writer is not None or checkpoint is not None) and not settings.delete_after_success:
-                try:
-                    archive_fingerprint = file_snapshot(archive, cancelled=lambda: token.is_cancelled)
-                except InterruptedError:
-                    interrupted = True
-                    break
-                except (OSError, ValueError) as error:
-                    record_warning("无法建立文件检查点：{0}".format(error))
-            published: List[Path] = []
-            new_entries: list[tuple[Path, int]] = []
-            archive_candidates = ordered_candidates
-            if statistics is not None:
-                try:
-                    archive_candidates = statistics.context_order(archive.parent, settings.password_origin_url, ordered_candidates)
-                except PasswordStatisticsError as error:
-                    record_warning("目录密码优先级读取失败：{0}；继续使用全局排序".format(error))
-            result, matched_candidate = self._extract_one(
-                archive=archive,
-                settings=settings,
-                candidates=archive_candidates,
-                published=published,
-                pending_keys=pending_keys,
-                cancellation=token,
-                callback=callback,
-                current=current,
-                total=total,
-            )
+
+            def phase(stage: str, percent: Optional[int], elapsed: float) -> None:
+                self._emit(callback, ExtractionEvent(
+                    EventKind.ARCHIVE_PROGRESS, message=stage, current=current, total=total,
+                    phase=ArchivePhase(str(archive), percent, elapsed),
+                ))
+
+            with observe_archive(phase):
+                archive_fingerprint = None
+                # 删除成功的源包不会留在原处，若以后出现同名文件，恢复时始终把它当作新输入。
+                if (checkpoint_writer is not None or checkpoint is not None) and not settings.delete_after_success:
+                    try:
+                        archive_fingerprint = file_snapshot(
+                            archive, cancelled=lambda: token.is_cancelled,
+                            on_read=lambda done, size: report_archive("正在校验源包", done * 100 // max(1, size)),
+                        )
+                    except InterruptedError:
+                        interrupted = True
+                        break
+                    except (OSError, ValueError) as error:
+                        record_warning("无法建立文件检查点：{0}".format(error))
+                published: List[Path] = []
+                new_entries: list[tuple[Path, int]] = []
+                archive_candidates = ordered_candidates
+                if statistics is not None:
+                    try:
+                        archive_candidates = statistics.context_order(archive.parent, settings.password_origin_url, ordered_candidates)
+                    except PasswordStatisticsError as error:
+                        record_warning("目录密码优先级读取失败：{0}；继续使用全局排序".format(error))
+                result, matched_candidate = self._extract_one(
+                    archive=archive,
+                    settings=settings,
+                    candidates=archive_candidates,
+                    published=published,
+                    pending_keys=pending_keys,
+                    cancellation=token,
+                    callback=callback,
+                    current=current,
+                    total=total,
+                )
             results.append(result)
             if matched_candidate is not None and result.status is ResultStatus.SUCCESS:
                 if statistics is not None:

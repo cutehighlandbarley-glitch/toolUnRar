@@ -282,6 +282,9 @@ def _print_event(event: ExtractionEvent, verbose: bool) -> None:
         print("  {0}".format(event.message))
     elif event.kind is EventKind.ARCHIVE_STARTED:
         print("[{0}/{1}] {2}".format(event.current, event.total, event.message))
+    elif event.kind is EventKind.ARCHIVE_PROGRESS and verbose and event.phase is not None:
+        percent = "" if event.phase.percent is None else f" {event.phase.percent}%"
+        print(f"  {event.message}{percent}，已用 {event.phase.elapsed:g} 秒", flush=True)
     elif event.kind is EventKind.PASSWORD_ATTEMPT and verbose:
         print("  尝试 {0}：{1}".format(event.attempt, event.message))
     elif event.kind is EventKind.ARCHIVE_COMPLETED and event.result is not None:

@@ -11,7 +11,40 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
 
 _reporter: ContextVar[Callable[..., None] | None] = ContextVar("operation_progress", default=None)
+_archive_observer: ContextVar[Callable[..., None] | None] = ContextVar("archive_progress", default=None)
 _candidate_observer: ContextVar[Callable[..., None] | None] = ContextVar("scan_candidates", default=None)
+
+
+@contextmanager
+def observe_archive(callback: Callable[[str, int | None, float], None]) -> Iterator[None]:
+    """短任务无需显示中间状态。大文件按时间合并进度，避免高频写日志和更新界面。"""
+
+    started = last = time.monotonic()
+    last_value = None
+
+    def publish(stage: str, percentage: int | None) -> None:
+        nonlocal last, last_value
+        now = time.monotonic()
+        if now - started < 0.18:
+            return
+        if last_value and last_value[0] == stage:
+            if now - last < 0.2 or (last_value[1] == percentage and now - last < 2):
+                return
+        last = now
+        last_value = (stage, percentage)
+        callback(stage, percentage, round(now - started, 1))
+
+    token = _archive_observer.set(publish)
+    try:
+        yield
+    finally:
+        _archive_observer.reset(token)
+
+
+def report_archive(stage: str, percentage: int | None = None) -> None:
+    callback = _archive_observer.get()
+    if callback:
+        callback(stage, None if percentage is None else max(0, min(100, int(percentage))))
 
 
 @contextmanager

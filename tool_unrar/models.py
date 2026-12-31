@@ -40,6 +40,7 @@ class EventKind(str, Enum):
     SCAN_WARNING = "scan_warning"
     SCAN_COMPLETED = "scan_completed"
     ARCHIVE_STARTED = "archive_started"
+    ARCHIVE_PROGRESS = "archive_progress"
     ARCHIVES_DISCOVERED = "archives_discovered"
     PASSWORD_ATTEMPT = "password_attempt"
     ARCHIVE_COMPLETED = "archive_completed"
@@ -191,6 +192,15 @@ class ArchiveScanUpdate:
 
 
 @dataclass(frozen=True)
+class ArchivePhase:
+    """同一压缩包的阶段进度。百分比为空时只显示阶段与用时。"""
+
+    path: str
+    percent: Optional[int]
+    elapsed: float
+
+
+@dataclass(frozen=True)
 class ExtractionEvent:
     kind: EventKind
     message: str = ""
@@ -200,6 +210,7 @@ class ExtractionEvent:
     result: Optional[ExtractionResult] = None
     summary: Optional[BatchSummary] = None
     scan: Optional[ArchiveScanUpdate] = None
+    phase: Optional[ArchivePhase] = None
 
 
 class CancellationToken:

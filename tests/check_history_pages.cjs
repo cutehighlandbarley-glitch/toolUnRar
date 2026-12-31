@@ -51,6 +51,17 @@ async function main() {
     await page.locator("#extraction-history-panel").screenshot({path: path.join(shots, "history-page.png")});
     await page.setViewportSize({width: 375, height: 780});
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+    const progress = await page.evaluate(() => {
+      handleEvent({kind: "archive_progress", current: 2, total: 4, message: "正在解压文件",
+        phase: {path: "样本.7z", percent: 47, elapsed: 9}});
+      const details = [elements.progressBar.style.width, elements.progressLabel.textContent,
+        elements.progressValue.textContent, elements.archiveScanPath.textContent];
+      handleEvent({kind: "archive_progress", current: 2, total: 4, message: "正在写入目标目录",
+        phase: {path: "样本.7z", percent: null, elapsed: 10}});
+      details.push(elements.progressTrack.hasAttribute("aria-valuenow"));
+      return details;
+    });
+    assert.deepEqual(progress, ["47%", "正在解压文件 · 47%", "2 / 4", "样本.7z", false]);
     const counts = await page.evaluate(() => {
       clearLog();
       batchLiveRows(() => {

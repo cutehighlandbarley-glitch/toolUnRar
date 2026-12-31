@@ -13,6 +13,7 @@ from typing import Iterator, Optional, Sequence, Tuple
 from .archive_checks import ArchiveTotals
 from .file_moves import rename_no_replace
 from .models import CancellationToken, OverwriteMode
+from .progress import report_archive
 from .path_selection import PathExclusions, STAGE_PREFIX, input_path, plain_path
 
 
@@ -70,6 +71,9 @@ def _validate_tree(root: Path, destination: Path, expected: Optional[ArchiveTota
                 elif stat.S_ISREG(info.st_mode) and info.st_nlink <= 1:
                     count += 1
                     size += info.st_size
+                    if count % 64 == 1:
+                        percent = count * 100 // expected.files if expected and expected.files else None
+                        report_archive("正在核对解压结果", percent)
                 else:
                     raise ValueError("解压结果含有硬链接或特殊文件，未写入目标目录")
     if expected is not None and (count, size) != (expected.files, expected.size):
@@ -129,6 +133,7 @@ def publish_output(stage: Path, destination: Path, mode: OverwriteMode, expected
     destination = plain_path(destination)
     _validate_tree(stage, destination, expected, excluded, token)
     _check_cancel(token)
+    report_archive("正在写入目标目录")
     protected = {input_path(path) for path in protected_paths}
     if destination in protected or any(parent in protected for parent in destination.parents):
         raise ValueError("解压目标位于程序管理目录，请更换输出目录")

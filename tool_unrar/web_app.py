@@ -221,6 +221,8 @@ def extraction_event_to_mapping(event: ExtractionEvent) -> Dict[str, Any]:
     }
     if event.scan is not None:
         payload["scan"] = asdict(event.scan)
+    if event.phase is not None:
+        payload["phase"] = asdict(event.phase)
     if event.result is not None:
         payload["result"] = {
             "archive": str(event.result.archive),

@@ -1273,6 +1273,32 @@ function setScanning(scan = null, label = "正在扫描压缩包") {
   WorkspaceActivity.updateExtraction();
 }
 
+function setArchivePhase(event) {
+  const phase = event.phase;
+  if (!phase) return;
+  taskCurrent = Math.max(0, event.current - 1);
+  taskTotal = event.total;
+  const measured = Number.isFinite(phase.percent);
+  const percent = measured ? Math.max(0, Math.min(100, phase.percent)) : null;
+  const label = measured ? `${event.message} · ${percent}%` : event.message;
+  elements.progressLabel.textContent = label;
+  elements.progressValue.textContent = `${event.current} / ${event.total}`;
+  elements.progressBar.classList.toggle("is-scanning", !measured);
+  elements.progressBar.style.width = measured ? `${percent}%` : "36%";
+  if (measured) elements.progressTrack.setAttribute("aria-valuenow", String(percent));
+  else elements.progressTrack.removeAttribute("aria-valuenow");
+  elements.progressTrack.setAttribute("aria-valuetext", `第 ${event.current} 个压缩包，${label}`);
+  elements.archiveScanDetail.hidden = false;
+  elements.archiveScanFound.hidden = false;
+  elements.archiveScanFound.textContent = `已处理 ${taskCurrent} 个`;
+  elements.archiveScanPath.hidden = !phase.path;
+  elements.archiveScanPath.textContent = phase.path;
+  elements.archiveScanPath.title = phase.path;
+  scanTime = { elapsed: phase.elapsed, received: performance.now() };
+  refreshScanElapsed();
+  WorkspaceActivity.updateExtraction();
+}
+
 function refreshScanElapsed() {
   if (scanTime === null) return;
   const seconds = Math.floor(scanTime.elapsed + (performance.now() - scanTime.received) / 1000);
@@ -2393,8 +2419,15 @@ function handleEvent(event) {
         liveEventMetadata(event, "发现新压缩包"),
       );
       break;
+    case "archive_progress":
+      setArchivePhase(event);
+      break;
     case "password_attempt":
-      elements.progressLabel.textContent = `正在尝试 ${event.message}`;
+      if (!elements.archiveScanDetail.hidden) {
+        setProgress(event.current - 1, event.total, `正在尝试 ${event.message}`);
+      } else {
+        elements.progressLabel.textContent = `正在尝试 ${event.message}`;
+      }
       break;
     case "archive_completed": {
       setProgress(event.current, event.total, event.result?.message || event.message);
@@ -2464,7 +2497,9 @@ function finishTask(snapshot) {
     elements.summarySuccess.textContent = String(snapshot.summary.succeeded);
     elements.summaryFailed.textContent = String(snapshot.summary.failed);
     if (snapshot.status === "cancelled") {
-      if (!elements.archiveScanDetail.hidden) elements.progressLabel.textContent = "扫描已停止";
+      if (!elements.archiveScanDetail.hidden) elements.progressLabel.textContent = "任务已停止";
+      elements.progressBar.classList.remove("is-scanning");
+      scanTime = null;
       setTaskState("任务已取消", "idle");
       setLiveLogActivity("任务已停止", "idle");
       toast("任务已停止");
