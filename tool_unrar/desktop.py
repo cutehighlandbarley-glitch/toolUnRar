@@ -257,6 +257,7 @@ def run_desktop(
             url=url + "?desktop=1",
             min_size=(900, 600),
             confirm_close=False,
+            hidden=self_test,
             background_color="#edf5ff",
             text_select=True,
             zoomable=True,
@@ -306,8 +307,9 @@ def run_desktop(
             """自检只读取页面与接口，结果不包含密码或用户文件内容。"""
 
             try:
-                if not window.events.loaded.wait(20):
-                    raise RuntimeError("桌面页面加载超时")
+                # 冷启动时 WebView2 要先初始化独立配置目录，正常加载不额外等待。
+                if not window.events.loaded.wait(60):
+                    raise RuntimeError("WebView2 页面在 60 秒内未加载，请检查 WebView2 运行时")
                 window.run_js("""
                     (async function () {
                         try {
@@ -395,7 +397,10 @@ def run_desktop(
                                 ['cleanup-progress', 'folder-tool-progress', 'local-tools-progress'].every(id => Boolean(document.getElementById(id)));
                             checks.live_scan_results_available = typeof renderCleanupScanProgress === 'function' &&
                                 cleanupCandidateRows instanceof Map;
-                            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                            await new Promise(resolve => {
+                                requestAnimationFrame(() => requestAnimationFrame(resolve));
+                                setTimeout(resolve, 250);
+                            });
                             checks.cleanup_compact_layout_available = typeof WorkspaceLayout.refreshViewport === 'function' &&
                                 !document.getElementById('cleanup-scan-notice-panel').open &&
                                 document.getElementById('cleanup-candidate-list').tabIndex === 0 &&
@@ -564,6 +569,7 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--version", action="version", version=__version__)
     options = parser.parse_args(arguments)
     data_directory = options.data_dir.expanduser().resolve()
+    handler = None
     try:
         data_directory.mkdir(parents=True, exist_ok=True)
         from logging.handlers import RotatingFileHandler
@@ -572,9 +578,31 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
         LOGGER.addHandler(handler)
         LOGGER.setLevel(logging.INFO)
-        return run_desktop(data_directory, debug=options.debug, self_test=options.self_test)
+        if options.self_test:
+            # 独立目录防止自检唤醒已打开的窗口、触发真实目录监控或读取账号配置。
+            import tempfile
+            with tempfile.TemporaryDirectory(prefix="toolunrar-window-") as temporary:
+                root = Path(temporary).resolve()
+                code = run_desktop(root, debug=options.debug, self_test=True)
+                report = root / "desktop-check.json"
+                details = json.loads(report.read_text(encoding="utf-8")) if report.is_file() else {"passed": False}
+                if not code and details.get("passed"):
+                    from .self_check import run_self_check
+
+                    code = run_self_check(LOGGER.info)
+                    details["extraction_test"] = code == 0
+                    details["passed"] = code == 0
+                from .settings_file import atomic_json
+
+                atomic_json(data_directory / "desktop-check.json", details)
+                return code or (0 if details.get("passed") else 2)
+        return run_desktop(data_directory, debug=options.debug)
     except Exception as error:
         LOGGER.exception("桌面客户端启动失败")
         if sys.stderr is not None:
             print("桌面客户端启动失败：{0}。详情请查看 desktop.log".format(error), file=sys.stderr)
         return 2
+    finally:
+        if handler is not None:
+            LOGGER.removeHandler(handler)
+            handler.close()

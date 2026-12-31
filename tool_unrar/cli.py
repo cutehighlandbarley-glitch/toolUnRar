@@ -210,6 +210,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--verbose", action="store_true", help="显示每次密码尝试的进度，不显示密码内容"
     )
     parser.add_argument(
+        "--self-test", action="store_true", help="用临时文件验证本机服务、解压与历史，不读取已有配置"
+    )
+    parser.add_argument(
         "--version", action="version", version="%(prog)s " + __version__
     )
     return parser
@@ -400,6 +403,9 @@ def main(argv: Optional[Sequence[str]] = None, *, fallback_if_port_in_use: bool 
         return review_main(arguments[1:])
     parser = build_parser()
     args = parser.parse_args(arguments)
+    if args.self_test:
+        from .self_check import run_self_check
+        return run_self_check()
     try:
         settings, config_path = _load_merged_settings(args)
         should_open_web = args.web or (
