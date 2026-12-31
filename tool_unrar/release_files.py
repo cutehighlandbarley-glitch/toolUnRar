@@ -19,6 +19,7 @@ MODULES = (
     "path_selection.py", "process_output.py", "process_utils.py", "progress.py", "quarantine.py",
     "release_files.py", "remote.py", "remote_batch.py", "review_analysis.py", "review_groups.py",
     "review_reports.py", "run_records.py", "scan_cache.py", "scanner.py", "self_check.py", "service.py",
+    "github_releases.py", "software_updates.py", "update_download.py",
     "settings_file.py", "ssh_native.py", "ssh_workspace.py", "task_queue.py", "web_app.py",
     "website_auth.py", "workflows.py", "workspace_instance.py",
 )
@@ -27,7 +28,7 @@ WEB_FILES = (
     "web/archive-preview.js", "web/cleanup-results.js", "web/extension-lists.js",
     "web/extraction-history.js", "web/file-analysis.js", "web/folder-lists.js", "web/index.html",
     "web/nas.js", "web/remote.js", "web/report-export.js", "web/run-records.js", "web/ssh-workspace.js",
-    "web/ui-theme.css", "web/workbench.js", "web/workspace-activity.js", "web/workspace-layout.js",
+    "web/ui-theme.css", "web/software-updates.js", "web/workbench.js", "web/workspace-activity.js", "web/workspace-layout.js",
 )
 NOTICES = (
     "licenses/7-Zip-linux.txt", "licenses/7-Zip-windows.txt", "licenses/7-Zip.md", "licenses/7-Zip.sha256",

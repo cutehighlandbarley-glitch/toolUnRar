@@ -1,8 +1,12 @@
-# toolUnRar 5.27.0
+# toolUnRar 5.28.0
 
 在自己的电脑或 NAS 上递归解压、清理下载目录、批量整理文件。Windows 桌面和网页工作台共用一套操作，Linux 也可以直接用命令行。基本解压不需要注册账号。
 
 **请先看源包开关。默认完整解压成功后会删除源包，并继续解压新发现的压缩包。** 第一次试用，建议取消勾选「成功后删除源包」，选一个小目录点「仅扫描预览」。预览不会解压、移动或删除待处理文件。
+
+[下载最新正式版](https://github.com/cutehighlandbarley-glitch/toolUnRar/releases/latest) · [全部发布记录](https://github.com/cutehighlandbarley-glitch/toolUnRar/releases) · [使用手册](docs/使用手册.md)
+
+从 **5.28.0** 起，工作台默认每天检查一次 GitHub 正式版。点击顶部版本号或应用图标即可查看更新、跳过一个版本或关闭检查。下载需要主动点击，不会自动替换正在运行的程序。更早版本请先手动更新一次。
 
 ## 选择运行方式
 

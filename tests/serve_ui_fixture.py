@@ -17,6 +17,35 @@ from tool_unrar.passwords import save_password_text
 from tests.test_web import WebFakeNetdiskConnector
 
 
+def install_release_fixture() -> None:
+    """提供两次新版本、一次离线和一份可取消的慢速下载，不依赖外网。"""
+
+    import time
+    from tool_unrar import software_updates, update_download
+    from tests.test_software_updates import NEXT, Response, published
+
+    content = b"x" * (6 * 1024 * 1024)
+    attempts = 0
+
+    class SlowDownload(Response):
+        def read(self, size=-1):
+            time.sleep(0.12)
+            return super().read(size)
+
+    def fetch(_etag):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 3:
+            raise software_updates.ReleaseError("测试网络暂时不可用")
+        tag = NEXT if attempts == 1 else NEXT[:-1] + "1"
+        record = published(tag, payload=content)
+        record["body"] = "改进大批量解压，支持暂停后继续。\n<script>测试文本</script>"
+        return record, '"fixture"'
+
+    software_updates.fetch_latest = fetch
+    update_download.open_package = lambda _release: SlowDownload(content)
+
+
 def main() -> None:
     """所有写入均位于测试临时目录，收到停止消息后释放服务。"""
 
@@ -40,9 +69,11 @@ def main() -> None:
                 folder_paths.append(str(path))
             save_settings(AppSettings(target_path=Path(folder_paths[0]), target_paths=tuple(Path(path) for path in folder_paths[:2]),
                                       extensions=(".7z",), password_file=root / "passwords.txt"), config)
+        if "--updates" in sys.argv:
+            install_release_fixture()
         service = DesktopService(config)
         try:
-            url = service.start()
+            url = service.start(automatic_updates="--updates" in sys.argv)
             service.server.netdisk_controller.connector = WebFakeNetdiskConnector()
             if "--history-pages" in sys.argv:
                 from tests.test_history_pages import populate_history

@@ -14,6 +14,7 @@ build/
 dist/
 _desktop_runtime/
 desktop_profile/
+toolUnRar-updates/
 # 仅保存在本机的数据：密码本与运行历史不纳入版本管理
 passwords.txt
 password_stats.sqlite3

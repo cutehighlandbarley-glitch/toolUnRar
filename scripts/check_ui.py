@@ -22,7 +22,7 @@ from tool_unrar.process_utils import background_process_options
 def run_environment() -> dict[str, str]:
     """子测试通过 python 启动临时服务，优先使用当前虚拟环境。"""
 
-    env = dict(os.environ, PYTHONUTF8="1", PYTHONNOUSERSITE="1")
+    env = dict(os.environ, PYTHONUTF8="1", PYTHONNOUSERSITE="1", TOOL_UNRAR_NO_UPDATE_CHECK="1")
     env["PATH"] = os.pathsep.join((str(Path(sys.executable).parent), env.get("PATH", "")))
     modules = ROOT / "build/ui-deps/node_modules"
     if modules.is_dir():

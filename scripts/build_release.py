@@ -33,7 +33,7 @@ DEFAULTS_HASH = "a12c3cda1b4f283205b4019185c0f4d75ccca0e90cf3e047adda4cfd48aae90
 PRIVATE_NAMES = frozenset({
     "config.json", "passwords.txt", "remote_hosts.json", "website_accounts.json", "website_credentials.json",
     "cleanup_rules.json", "netdisk_settings.json", "nas_download_key.txt", ".session_token", "desktop.instance",
-    ".workbench.instance", "backup_settings.json", "pending_restore.json", "desktop_state.json", "desktop-check.json", "desktop_profile", ".env", "junk_files", "backups", "cleanup_reports",
+    ".workbench.instance", "toolunrar-updates", "backup_settings.json", "pending_restore.json", "desktop_state.json", "desktop-check.json", "desktop_profile", ".env", "junk_files", "backups", "cleanup_reports",
 })
 
 

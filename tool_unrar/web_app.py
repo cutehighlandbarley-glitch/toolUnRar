@@ -115,6 +115,7 @@ from .website_auth import (
 )
 from .archive_preview import preview_archives
 from .managed_paths import application_paths
+from .software_updates import SoftwareUpdates
 from .scanner import ArchiveScanner
 from .service import BatchExtractionService
 from .workspace_instance import WorkspaceInstance
@@ -2382,6 +2383,7 @@ class ToolUnRarHTTPServer(ThreadingHTTPServer):
         self.netdisk_controller = netdisk_controller
         self.remote_controller = remote_controller
         self.instance: Optional[WorkspaceInstance] = None
+        self.updates: Optional[SoftwareUpdates] = None
         self.ssh_workspaces = SshWorkspaces(remote_controller.store if remote_controller is not None else None)
         self.session_token = session_token
         self.path_picker = NativePathPicker
@@ -2426,6 +2428,8 @@ class ToolUnRarHTTPServer(ThreadingHTTPServer):
                 cleanup.callback(self.instance.close)
             cleanup.callback(super().server_close)
             cleanup.callback(self._join_extraction)
+            if self.updates:
+                cleanup.callback(self.updates.close)
             if self.remote_controller is not None:
                 cleanup.callback(self.remote_controller.close)
             cleanup.callback(self.ssh_workspaces.close)
@@ -2608,6 +2612,13 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
             if not self._require_authorization():
                 return
             self._send_json(HTTPStatus.OK, self.server.controller.get_settings())
+            return
+        if parsed.path == "/api/updates":
+            if self._require_authorization():
+                try:
+                    self._send_json(HTTPStatus.OK, self.server.updates.snapshot())
+                except (OSError, ValueError):
+                    self._send_error_json(HTTPStatus.INTERNAL_SERVER_ERROR, "暂时无法读取版本设置")
             return
         if parsed.path == "/api/workspace-settings":
             if self._require_authorization():
@@ -2803,6 +2814,17 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, result)
                 return
             data = self._read_json()
+            if parsed.path.startswith("/api/updates/"):
+                # 版本属于当前打开的客户端。检查与下载不占用文件操作队列。
+                action = parsed.path.removeprefix("/api/updates/")
+                updates = self.server.updates
+                if action == "open" and not data:
+                    NativeDirectoryOpener.open(updates.ready_directory())
+                    result = updates.snapshot()
+                else:
+                    result = updates.action(action, data)
+                self._send_json(HTTPStatus.OK, result)
+                return
             preview_token = CancellationToken() if parsed.path == "/api/extract/preview" else None
             if parsed.path == SSH_WORKSPACE_API + "/connect" and "attempt_id" in data:
                 operation_id = data["attempt_id"]
@@ -3521,6 +3543,7 @@ def create_web_server(
     nas_runtime=None,
     *,
     fallback_if_port_in_use: bool = False,
+    automatic_updates: bool = True,
 ) -> ToolUnRarHTTPServer:
     """创建服务实例，便于生产入口和自动化测试共用。"""
 
@@ -3671,6 +3694,7 @@ def create_web_server(
         )
         server.local_tools = local_tools
         server.nas_runtime = nas_runtime
+        server.updates = SoftwareUpdates(config.path, nas_runtime, automatic=automatic_updates)
         server.native_update = native_update
         server.file_analysis = FileAnalysisService(lambda: (*local_tools.protected_paths, active_junk_library.get_quarantine_directory()))
         if folder_monitor_start_worker:

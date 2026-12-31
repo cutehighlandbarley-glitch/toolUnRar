@@ -179,7 +179,16 @@ async function main() {
     for (const endpoint of ["/api/nas/browse", "/api/cleanup/rules", "/api/folder-tools/scan", "/api/netdisk"]) {
       assert.ok(requests.includes(prefix + endpoint), endpoint + " 必须复用同一个 SSH 连接");
     }
-    assert.ok(!requests.some((target) => !target.startsWith(prefix)));
+    // 文件和账号操作必须全走已选 SSH 会话。版本面板只读客户端的更新状态。
+    const [status] = await Promise.all([
+      page.waitForResponse(response => new URL(response.url()).pathname === "/api/updates"),
+      page.locator("#update-brand").click(),
+    ]);
+    assert.equal(status.request().method(), "GET");
+    assert.equal((await status.json()).variant, "source");
+    await page.locator("#update-close").click();
+    assert.ok(!requests.includes(prefix + "/api/updates"));
+    assert.deepEqual([...new Set(requests.filter(target => !target.startsWith(prefix + "/")))], ["/api/updates"]);
 
     const remotePassword = "仅用于 SSH 工作台测试";
     assert.equal(await page.evaluate(async (password) => (await api("/api/password-book", { method: "POST",

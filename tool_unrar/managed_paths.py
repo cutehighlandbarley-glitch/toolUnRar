@@ -9,6 +9,7 @@ from .config import ConfigError, application_directory
 from .path_selection import input_path
 from .settings_file import SettingsFile
 from .workspace_instance import INSTANCE_NAME
+from .update_download import DOWNLOAD_DIRECTORY
 
 
 _DATABASES = (
@@ -17,7 +18,7 @@ _DATABASES = (
 )
 _DATA_PATHS = (
     "backups", "pending_restore.json", "desktop_profile", "desktop.instance", "desktop.log",
-    INSTANCE_NAME, ".session_token", "nas_download_key.txt", "passwords.txt", "junk_files",
+    INSTANCE_NAME, DOWNLOAD_DIRECTORY, ".session_token", "nas_download_key.txt", "passwords.txt", "junk_files",
 )
 _PROGRAM_PATHS = (
     "toolUnRar-Desktop.exe", "toolUnRar-Launcher.exe", "7z.exe", "7z.dll", "7zzs", "7zz",

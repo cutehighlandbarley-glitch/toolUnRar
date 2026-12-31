@@ -123,7 +123,7 @@ def serve_workspace_fixture(remote, root, payload, release_archive, release_oper
     local_data = root / "local"
     local_data.mkdir()
     local = create_web_server(AppSettings(target_path=None, extensions=(".7z",), password_file=local_data / "passwords.txt"),
-                              local_data / "config.json", folder_monitor_start_worker=False)
+                              local_data / "config.json", folder_monitor_start_worker=False, automatic_updates=False)
     with forward_to(remote) as (ssh_port, drop_connections, stop_workspace):
         local.remote_controller.store.upsert({"name": "测试 NAS", "address": "127.0.0.1", "port": ssh_port,
                                                "username": "tester", "password": "test-only",
@@ -184,7 +184,7 @@ def main():
                 return super().extract(archive, destination, candidate, overwrite_mode, cancellation)
 
         server = create_web_server(settings, config, nas_runtime=runtime, folder_monitor_start_worker=False,
-                                   backend_factory=PausableBackend.discover)
+                                   backend_factory=PausableBackend.discover, automatic_updates=False)
         release_operation = threading.Event()
         if "--operations" in sys.argv:
             def hold(action):

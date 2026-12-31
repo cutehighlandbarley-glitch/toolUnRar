@@ -149,10 +149,11 @@ class DesktopService:
         self.server: Optional[ToolUnRarHTTPServer] = None
         self.thread: Optional[threading.Thread] = None
 
-    def start(self) -> str:
+    def start(self, *, automatic_updates: bool = True) -> str:
         settings = load_settings(self.config_path)
         try:
-            server = create_web_server(settings, self.config_path, port=self.preferred_port, fallback_if_port_in_use=True)
+            server = create_web_server(settings, self.config_path, port=self.preferred_port,
+                                       fallback_if_port_in_use=True, automatic_updates=automatic_updates)
         except WorkspaceInUse as error:
             url = error.instance.existing_url()
             if not url:
@@ -258,7 +259,7 @@ def run_desktop(
         config.migrate_legacy()
         state = DesktopState(config.section("desktop"))
         service = DesktopService(config.path, state.port)
-        url = service.start()
+        url = service.start(automatic_updates=not self_test)
         if service.server is not None:
             state.save(port=service.server.server_address[1])
         elif self_test:
@@ -356,6 +357,9 @@ def run_desktop(
                                 netdisk_log_navigation_available: Boolean(document.querySelector('#netdisk-log-jump')),
                                 netdisk_history_readable: Boolean((await api('/api/netdisk?check_connector=0')).history),
                                 app_icon_loaded: Boolean(document.querySelector('.brand-mark img')?.naturalWidth),
+                                update_entry: Boolean(document.querySelector('#update-version') &&
+                                    document.querySelector('#update-dialog') && document.querySelector('#update-auto')),
+                                update_variant: (await api('/api/updates', {localWorkspace: true})).variant,
                                 controls_in_document_flow: ['.quick-navigation', '.task-status-strip', '.connection-banner'].every(
                                     selector => getComputedStyle(document.querySelector(selector)).position === 'static'
                                 ),
@@ -477,6 +481,9 @@ def run_desktop(
                     result = json.loads(raw_result) if isinstance(raw_result, str) else raw_result
                     if isinstance(result, dict):
                         verification.update(result)
+                        expected = "Windows-x64-Desktop" if getattr(sys, "frozen", False) else "source"
+                        if not verification.get("update_entry") or verification.get("update_variant") != expected:
+                            raise RuntimeError("更新入口或桌面更新包类型不正确")
                         break
                     time.sleep(0.2)
                 else:

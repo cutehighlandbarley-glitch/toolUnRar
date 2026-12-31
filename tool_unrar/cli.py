@@ -210,7 +210,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--verbose", action="store_true", help="显示每次密码尝试的进度，不显示密码内容"
     )
-    parser.add_argument(
+    maintenance = parser.add_mutually_exclusive_group()
+    maintenance.add_argument("--check-update", action="store_true", help="检查 GitHub 最新正式版，不处理文件")
+    maintenance.add_argument("--download-update", action="store_true", help="检查更新并下载、核验新版 ZIP，不自动安装")
+    maintenance.add_argument(
         "--self-test", action="store_true", help="用临时文件验证本机服务、解压与历史，不读取已有配置"
     )
     parser.add_argument(
@@ -393,6 +396,36 @@ def _run_web(
     return 0
 
 
+def _check_update(config_path: Path, download: bool) -> int:
+    from .github_releases import ReleaseError
+    from .software_updates import SoftwareUpdates
+
+    updates = SoftwareUpdates(config_path)
+    try:
+        state = updates.check()
+        if state["error"]:
+            print(state["error"], file=sys.stderr)
+            return 2
+        print(f"当前版本 v{__version__}，最新正式版 v{state['latest']}")
+        print(state["release_url"])
+        if not state["available"]:
+            print("当前无需更新")
+        elif download:
+            path = updates.download_latest(state["latest"])
+            print(f"SHA-256 核验通过，更新包已保存到 {path}")
+        else:
+            print("有新版本可用，可使用 --download-update 下载并核验")
+        return 0
+    except ReleaseError as error:
+        print(str(error), file=sys.stderr)
+        return 2
+    except (OSError, ValueError, RuntimeError):
+        print("更新未完成，请检查网络与目录权限，当前程序保持不变", file=sys.stderr)
+        return 2
+    finally:
+        updates.close()
+
+
 def main(argv: Optional[Sequence[str]] = None, *, fallback_if_port_in_use: bool = False) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
     if arguments[:1] == ["--cleanup-review"]:
@@ -403,6 +436,9 @@ def main(argv: Optional[Sequence[str]] = None, *, fallback_if_port_in_use: bool 
     if args.self_test:
         from .self_check import run_self_check
         return run_self_check()
+    if args.check_update or args.download_update:
+        return _check_update(Path(args.config).expanduser() if args.config else DEFAULT_CONFIG_PATH,
+                             args.download_update)
     try:
         settings, config_path = _load_merged_settings(args)
         should_open_web = args.web or (

@@ -6,6 +6,7 @@ import http.client
 import io
 import json
 from pathlib import Path
+import sys
 import tempfile
 import threading
 import time
@@ -37,10 +38,18 @@ def _verify(server, inbox: Path, log) -> None:
 
     if request("/api/health").get("version") != __version__:
         raise RuntimeError("本机服务的版本与程序不一致")
-    for path in ("/", "/app.js", "/extraction-history.js", "/archive-preview.js", "/app.css"):
+    for path in ("/", "/app.js", "/extraction-history.js", "/archive-preview.js", "/software-updates.js", "/app.css"):
         if not request(path, raw=True):
             raise RuntimeError(f"页面文件为空，{path}")
+    updates = request("/api/updates")
+    if updates["current"] != __version__:
+        raise RuntimeError("更新入口与程序的版本不一致")
+    if getattr(sys, "frozen", False):
+        kind = "Desktop" if Path(sys._MEIPASS).name == "_desktop_runtime" else "Launcher"
+        if updates["variant"] != "Windows-x64-" + kind:
+            raise RuntimeError("未能识别 Windows 更新包类型")
     log("本机服务和页面资源正常")
+    log("版本检查入口正常  " + updates["variant"])
     info = request("/api/backend/status")
     if not info.get("available"):
         raise RuntimeError("未能启动 7-Zip，请检查程序是否完整、工具是否具备执行权限")
