@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Mapping, Sequence, Tuple
 
-from .path_selection import PathExclusions, disabled_paths_from_data
+from .path_selection import PathExclusions, disabled_paths_from_data, plain_path
 from .file_moves import rename_no_replace
 from .progress import report_progress, report_bytes
 
@@ -30,22 +30,6 @@ MAX_DIRECTORY_ENTRIES = 20000
 
 def now_text() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
-
-
-def plain_path(path: Path) -> Path:
-    """拒绝链接和联接点，避免实际操作越出用户选定目录。"""
-
-    value = Path(os.path.abspath(str(path)))
-    for parent in (value, *value.parents):
-        try:
-            metadata = parent.lstat()
-        except (FileNotFoundError, NotADirectoryError):
-            continue
-        # 一次不跟随链接的查询同时识别符号链接和 Windows 联接点。
-        tag = getattr(metadata, "st_reparse_tag", 0)
-        if stat.S_ISLNK(metadata.st_mode) or tag in (0xA0000003, 0xA000000C):
-            raise ValueError("不处理符号链接或目录联接：{0}".format(parent))
-    return value
 
 
 def file_snapshot(path: Path) -> Dict[str, object]:

@@ -11,6 +11,7 @@ from typing import Callable, Deque, Dict, List, Optional, Sequence, Tuple
 
 from .archive_checks import compare_totals
 from .archive_sources import ArchiveSources, source_volumes
+from .archive_index import DirectoryListing
 from .backend import ArchiveBackend
 from .extraction_output import output_stage, publish_output
 from .models import (
@@ -29,7 +30,7 @@ from .password_stats import PasswordRanking, PasswordStatistics, PasswordStatist
 from .scan_cache import ScanCache
 from .scanner import ArchiveScanner, ArchiveScanProgress, ScanResult, archive_base_name
 from .local_tools import file_snapshot
-from .path_selection import PathExclusions
+from .path_selection import PathExclusions, absolute_path, input_path
 
 
 EventCallback = Callable[[ExtractionEvent], None]
@@ -63,7 +64,7 @@ def scan_configured_targets(
         raise ValueError("请至少添加并启用一个待扫描路径")
 
     cache_options = {
-        "cache_format": 2,
+        "cache_format": 3,
         "extensions": [ext.casefold() for ext in settings.extensions],
         "excluded_extensions": [ext.casefold() for ext in settings.excluded_extensions],
         "include_extensionless_files": bool(settings.include_extensionless_files),
@@ -74,11 +75,14 @@ def scan_configured_targets(
     fingerprint = ""
     entry_count = 0
     complete = False
-    if scan_cache is not None:
+    inventory: dict[Path, DirectoryListing] = {}
+    directory_index = None
+    if scan_cache is not None and not settings.follow_symlinks:
         hit, fingerprint, entry_count, complete = scan_cache.lookup(
             "extract",
             targets,
             cache_options,
+            inventory=inventory,
             disabled_paths=settings.disabled_target_paths,
             recursive=settings.recursive,
             follow_symlinks=settings.follow_symlinks,
@@ -88,26 +92,34 @@ def scan_configured_targets(
         if cancellation and cancellation.is_cancelled:
             return ScanResult((), cancelled=True)
         if hit is not None and isinstance(hit.payload, dict):
-            cached_archives = tuple(Path(item) for item in hit.payload.get("archives", ()))
-            if all(not (cancellation and cancellation.is_cancelled) and path.exists() for path in cached_archives):
-                if progress is not None:
-                    for archive in cached_archives:
-                        progress.checked(archive, archive, count=0)
-                    progress.finish()
-                return ScanResult(
-                    cached_archives,
-                    tuple(str(w) for w in hit.payload.get("warnings", ())),
-                    cached=True,
-                    cached_at=hit.scanned_at,
-                )
+            names = hit.payload.get("archives")
+            if isinstance(names, list) and all(isinstance(name, str) for name in names):
+                cached_archives = tuple(Path(item) for item in names)
+                # 只有盘点中见过的普通文件或用户指定的单个文件才可以进入执行队列。
+                single_targets = {absolute_path(path) for path in targets if path.is_file()}
+                by_dir = {}
+                for item in cached_archives:
+                    if item not in single_targets:
+                        by_dir.setdefault(item.parent, set()).add(item.name)
+                valid = all(parent in inventory and files.issubset(inventory[parent].files)
+                            for parent, files in by_dir.items())
+                if valid and len(set(cached_archives)) == len(cached_archives) and all(
+                    not ArchiveScanner.matches(path, settings.excluded_extensions)
+                    and ArchiveScanner.is_primary_volume(path)
+                    and (ArchiveScanner.matches(path, settings.extensions)
+                         or (settings.include_extensionless_files and ArchiveScanner.is_extensionless(path)))
+                    for path in cached_archives
+                ):
+                    if progress is not None:
+                        progress.files = sum(len(record.files) for record in inventory.values()) + len(single_targets)
+                        for archive in cached_archives:
+                            progress.checked(archive, archive, count=0)
+                        progress.finish()
+                    return ScanResult(cached_archives, cached=True, cached_at=hit.scanned_at)
+        if inventory:
+            directory_index = scan_cache.open_directory_index(cache_options, inventory)
 
     active_scanner = scanner or ArchiveScanner()
-    subtree_session = (
-        scan_cache.open_subtree_session("extract", cache_options)
-        # 无后缀识别依赖内容，原地改写文件时目录时间可能不变。
-        if scan_cache is not None and not settings.follow_symlinks and not settings.include_extensionless_files
-        else None
-    )
     archives: List[Path] = []
     warnings: List[str] = []
     skipped_dirs: List[Path] = []
@@ -118,8 +130,6 @@ def scan_configured_targets(
 
     for target in targets:
         if cancellation is not None and cancellation.is_cancelled:
-            if subtree_session is not None:
-                cached_dir_count += subtree_session.flush()
             return ScanResult(
                 tuple(archives),
                 tuple(warnings),
@@ -127,7 +137,7 @@ def scan_configured_targets(
                 skipped_dirs=tuple(skipped_dirs),
                 cached_dir_count=cached_dir_count,
             )
-        target_key = _normalized_path_key(target)
+        target_key = absolute_path(target)
         if target_key in target_keys:
             continue
         target_keys.add(target_key)
@@ -141,7 +151,7 @@ def scan_configured_targets(
             include_extensionless_files=settings.include_extensionless_files,
             excluded_paths=settings.disabled_target_paths,
             progress=progress,
-            subtree_cache=subtree_session,
+            directory_index=directory_index,
         )
         skipped_dirs.extend(result.skipped_dirs)
         cached_dir_count += result.cached_dir_count
@@ -150,7 +160,7 @@ def scan_configured_targets(
                 warning_keys.add(warning)
                 warnings.append(warning)
         for archive in result.archives:
-            archive_key = _normalized_path_key(archive)
+            archive_key = absolute_path(archive)
             if archive_key not in archive_keys:
                 archive_keys.add(archive_key)
                 archives.append(archive)
@@ -193,12 +203,14 @@ class BatchExtractionService:
         password_statistics: Optional[PasswordStatistics] = None,
         config_path: Optional[Path] = None,
         scan_cache: Optional[ScanCache] = None,
+        protected_output_paths: Sequence[Path] = (),
     ) -> None:
         self._backend = backend
         self._scanner = scanner or ArchiveScanner()
         self._password_statistics = password_statistics
         self._config_path = config_path
         self._scan_cache = scan_cache
+        self._protected_output_paths = tuple(protected_output_paths)
 
     def scan(
         self,
@@ -378,6 +390,7 @@ class BatchExtractionService:
                 settings=settings,
                 candidates=archive_candidates,
                 published=published,
+                pending_keys=pending_keys,
                 cancellation=token,
                 callback=callback,
                 current=current,
@@ -564,6 +577,7 @@ class BatchExtractionService:
         settings: AppSettings,
         candidates: Sequence[PasswordCandidate],
         published: List[Path],
+        pending_keys: set[str],
         cancellation: CancellationToken,
         callback: Optional[EventCallback],
         current: int,
@@ -670,12 +684,12 @@ class BatchExtractionService:
                     problem = compare_totals(check.totals, command_result.totals)
                     if problem:
                         raise ValueError(problem)
-                protected = (*sources.paths, settings.password_file)
+                protected = (*self._protected_output_paths, *sources.paths, settings.password_file)
                 if self._config_path:
                     protected = (*protected, self._config_path)
                 paths, output_is_new = publish_output(
                     stage, destination, settings.overwrite_mode, check.totals,
-                    excluded, protected, cancellation,
+                    excluded, protected, pending_keys, cancellation,
                 )
                 published.extend(paths)
         except (OSError, ValueError) as error:
@@ -727,7 +741,7 @@ class BatchExtractionService:
         if settings.output_directory is None:
             parent = archive.parent
         else:
-            output_root = settings.output_directory.resolve(strict=False)
+            output_root = input_path(settings.output_directory)
             archive_parent = archive.parent.resolve(strict=False)
             try:
                 archive_parent.relative_to(output_root)

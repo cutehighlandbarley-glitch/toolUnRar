@@ -29,6 +29,7 @@ from .models import (
     ResultStatus,
 )
 from .passwords import PasswordBook, PasswordBookError
+from .path_selection import absolute_path
 from .scanner import ArchiveScanner
 from .service import BatchExtractionService, scan_configured_targets
 from .web_app import WebAppError
@@ -216,13 +217,13 @@ def build_parser() -> argparse.ArgumentParser:
 def _resolved_path(value: Optional[str]) -> Optional[Path]:
     if value is None:
         return None
-    return Path(value).expanduser().resolve()
+    return absolute_path(Path(value))
 
 
 def _resolved_paths(values: Sequence[str]) -> Optional[Tuple[Path, ...]]:
     if not values:
         return None
-    return tuple(Path(value).expanduser().resolve() for value in values)
+    return tuple(absolute_path(Path(value)) for value in values)
 
 
 def _load_merged_settings(args: argparse.Namespace) -> Tuple[AppSettings, Path]:

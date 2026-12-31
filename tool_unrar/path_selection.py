@@ -3,14 +3,46 @@
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
 from typing import Iterable, Optional, Tuple
+
+
+STAGE_PREFIX = ".toolunrar-stage-"
 
 
 def absolute_path(path: Path) -> Path:
     """只规范化路径文本，不要求离线或已关闭的目录存在。"""
 
     return Path(os.path.abspath(str(Path(path).expanduser())))
+
+
+def plain_path(path: Path) -> Path:
+    """拒绝链接和联接点，避免实际操作越出用户选定目录。"""
+
+    value = Path(os.path.abspath(str(path)))
+    for parent in (value, *value.parents):
+        try:
+            metadata = parent.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        # 一次不跟随链接的查询同时识别符号链接和 Windows 联接点。
+        tag = getattr(metadata, "st_reparse_tag", 0)
+        if stat.S_ISLNK(metadata.st_mode) or tag in (0xA0000003, 0xA000000C):
+            raise ValueError("不处理符号链接或目录联接：{0}".format(parent))
+    return value
+
+
+def input_path(path: Path) -> Path:
+    """兼容 Windows 的短文件名，只在确认没有链接的情况下展开系统别名。"""
+
+    value = absolute_path(path)
+    if os.name == "nt" and "~" in str(value):
+        try:
+            return plain_path(value).resolve(strict=False)
+        except (OSError, ValueError, RuntimeError):
+            pass
+    return value
 
 
 def disabled_paths_from_data(value: object, base_directory: Optional[Path] = None) -> Tuple[Path, ...]:
@@ -65,14 +97,18 @@ class PathExclusions:
         except (OSError, RuntimeError):
             return (lexical,)
 
+    def contains_plain(self, path: Path) -> bool:
+        """只用于已逐级确认无链接的绝对路径，避免对每个普通文件重新访问磁盘。"""
+
+        if not self.paths:
+            return False
+        key = self._key(path)
+        return any(key[:index] in self._boundary_keys for index in range(1, len(key) + 1))
+
     def contains(self, path: Path) -> bool:
         if not self.paths:
             return False
-        for candidate in self._variants(path):
-            key = self._key(candidate)
-            if any(key[:index] in self._boundary_keys for index in range(1, len(key) + 1)):
-                return True
-        return False
+        return any(self.contains_plain(candidate) for candidate in self._variants(path))
 
     def protects_descendant(self, path: Path) -> bool:
         """父目录不能整体移动，否则会间接处理其中已关闭的目录。"""

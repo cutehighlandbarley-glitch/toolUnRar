@@ -12,12 +12,8 @@ from typing import Iterator, Optional, Sequence, Tuple
 
 from .archive_checks import ArchiveTotals
 from .file_moves import rename_no_replace
-from .local_tools import plain_path
 from .models import CancellationToken, OverwriteMode
-from .path_selection import PathExclusions
-
-
-STAGE_PREFIX = ".toolunrar-stage-"
+from .path_selection import PathExclusions, STAGE_PREFIX, input_path, plain_path
 
 
 def _check_cancel(token: CancellationToken) -> None:
@@ -94,12 +90,20 @@ def _move_new_file(source: Path, target: Path) -> None:
         shutil.copystat(source, target)
 
 
-def _place_file(source: Path, target: Path, mode: OverwriteMode, protected: set[Path]) -> Optional[Path]:
+def _place_file(source: Path, target: Path, mode: OverwriteMode, protected: set[Path],
+                pending_keys: set[str]) -> Optional[Path]:
     """同名改名时每次尝试都不得覆盖并发创建的文件。"""
 
     index = 0
     while True:
         candidate = target if not index else target.with_name(f"{target.stem}_{index}{target.suffix}")
+        if candidate in protected or os.path.normcase(str(candidate)) in pending_keys:
+            if mode is OverwriteMode.RENAME:
+                index += 1
+                continue
+            if mode is OverwriteMode.SKIP:
+                return None
+            raise ValueError(f"不能覆盖源压缩包、排队中的压缩包或受保护文件 {candidate.name}")
         try:
             _move_new_file(source, candidate)
             return candidate
@@ -110,21 +114,25 @@ def _place_file(source: Path, target: Path, mode: OverwriteMode, protected: set[
             if mode is OverwriteMode.SKIP:
                 return None
             plain_path(candidate)
-            if candidate in protected or not candidate.is_file():
+            if not candidate.is_file():
                 raise ValueError(f"不能覆盖源压缩包、受保护文件或目录 {candidate.name}")
             os.replace(source, candidate)
             return candidate
 
 
 def publish_output(stage: Path, destination: Path, mode: OverwriteMode, expected: Optional[ArchiveTotals],
-                   excluded: PathExclusions, protected_paths: Sequence[Path], token: CancellationToken,
+                   excluded: PathExclusions, protected_paths: Sequence[Path], pending_keys: set[str],
+                   token: CancellationToken,
                    ) -> Tuple[Tuple[Path, ...], bool]:
     """返回本次实际交付的目录或文件，后续嵌套解压只从这些位置查找。"""
 
     destination = plain_path(destination)
     _validate_tree(stage, destination, expected, excluded, token)
     _check_cancel(token)
-    protected = {Path(os.path.abspath(path)) for path in protected_paths}
+    protected = {input_path(path) for path in protected_paths}
+    if destination in protected or any(parent in protected for parent in destination.parents):
+        raise ValueError("解压目标位于程序管理目录，请更换输出目录")
+    protected_parents = {parent for item in protected if destination in item.parents for parent in item.parents}
     written = []
     skipped = 0
     pending = [(stage, destination)]
@@ -132,7 +140,9 @@ def publish_output(stage: Path, destination: Path, mode: OverwriteMode, expected
         _check_cancel(token)
         source, target = pending.pop()
         plain_path(target)
-        if not os.path.lexists(target):
+        if target in protected:
+            raise ValueError(f"不允许写入受保护的目录 {target.name}")
+        if target not in protected_parents and not os.path.lexists(target):
             try:
                 rename_no_replace(source, target)
             except (NotImplementedError, FileExistsError):
@@ -148,7 +158,7 @@ def publish_output(stage: Path, destination: Path, mode: OverwriteMode, expected
             if child.is_dir():
                 pending.append((child, path))
                 continue
-            placed = _place_file(child, path, mode, protected)
+            placed = _place_file(child, path, mode, protected, pending_keys)
             if placed is None:
                 skipped += 1
             else:

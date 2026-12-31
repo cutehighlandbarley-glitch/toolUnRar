@@ -202,7 +202,11 @@ class NasTests(unittest.TestCase):
             self.assertEqual(request("/api/nas")[0], 403)
             payload = {"path": "/nas/downloads/a.7z", "source": "测试", "download_id": "one"}
             self.assertEqual(request("/api/downloads/completed", payload, "wrong")[0], 403)
-            self.assertEqual(request("/api/downloads/completed", payload, self.runtime.download_key, "http://other.invalid")[0], 403)
+            # 提前拒绝时也必须返回完整的 JSON 错误，尤其是 Windows 请求体尚未读完的情况。
+            for origin in ("http://other.invalid", "http://[invalid"):
+                code, reply = request("/api/downloads/completed", payload, self.runtime.download_key, origin)
+                self.assertEqual(code, 403)
+                self.assertIn("来源", reply["error"])
             self.assertEqual(request("/api/downloads/completed", payload, self.runtime.download_key)[1]["accepted"], 1)
             self.assertEqual(request("/api/config", key=self.runtime.download_key)[0], 403)
         finally:

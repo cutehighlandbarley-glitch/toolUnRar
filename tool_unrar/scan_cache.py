@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import stat
 import time
 import uuid
 from contextlib import closing
@@ -16,7 +17,8 @@ from pathlib import Path
 from threading import Lock
 from typing import Any, Callable, Mapping, Optional, Protocol, Sequence, Tuple
 
-from .path_selection import PathExclusions
+from .archive_index import ArchiveDirectoryIndex, DirectoryListing, MAX_DIRECTORY_CACHE_ROWS, directory_key
+from .path_selection import PathExclusions, STAGE_PREFIX, absolute_path, plain_path
 from .progress import report_progress
 
 
@@ -65,6 +67,7 @@ def compute_tree_fingerprint(
     recursive: bool = True,
     follow_symlinks: bool = False,
     max_entries: int = MAX_FINGERPRINT_ENTRIES,
+    inventory: Optional[dict[Path, DirectoryListing]] = None,
     progress: FingerprintProgress | None = None,
     cancelled: Callable[[], bool] | None = None,
 ) -> Tuple[str, int, bool]:
@@ -93,11 +96,17 @@ def compute_tree_fingerprint(
         text = str(raw).strip()
         if not text:
             continue
+        # 一次确认入口及祖先。普通扫描后续只走已核实的非链接目录。
+        if not follow_symlinks:
+            try:
+                plain_path(Path(text).expanduser())
+            except (ValueError, OSError):
+                return "", count, False
         key = _normalize_target_key(text)
         if key in seen_targets:
             continue
         seen_targets.add(key)
-        normalized_targets.append((key, Path(raw).expanduser()))
+        normalized_targets.append((key, absolute_path(Path(raw))))
     normalized_targets.sort(key=lambda item: item[0])
 
     if not normalized_targets:
@@ -116,7 +125,7 @@ def compute_tree_fingerprint(
         count += 1
         if count > max_entries:
             return "", count, False
-        if (not follow_symlinks and target.is_symlink()) or not os.path.isdir(target):
+        if not stat.S_ISDIR(root_stat.st_mode):
             continue
 
         visited_dirs: set[str] = set()
@@ -126,7 +135,7 @@ def compute_tree_fingerprint(
             if interrupted(current_dir, count):
                 return "", count, False
             try:
-                dir_key = _normalize_target_key(current_dir)
+                dir_key = _normalize_target_key(current_dir) if follow_symlinks else directory_key(current_dir)
             except OSError:
                 dir_key = os.path.normcase(str(current_dir))
             if dir_key in visited_dirs:
@@ -143,36 +152,43 @@ def compute_tree_fingerprint(
             except OSError:
                 return "", count, False
             sub_dirs: list[Tuple[Path, str]] = []
+            plain_files: list[str] = []
+            digest = hashlib.sha256() if inventory is not None else None
             for entry in items:
                 entry_path = Path(entry.path)
                 if interrupted(entry_path, count):
                     return "", count, False
-                if excluded.contains(entry_path):
+                if (excluded.contains(entry_path) if follow_symlinks else excluded.contains_plain(entry_path)):
                     continue
                 try:
-                    is_link = entry.is_symlink()
-                    if is_link and not follow_symlinks:
-                        st = entry.stat(follow_symlinks=False)
-                        rel = f"{rel_prefix}/{entry.name}" if rel_prefix else entry.name
-                        hasher.update(f"L|{rel}|{st.st_dev}|{st.st_ino}|{st.st_ctime_ns}|{st.st_mtime_ns}|{st.st_size}\n".encode("utf-8", "surrogateescape"))
-                        count += 1
-                        if count > max_entries:
-                            return "", count, False
-                        continue
-                    is_dir = entry.is_dir(follow_symlinks=follow_symlinks)
-                    # Windows 枚举返回的子目录修改时间可能滞后，直接取目录元数据以避免首次误判。
-                    st = (os.stat(entry.path, follow_symlinks=follow_symlinks)
-                          if os.name == "nt" and is_dir else entry.stat(follow_symlinks=follow_symlinks))
+                    st = entry.stat(follow_symlinks=follow_symlinks)
+                    is_link = stat.S_ISLNK(st.st_mode) or getattr(st, "st_reparse_tag", 0) in (0xA0000003, 0xA000000C)
+                    is_dir = stat.S_ISDIR(st.st_mode) and (follow_symlinks or not is_link)
+                    # Windows 目录枚举返回的时间可能滞后，保留一次目录元数据校验。
+                    if os.name == "nt" and is_dir:
+                        st = os.stat(entry.path, follow_symlinks=follow_symlinks)
                 except OSError:
                     return "", count, False
                 rel = f"{rel_prefix}/{entry.name}" if rel_prefix else entry.name
-                kind_flag = "D" if is_dir else "F"
-                hasher.update(f"{kind_flag}|{rel}|{st.st_dev}|{st.st_ino}|{st.st_ctime_ns}|{st.st_mtime_ns}|{st.st_size}\n".encode("utf-8", "surrogateescape"))
+                kind_flag = "L" if is_link else "D" if is_dir else "F"
+                record = (
+                    f"{kind_flag}|{rel}|{st.st_dev}|{st.st_ino}|{st.st_mode}|"
+                    f"{st.st_ctime_ns}|{st.st_mtime_ns}|{st.st_size}\0"
+                ).encode("utf-8", "surrogateescape")
+                hasher.update(record)
+                if digest is not None:
+                    digest.update(record)
+                    if not is_link and stat.S_ISREG(st.st_mode):
+                        plain_files.append(entry.name)
                 count += 1
                 if count > max_entries:
                     return "", count, False
-                if is_dir and recursive:
+                if is_dir and recursive and not (inventory is not None and entry.name.startswith(STAGE_PREFIX)):
                     sub_dirs.append((entry_path, rel))
+            if inventory is not None and digest is not None:
+                inventory[current_dir] = DirectoryListing(
+                    digest.hexdigest(), tuple(child.name for child, _ in sub_dirs), tuple(plain_files),
+                )
             for sub in reversed(sub_dirs):
                 stack.append(sub)
 
@@ -236,20 +252,17 @@ class ScanCache:
                 )"""
             )
             connection.execute(
-                """CREATE TABLE IF NOT EXISTS dir_subtree_cache (
+                """CREATE TABLE IF NOT EXISTS archive_directory_cache (
                     dir_key TEXT NOT NULL,
-                    kind TEXT NOT NULL,
                     options_hash TEXT NOT NULL,
-                    dir_path TEXT NOT NULL,
-                    dir_mtime_ns INTEGER NOT NULL,
-                    subdir_mtimes TEXT NOT NULL DEFAULT '{}',
-                    archives TEXT NOT NULL DEFAULT '[]',
+                    fingerprint TEXT NOT NULL,
+                    archives TEXT NOT NULL,
                     scanned_at TEXT NOT NULL,
-                    PRIMARY KEY (dir_key, kind, options_hash)
+                    PRIMARY KEY (options_hash, dir_key)
                 )"""
             )
             connection.execute("CREATE INDEX IF NOT EXISTS ix_scan_history_time ON scan_history(scanned_at DESC)")
-            connection.execute("CREATE INDEX IF NOT EXISTS ix_dir_subtree_lookup ON dir_subtree_cache(kind, options_hash)")
+            connection.execute("CREATE INDEX IF NOT EXISTS ix_archive_directory_time ON archive_directory_cache(scanned_at)")
             self._ready = True
             return connection
         except sqlite3.Error:
@@ -307,6 +320,7 @@ class ScanCache:
         disabled_paths: Sequence[Path | str] = (),
         recursive: bool = True,
         follow_symlinks: bool = False,
+        inventory: Optional[dict[Path, DirectoryListing]] = None,
         allow_persisted: bool = True,
         force: bool = False,
         accept: Callable[[Any], bool] | None = None,
@@ -320,6 +334,7 @@ class ScanCache:
             disabled_paths=disabled_paths,
             recursive=recursive,
             follow_symlinks=follow_symlinks,
+            inventory=inventory,
             progress=progress,
             cancelled=cancelled,
         )
@@ -496,68 +511,49 @@ class ScanCache:
                 for key in [k for k, v in self._memory.items() if v[4] == kind]:
                     self._memory.pop(key, None)
 
-    def open_subtree_session(self, kind: str, options: Mapping[str, Any]) -> "SubtreeCacheSession":
-        """为本次扫描加载目录树缓存视图，支持逐目录跳过和中途停止时落盘已完成子树。"""
+    def open_directory_index(
+        self, options: Mapping[str, Any], inventory: dict[Path, DirectoryListing],
+    ) -> ArchiveDirectoryIndex:
+        """按本次目录取缓存，避免扫描一个文件夹就加载所有历史路径。"""
 
-        options_hash = _options_digest(options)
-        entries: dict[str, tuple[int, dict[str, int], tuple[str, ...]]] = {}
+        digest = _options_digest(options)
+        entries: dict[str, tuple[str, str]] = {}
+        keys = [directory_key(path) for path in inventory][:MAX_DIRECTORY_CACHE_ROWS]
         with self._lock:
             try:
                 with closing(self._connect()) as connection:
-                    rows = connection.execute(
-                        "SELECT dir_key, dir_mtime_ns, subdir_mtimes, archives FROM dir_subtree_cache WHERE kind = ? AND options_hash = ?",
-                        (kind, options_hash),
-                    ).fetchall()
-                    for row in rows:
-                        try:
-                            subdirs = json.loads(row["subdir_mtimes"])
-                            archives = tuple(json.loads(row["archives"]))
-                            if isinstance(subdirs, dict):
-                                entries[row["dir_key"]] = (int(row["dir_mtime_ns"]), subdirs, archives)
-                        except (ValueError, TypeError):
-                            continue
-            except sqlite3.Error:
+                    for offset in range(0, len(keys), 400):
+                        batch = keys[offset:offset + 400]
+                        placeholders = ",".join("?" for _ in batch)
+                        rows = connection.execute(
+                            "SELECT dir_key, fingerprint, archives FROM archive_directory_cache "
+                            f"WHERE options_hash = ? AND dir_key IN ({placeholders})",
+                            (digest, *batch),
+                        )
+                        for row in rows:
+                            entries[row["dir_key"]] = row["fingerprint"], row["archives"]
+            except (sqlite3.Error, OSError, UnicodeError):
                 pass
-        return SubtreeCacheSession(self, kind, options_hash, entries)
+        return ArchiveDirectoryIndex(inventory, entries, lambda rows: self._save_directories(digest, rows))
 
-    def save_subtrees(
-        self,
-        kind: str,
-        options_hash: str,
-        records: Sequence[tuple[str, str, int, Mapping[str, int], Sequence[str]]],
-    ) -> int:
-        if not records:
-            return 0
+    def _save_directories(self, digest: str, rows: list[tuple[str, str, str]]) -> int:
         now = _now()
         with self._lock:
             try:
                 with closing(self._connect()) as connection, connection:
                     connection.executemany(
-                        """INSERT INTO dir_subtree_cache
-                           (dir_key, kind, options_hash, dir_path, dir_mtime_ns, subdir_mtimes, archives, scanned_at)
-                           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                           ON CONFLICT(dir_key, kind, options_hash) DO UPDATE SET
-                               dir_path=excluded.dir_path,
-                               dir_mtime_ns=excluded.dir_mtime_ns,
-                               subdir_mtimes=excluded.subdir_mtimes,
-                               archives=excluded.archives,
-                               scanned_at=excluded.scanned_at""",
-                        [
-                            (
-                                dir_key,
-                                kind,
-                                options_hash,
-                                dir_path,
-                                int(dir_mtime_ns),
-                                json.dumps(dict(subdir_mtimes), ensure_ascii=False),
-                                json.dumps(list(archives), ensure_ascii=False),
-                                now,
-                            )
-                            for dir_key, dir_path, dir_mtime_ns, subdir_mtimes, archives in records
-                        ],
+                        """INSERT OR REPLACE INTO archive_directory_cache
+                           (options_hash, dir_key, fingerprint, archives, scanned_at) VALUES (?, ?, ?, ?, ?)""",
+                        ((digest, *row, now) for row in rows),
                     )
-                return len(records)
-            except sqlite3.Error:
+                    connection.execute(
+                        """DELETE FROM archive_directory_cache WHERE rowid IN (
+                               SELECT rowid FROM archive_directory_cache
+                               ORDER BY scanned_at DESC, rowid DESC LIMIT -1 OFFSET ?)""",
+                        (MAX_DIRECTORY_CACHE_ROWS,),
+                    )
+                return len(rows)
+            except (sqlite3.Error, OSError, UnicodeError):
                 return 0
 
     def recent_history(self, limit: int = 30, kind: str = "") -> list[dict[str, Any]]:
@@ -601,67 +597,3 @@ def _payload_item_count(payload: Any) -> int:
     elif isinstance(payload, (list, tuple)):
         return len(payload)
     return 0
-
-
-class SubtreeCacheSession:
-    """单次扫描使用的目录树缓存会话：校验未变更子树并收集已完成子树。"""
-
-    def __init__(
-        self,
-        store: ScanCache,
-        kind: str,
-        options_hash: str,
-        cached_entries: dict[str, tuple[int, dict[str, int], tuple[str, ...]]],
-    ) -> None:
-        self._store = store
-        self.kind = kind
-        self.options_hash = options_hash
-        self._cached = cached_entries
-        self._pending: list[tuple[str, str, int, dict[str, int], tuple[str, ...]]] = []
-
-    def check(
-        self, directory: Path, cancelled: Callable[[], bool] | None = None,
-    ) -> tuple[dict[str, int], tuple[Path, ...]] | None:
-        """若该目录及其所有已知子目录的 mtime 均未变化，则返回缓存压缩包列表。"""
-
-        key = _normalize_target_key(directory)
-        entry = self._cached.get(key)
-        if entry is None:
-            return None
-        expected_mtime, subdir_mtimes, cached_archives = entry
-        try:
-            if os.lstat(directory).st_mtime_ns != expected_mtime:
-                return None
-            for sub_path, sub_mtime in subdir_mtimes.items():
-                if (cancelled and cancelled()) or os.lstat(sub_path).st_mtime_ns != sub_mtime:
-                    return None
-        except OSError:
-            return None
-        resolved_archives = tuple(Path(item) for item in cached_archives)
-        if any((cancelled and cancelled()) or not path.exists() for path in resolved_archives):
-            return None
-        # 父目录重新建基线时必须继承整个子树，避免下次漏掉孙目录中的新增文件。
-        return {str(directory): expected_mtime, **subdir_mtimes}, resolved_archives
-
-    def record_completed(
-        self,
-        directory: Path,
-        dir_mtime_ns: int,
-        subdir_mtimes: dict[str, int],
-        archives: Sequence[Path],
-    ) -> None:
-        # 避免把超大型目录的子目录表写得过大；单子树最多记录 2000 个子目录
-        if len(subdir_mtimes) > 2000:
-            return
-        key = _normalize_target_key(directory)
-        archive_strings = tuple(str(item) for item in archives)
-        self._cached[key] = (dir_mtime_ns, dict(subdir_mtimes), archive_strings)
-        self._pending.append((key, str(directory), dir_mtime_ns, dict(subdir_mtimes), archive_strings))
-
-    def flush(self) -> int:
-        if not self._pending:
-            return 0
-        batch = self._pending
-        self._pending = []
-        return self._store.save_subtrees(self.kind, self.options_hash, batch)
-

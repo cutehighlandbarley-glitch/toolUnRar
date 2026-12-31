@@ -119,7 +119,7 @@ from .file_analysis import FileAnalysisService
 from .backups import LocalBackups
 from .failure_reasons import classify_failure
 from .workflows import OutputWorkflow
-from .path_selection import PathExclusions, disabled_paths_from_data
+from .path_selection import PathExclusions, absolute_path, disabled_paths_from_data
 from .ssh_workspace import PROXY_PATH, SESSION_COOKIE_NAME, SSH_WORKSPACE_API, WORKSPACE_API_VERSION, SshWorkspaces, WorkspaceDisconnected, WorkspaceSessionExpired
 
 
@@ -354,6 +354,7 @@ class WebTaskController:
         self._pending = deque()
         self._queue_stopped = False
         self.after_extraction = None
+        self.protected_output_paths: Tuple[Path, ...] = ()
         self.backups = LocalBackups(self.config_path.parent, settings.password_file)
 
     def get_settings(self) -> Dict[str, Any]:
@@ -612,7 +613,7 @@ class WebTaskController:
     def start_monitored_archives(self, archives: Sequence[Path]) -> str:
         """使用当前解压策略处理监控候选，但不覆盖持久化扫描目录。"""
 
-        normalized = tuple(Path(path).resolve() for path in archives)
+        normalized = tuple(absolute_path(path) for path in archives)
         if not normalized:
             raise ValueError("没有可处理的监控压缩包")
         with self._lock:
@@ -801,6 +802,7 @@ class WebTaskController:
                 backend,
                 config_path=self.config_path,
                 scan_cache=getattr(self, "scan_cache", None),
+                protected_output_paths=self.protected_output_paths,
             ).run(
                 settings=settings,
                 password_book=password_book,
@@ -2312,10 +2314,10 @@ class ToolUnRarHTTPServer(ThreadingHTTPServer):
         self.ssh_workspaces.close()
         if self.remote_controller is not None:
             self.remote_controller.close()
-        if self.nas_runtime is not None:
-            task = self.controller._current_task
-            if task is not None and task.thread is not None and task.thread is not threading.current_thread():
-                task.thread.join(timeout=10)
+        # 桌面端退出同样需要等待子进程停止、暂存目录清理和最后的检查点提交。
+        task = self.controller._current_task
+        if task is not None and task.thread is not None and task.thread is not threading.current_thread():
+            task.thread.join(timeout=10)
         super().server_close()
 
 
@@ -2324,6 +2326,8 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
 
     server: ToolUnRarHTTPServer
     server_version = "toolUnRar/{0}".format(__version__)
+    # 仅限制网络读写长时间无数据的连接，不限制耗时的扫描和解压。
+    timeout = 60
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
@@ -2626,8 +2630,8 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
         update = self.server.native_update
         if urlparse(self.path).path == "/api/native-workspace/upgrade":
             provided = self.headers.get("X-Tool-UnRar-Native", "")
-            if update is None or self.client_address[0] != "127.0.0.1" or not update.token or not secrets.compare_digest(update.token, provided):
-                self._send_error_json(HTTPStatus.FORBIDDEN, "原生更新许可无效")
+            if update is None or self.client_address[0] != "127.0.0.1" or not update.token or not provided.isascii() or not secrets.compare_digest(update.token, provided):
+                self._reply_to_unread_post(HTTPStatus.FORBIDDEN, "原生更新许可无效")
                 return
 
             def busy():
@@ -2639,15 +2643,16 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
                 )
 
             if not update.prepare(busy):
-                self._send_error_json(HTTPStatus.CONFLICT, "有任务正在执行，更新将在下次空闲连接时继续")
+                self._reply_to_unread_post(HTTPStatus.CONFLICT, "有任务正在执行，更新将在下次空闲连接时继续")
                 return
             try:
+                self._discard_small_body()
                 self._send_json(HTTPStatus.OK, {"stopping": True})
             finally:
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
             return
         if update is not None and not update.enter():
-            self._send_error_json(HTTPStatus.SERVICE_UNAVAILABLE, "原生工作台正在更新，请稍后重连")
+            self._reply_to_unread_post(HTTPStatus.SERVICE_UNAVAILABLE, "原生工作台正在更新，请稍后重连")
             return
         try:
             self._handle_post()
@@ -2970,6 +2975,8 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
             self._send_error_json(HTTPStatus.BAD_REQUEST, str(error))
         except PasswordStatisticsError as error:
             self._send_error_json(HTTPStatus.INTERNAL_SERVER_ERROR, str(error))
+        except TimeoutError:
+            self._send_error_json(HTTPStatus.REQUEST_TIMEOUT, "请求超时，请查看运行记录后再操作")
         except Exception as error:
             print("本地网页请求处理失败：{0}".format(error), file=sys.stderr)
             self._send_error_json(HTTPStatus.INTERNAL_SERVER_ERROR, "本地服务处理失败")
@@ -3160,30 +3167,45 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
         morsel = cookies.get(SESSION_COOKIE_NAME)
         return morsel.value if morsel is not None else ""
 
+    def _discard_small_body(self) -> None:
+        """提前回复时读完小请求体，避免 Windows 关闭连接后客户端丢失错误详情。"""
+
+        if self.command != "POST":
+            return
+        previous = self.connection.gettimeout()
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if 0 < length <= MAX_REQUEST_BYTES:
+                self.connection.settimeout(2)
+                self.rfile.read(length)
+        except (ValueError, OSError):
+            pass
+        finally:
+            self.connection.settimeout(previous)
+
+    def _reply_to_unread_post(self, status: HTTPStatus, message: str) -> None:
+        self._discard_small_body()
+        self._send_error_json(status, message)
+
     def _require_authorization(self) -> bool:
         if self.server.nas_runtime is not None:
             origin = self.headers.get("Origin", "")
-            if self.command == "POST" and origin and (urlparse(origin).scheme not in ("http", "https") or urlparse(origin).netloc.casefold() != self.headers.get("Host", "").casefold()):
-                self._send_error_json(HTTPStatus.FORBIDDEN, "请求来源与当前 NAS 页面不一致")
-                return False
+            if self.command == "POST" and origin:
+                try:
+                    parsed = urlparse(origin)
+                    matches = parsed.scheme in ("http", "https") and parsed.netloc.casefold() == self.headers.get("Host", "").casefold()
+                except ValueError:
+                    matches = False
+                if not matches:
+                    self._reply_to_unread_post(HTTPStatus.FORBIDDEN, "请求来源与当前 NAS 页面不一致")
+                    return False
             download_key = self.headers.get("X-Tool-Download-Key", "")
-            if urlparse(self.path).path == "/api/downloads/completed" and download_key and hmac.compare_digest(download_key, self.server.nas_runtime.download_key):
+            if (urlparse(self.path).path == "/api/downloads/completed" and download_key and download_key.isascii()
+                    and hmac.compare_digest(download_key, self.server.nas_runtime.download_key)):
                 return True
         supplied = self.headers.get("X-Tool-Token", "") or self._session_cookie_value()
-        if not hmac.compare_digest(supplied, self.server.session_token):
-            if self.command == "POST":
-                # 消耗小型未授权请求体，避免 Windows 在关闭连接时重置正常的 403 响应。
-                try:
-                    length = int(self.headers.get("Content-Length", "0"))
-                    if 0 < length <= MAX_REQUEST_BYTES:
-                        self.connection.settimeout(2)
-                        self.rfile.read(length)
-                except (ValueError, OSError):
-                    pass
-            self._send_error_json(
-                HTTPStatus.FORBIDDEN,
-                "本机会话无效，请刷新启动页面",
-            )
+        if not supplied.isascii() or not hmac.compare_digest(supplied, self.server.session_token):
+            self._reply_to_unread_post(HTTPStatus.FORBIDDEN, "本机会话无效，请刷新启动页面")
             return False
         return True
 
@@ -3194,9 +3216,12 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
             raise ValueError("请求长度无效") from error
         if content_length <= 0 or content_length > MAX_REQUEST_BYTES:
             raise ValueError("请求内容为空或过大")
+        content = self.rfile.read(content_length)
+        if len(content) != content_length:
+            raise ValueError("请求内容未接收完整，未执行操作")
         try:
-            payload = json.loads(self.rfile.read(content_length).decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            payload = json.loads(content.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as error:
             raise ValueError("请求不是有效的 UTF-8 JSON") from error
         if not isinstance(payload, dict):
             raise ValueError("请求最外层必须是 JSON 对象")
@@ -3261,7 +3286,7 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
         try:
             self.end_headers()
             self.wfile.write(content)
-        except ConnectionError:
+        except (ConnectionError, TimeoutError):
             # 浏览器换页或 SSH 通道断开时，当前响应已无人接收。
             pass
 
@@ -3486,6 +3511,7 @@ def create_web_server(
                                           config_directory / "backup_settings.json", config_directory / "pending_restore.json",
                                           *(config_directory / name for name in (".session_token", "toolUnRar-Desktop.exe", "toolUnRar-Launcher.exe", "7z.exe", "7z.dll", "7zzs", "desktop.instance", "desktop_state.json", "desktop.log", "tool_unrar", "build", "tests", "scripts", "dist")),
                                           active_netdisk_controller.settings_store.path))
+    controller.protected_output_paths = local_tools.protected_paths
     controller.after_extraction = OutputWorkflow(cleanup_controller, active_folder_tools, local_tools).run
     active_folder_tools.excluded_paths = tuple(dict.fromkeys((*active_folder_tools.excluded_paths, *local_tools.protected_paths)))
     active_backups.maybe_backup()

@@ -9,9 +9,9 @@ from dataclasses import dataclass
 from pathlib import Path, PurePath
 from typing import Callable, List, Optional, Sequence, Tuple
 
-from .extraction_output import STAGE_PREFIX
+from .archive_index import ArchiveDirectoryIndex
 from .models import ArchiveScanUpdate, CancellationToken
-from .path_selection import PathExclusions
+from .path_selection import PathExclusions, STAGE_PREFIX, absolute_path, plain_path
 
 
 @dataclass(frozen=True)
@@ -106,9 +106,9 @@ class ArchiveScanner:
         include_extensionless_files: bool = False,
         excluded_paths: Sequence[Path] = (),
         progress: Optional[ArchiveScanProgress] = None,
-        subtree_cache: Optional[object] = None,
+        directory_index: Optional[ArchiveDirectoryIndex] = None,
     ) -> ScanResult:
-        target = Path(target)
+        target = absolute_path(target)
         warnings: List[str] = []
         archives: List[Path] = []
         skipped_dirs: List[Path] = []
@@ -118,158 +118,128 @@ class ArchiveScanner:
         if progress is not None:
             progress.visit(target, force=True)
 
+        def cancelled() -> bool:
+            return cancellation is not None and cancellation.is_cancelled
+
+        def candidate(path: Path) -> bool:
+            return (
+                not self.matches(path, excluded_extensions)
+                and self._matches_candidate(path, extensions, include_extensionless_files, warnings)
+                and self.is_primary_volume(path)
+            )
+
+        try:
+            # 跟随开关只作用于目录。单个文件链接不得被解析成可删除的目标文件。
+            if follow_symlinks:
+                target = target.resolve(strict=True) if target.is_dir() else target.parent.resolve(strict=True) / target.name
+            plain_path(target)
+        except (OSError, RuntimeError, ValueError) as error:
+            return ScanResult((), (f"已跳过 {target}，{error}",))
+        if cancelled():
+            return ScanResult((), cancelled=True)
         if target.is_file():
-            if (
-                self._matches_candidate(
-                    target,
-                    extensions,
-                    include_extensionless_files,
-                    warnings,
-                )
-                and not self.matches(target, excluded_extensions)
-                and self.is_primary_volume(target)
-            ):
-                archives.append(target.resolve())
+            if candidate(target):
+                archives.append(target)
             if progress is not None:
                 progress.checked(target, archives[0] if archives else None)
             return ScanResult(tuple(archives), tuple(warnings))
 
-        visited_directories = set()
-        cancelled = False
-
-        def walk_dir(directory_path: Path) -> Tuple[bool, dict, List[Path]]:
-            nonlocal cancelled
-            if excluded.contains(directory_path):
-                return True, {}, []
-            if cancellation is not None and cancellation.is_cancelled:
-                cancelled = True
-                return False, {}, []
-            try:
-                directory_key = str(directory_path.resolve()).casefold()
-            except OSError:
-                directory_key = os.path.abspath(str(directory_path)).casefold()
-            if directory_key in visited_directories:
-                return True, {}, []
-            visited_directories.add(directory_key)
-
-            # 无变更目录树直接跳过（仅需校验目录 mtime，不遍历内部文件）
-            if subtree_cache is not None and not follow_symlinks:
-                cached = subtree_cache.check(directory_path, (lambda: cancellation.is_cancelled) if cancellation else None)
-                if cached is not None:
-                    mtimes, cached_archives = cached
-                    skipped_dirs.append(directory_path)
-                    archives.extend(cached_archives)
-                    if progress is not None:
-                        for item in cached_archives:
-                            progress.checked(item, item, count=0)
-                        progress.visit(directory_path)
-                    return True, mtimes, list(cached_archives)
-
-            if progress is not None:
-                progress.visit(directory_path)
-
-            try:
-                dir_mtime_ns = os.lstat(directory_path).st_mtime_ns
-                with os.scandir(directory_path) as it:
-                    entries = []
-                    for entry in it:
-                        if cancellation is not None and cancellation.is_cancelled:
-                            cancelled = True
-                            return False, {}, []
-                        entries.append(entry)
-            except OSError as error:
-                warnings.append("无法扫描 {0}：{1}".format(error.filename or directory_path, error.strerror))
-                return False, {}, []
-
-            sub_dirs: List[Path] = []
-            file_entries: List[Path] = []
-            for entry in entries:
-                if cancellation is not None and cancellation.is_cancelled:
-                    cancelled = True
-                    return False, {}, []
-                if entry.name.startswith(STAGE_PREFIX):
-                    continue
-                entry_path = Path(entry.path)
-                try:
-                    is_dir = entry.is_dir(follow_symlinks=follow_symlinks)
-                except OSError as error:
-                    warnings.append("无法扫描 {0}：{1}".format(entry_path, error.strerror))
-                    continue
-                if is_dir:
-                    if not excluded.contains(entry_path):
-                        sub_dirs.append(entry_path)
-                else:
-                    file_entries.append(entry_path)
-
-            sub_dirs.sort(key=lambda item: item.name.casefold())
-            file_entries.sort(key=lambda item: item.name.casefold())
-
-            dir_archives: List[Path] = []
-            had_error = False
-            for path in file_entries:
-                if cancellation is not None and cancellation.is_cancelled:
-                    cancelled = True
-                    return False, {}, dir_archives
-                if excluded.contains(path):
-                    continue
-                archive = None
-                before_warn = len(warnings)
-                if (
-                    self._matches_candidate(
-                        path,
-                        extensions,
-                        include_extensionless_files,
-                        warnings,
-                    )
-                    and not self.matches(path, excluded_extensions)
-                    and self.is_primary_volume(path)
-                ):
-                    # 保留文件符号链接本身，避免删除源文件选项误删链接目标。
-                    archive = Path(os.path.abspath(str(path)))
-                    archives.append(archive)
-                    dir_archives.append(archive)
-                if len(warnings) > before_warn:
-                    had_error = True
-                if progress is not None:
-                    progress.checked(path, archive)
-
-            descendant_mtimes: dict = {}
-            all_children_ok = not had_error
-            if recursive:
-                for sub_dir in sub_dirs:
-                    if cancellation is not None and cancellation.is_cancelled:
-                        cancelled = True
-                        return False, {}, dir_archives
-                    child_ok, child_mtimes, child_archives = walk_dir(sub_dir)
-                    dir_archives.extend(child_archives)
-                    if child_ok:
-                        descendant_mtimes.update(child_mtimes)
-                    else:
-                        all_children_ok = False
-                    if cancelled:
-                        return False, {}, dir_archives
-
-            if all_children_ok and not cancelled and subtree_cache is not None and not follow_symlinks:
-                subtree_cache.record_completed(directory_path, dir_mtime_ns, descendant_mtimes, dir_archives)
-            all_mtimes = {str(directory_path): dir_mtime_ns, **descendant_mtimes}
-            return all_children_ok, all_mtimes, dir_archives
-
+        # 迭代遍历避免深层目录触发 Python 的递归上限。每层只记自己的命中项。
+        visited: set[Path] = set()
+        pending = [target]
         saved_dirs = 0
         try:
-            walk_dir(target)
-        finally:
-            # 即使中途点击“停止”，也立即把已扫描完成的干净子树落盘缓存。
-            if subtree_cache is not None:
-                saved_dirs = subtree_cache.flush()
+            while pending and not cancelled():
+                directory = pending.pop()
+                if directory in visited or excluded.contains_plain(directory):
+                    continue
+                visited.add(directory)
+                if progress is not None:
+                    progress.visit(directory)
+                if cancelled():
+                    break
 
-        archives.sort(key=lambda item: str(item).casefold())
-        return ScanResult(
-            tuple(archives),
-            tuple(warnings),
-            cancelled=cancelled,
-            skipped_dirs=tuple(skipped_dirs),
-            cached_dir_count=saved_dirs,
-        )
+                listing = directory_index.listings.get(directory) if directory_index is not None else None
+                if listing is not None:
+                    sub_dirs = [directory / name for name in listing.directories]
+                    file_names = listing.files
+                else:
+                    try:
+                        sub_dirs, file_names = self._read_directory(
+                            directory, recursive, follow_symlinks, excluded, cancelled, warnings,
+                        )
+                    except OSError as error:
+                        warnings.append(f"无法扫描 {error.filename or directory}：{error.strerror}")
+                        continue
+                if recursive:
+                    pending.extend(sorted(sub_dirs, key=lambda item: (item.name.casefold(), item.name), reverse=True))
+
+                if listing is not None and directory_index is not None:
+                    hits = directory_index.check(directory, listing)
+                    if hits is not None:
+                        skipped_dirs.append(directory)
+                        archives.extend(hits)
+                        if progress is not None:
+                            progress.checked(directory, count=len(file_names))
+                            for archive in hits:
+                                progress.checked(archive, archive, count=0)
+                        continue
+
+                previous = len(archives)
+                before_warnings = len(warnings)
+                for name in sorted(file_names, key=lambda value: (value.casefold(), value)):
+                    if cancelled():
+                        break
+                    path = directory / name
+                    archive = path if candidate(path) else None
+                    if archive is not None:
+                        archives.append(archive)
+                    if progress is not None:
+                        progress.checked(path, archive)
+                if (listing is not None and directory_index is not None and not cancelled()
+                        and before_warnings == len(warnings)):
+                    directory_index.record_completed(directory, listing, archives[previous:])
+        finally:
+            if directory_index is not None:
+                saved_dirs = directory_index.flush()
+
+        archives.sort(key=lambda item: (str(item).casefold(), str(item)))
+        return ScanResult(tuple(archives), tuple(warnings), cancelled=cancelled(),
+                          skipped_dirs=tuple(skipped_dirs), cached_dir_count=saved_dirs)
+
+    @staticmethod
+    def _read_directory(
+        directory: Path, recursive: bool, follow_symlinks: bool, excluded: PathExclusions,
+        cancelled: Callable[[], bool], warnings: List[str],
+    ) -> Tuple[List[Path], Sequence[str]]:
+        """命令行和超出预检上限的目录直接读取，只对普通文件进行文件头识别。"""
+
+        children: List[Path] = []
+        files: List[str] = []
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if cancelled():
+                    break
+                try:
+                    linked = entry.is_symlink()
+                    if os.name == "nt" and not linked:
+                        linked = getattr(entry.stat(follow_symlinks=False), "st_reparse_tag", 0) in (
+                            0xA0000003, 0xA000000C,
+                        )
+                    if linked:
+                        if recursive and follow_symlinks and entry.is_dir() and not excluded.contains(Path(entry.path)):
+                            children.append(Path(entry.path).resolve(strict=True))
+                        continue
+                    if excluded.paths and excluded.contains_plain(Path(entry.path)):
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        if recursive and not entry.name.startswith(STAGE_PREFIX):
+                            children.append(Path(entry.path))
+                    elif entry.is_file(follow_symlinks=False):
+                        files.append(entry.name)
+                except (OSError, RuntimeError) as error:
+                    warnings.append(f"无法扫描 {entry.path}：{error}")
+        return children, files
 
     @staticmethod
     def matching_extension(path: Path, extensions: Sequence[str]) -> Optional[str]:

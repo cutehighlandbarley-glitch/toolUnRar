@@ -12,7 +12,7 @@ from typing import Any, Dict, Iterable, Mapping, Optional, Tuple, Union
 
 from .settings_file import SETTINGS_SECTIONS, SettingsFile
 from .models import AppSettings, OverwriteMode
-from .path_selection import disabled_paths_from_data
+from .path_selection import disabled_paths_from_data, input_path
 
 
 def application_directory() -> Path:
@@ -158,7 +158,8 @@ def _optional_path(value: Any, base_directory: Path, field_name: str) -> Optiona
     path = Path(value).expanduser()
     if not path.is_absolute():
         path = base_directory / path
-    return path.resolve()
+    # 保存用户选择的路径，扫描时再按链接开关处理，避免意外改写链接目标。
+    return input_path(path)
 
 
 def _required_path(value: Any, base_directory: Path, field_name: str) -> Path:
@@ -389,7 +390,7 @@ def _portable_path(path: Optional[Path], config_directory: Path) -> str:
     if path is None:
         return ""
     try:
-        return str(path.resolve().relative_to(config_directory.resolve()))
+        return str(input_path(path).relative_to(input_path(config_directory)))
     except ValueError:
         return str(path)
 

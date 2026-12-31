@@ -85,6 +85,30 @@ class OutputTests(unittest.TestCase):
         self.assertEqual(summary.failed, 1)
         self.assertEqual(self.archive.read_bytes(), before)
 
+    def test_overwrite_protects_next_queued_archive(self):
+        second = self.root / "next.zip"
+        with zipfile.ZipFile(second, "w") as package:
+            package.writestr("second.txt", b"valid")
+        with zipfile.ZipFile(self.archive, "w") as package:
+            package.writestr(second.name, b"should not replace")
+        original = second.read_bytes()
+        summary = self.extract(target_paths=(self.archive, second), delete_after_success=False,
+                               extract_to_subdirectory=False, overwrite_mode=OverwriteMode.OVERWRITE)
+        self.assertEqual((summary.failed, summary.succeeded), (1, 1), summary)
+        self.assertEqual(second.read_bytes(), original)
+        self.assertEqual((self.root / "second.txt").read_bytes(), b"valid")
+
+    def test_managed_folder_must_not_be_created_from_an_archive(self):
+        with zipfile.ZipFile(self.archive, "w") as package:
+            package.writestr("backups/file.txt", b"unexpected")
+        backend = SevenZipBackend.discover()
+        summary = BatchExtractionService(backend, protected_output_paths=(self.out / "backups",)).run(
+            self.settings, self.book,
+        )
+        self.assertEqual(summary.failed, 1)
+        self.assertTrue(self.archive.exists())
+        self.assertFalse((self.out / "backups").exists())
+
     def test_empty_volume_neighbour_is_not_deleted(self):
         other = self.archive.with_suffix(".z01")
         other.write_bytes(b"other")
