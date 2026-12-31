@@ -116,6 +116,7 @@ from .website_auth import (
 from .archive_preview import preview_archives
 from .managed_paths import application_paths
 from .software_updates import SoftwareUpdates
+from .windows_update import WindowsInstaller
 from .scanner import ArchiveScanner
 from .service import BatchExtractionService
 from .workspace_instance import WorkspaceInstance
@@ -2327,7 +2328,7 @@ class RemoteWebController:
 
 
 class NativeWorkspaceUpdate:
-    """仅原生进程使用。更新期间不给连接或后台监控分配新的任务。"""
+    """原生 SSH 工作台与 Windows 程序共用，更新期间禁止分配新任务。"""
 
     def __init__(self, token: str) -> None:
         self.token = token
@@ -2352,6 +2353,10 @@ class NativeWorkspaceUpdate:
                 return False
             self._stopping = True
             return True
+
+    def reset(self) -> None:
+        with self._lock:
+            self._stopping = False
 
 
 class ToolUnRarHTTPServer(ThreadingHTTPServer):
@@ -2400,6 +2405,21 @@ class ToolUnRarHTTPServer(ThreadingHTTPServer):
         self.native_update = None
         self.fallback_if_port_in_use = fallback_if_port_in_use
         super().__init__(address, ToolUnRarRequestHandler)
+
+    def update_busy(self) -> bool:
+        return bool(
+            self.controller.queue_overview()["active_task_id"]
+            or self.netdisk_controller.active_task_id()
+            or (self.remote_controller and self.remote_controller.active_tasks()["tasks"])
+            or any(row["state"] == "running" for row in self.operation_progress.recent())
+            or any(row["state"] == "running" for row in self.ssh_connection_progress.recent())
+        )
+
+    def enable_windows_updates(self, stop: Callable[[], None]) -> None:
+        gate = self.native_update
+        if (self.updates and self.updates.variant.startswith("Windows-x64-") and gate is not None
+                and self.nas_runtime is None and not gate.token):
+            self.updates.installer = WindowsInstaller(lambda: gate.prepare(self.update_busy), gate.reset, stop)
 
     def server_bind(self) -> None:
         # Windows 的地址复用允许新版与旧版同时监听，浏览器可能收到旧版响应。
@@ -2767,15 +2787,7 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
                 self._reply_to_unread_post(HTTPStatus.FORBIDDEN, "原生更新许可无效")
                 return
 
-            def busy():
-                return bool(
-                    self.server.controller.queue_overview()["active_task_id"]
-                    or self.server.netdisk_controller.active_task_id()
-                    or self.server.remote_controller.active_tasks()["tasks"]
-                    or any(record["state"] == "running" for record in self.server.operation_progress.recent())
-                )
-
-            if not update.prepare(busy):
+            if not update.prepare(self.server.update_busy):
                 self._reply_to_unread_post(HTTPStatus.CONFLICT, "有任务正在执行，更新将在下次空闲连接时继续")
                 return
             try:
@@ -2785,7 +2797,7 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
             return
         if update is not None and not update.enter():
-            self._reply_to_unread_post(HTTPStatus.SERVICE_UNAVAILABLE, "原生工作台正在更新，请稍后重连")
+            self._reply_to_unread_post(HTTPStatus.SERVICE_UNAVAILABLE, "程序正在更新，请稍后重连")
             return
         try:
             self._handle_post()
@@ -2818,6 +2830,9 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
                 # 版本属于当前打开的客户端。检查与下载不占用文件操作队列。
                 action = parsed.path.removeprefix("/api/updates/")
                 updates = self.server.updates
+                if action in {"install", "cancel-install"} and self.client_address[0] != "127.0.0.1":
+                    self._send_error_json(HTTPStatus.FORBIDDEN, "只能在本机安装程序更新")
+                    return
                 if action == "open" and not data:
                     NativeDirectoryOpener.open(updates.ready_directory())
                     result = updates.snapshot()
@@ -3628,14 +3643,18 @@ def create_web_server(
         service=cleanup_service,
         managed_paths=protected,
     )
-    native_update = (NativeWorkspaceUpdate(os.environ.get("TOOL_UNRAR_NATIVE_CONTROL", ""))
-                     if getattr(nas_runtime, "native_identity", "") else None)
+    updates = SoftwareUpdates(config.path, nas_runtime, automatic=automatic_updates)
+    native_update = None
+    if getattr(nas_runtime, "native_identity", ""):
+        native_update = NativeWorkspaceUpdate(os.environ.get("TOOL_UNRAR_NATIVE_CONTROL", ""))
+    elif nas_runtime is None and updates.variant.startswith("Windows-x64-"):
+        native_update = NativeWorkspaceUpdate("")
 
     def start_monitored_archives(paths):
         if native_update is None:
             return controller.start_monitored_archives(paths)
         if not native_update.enter():
-            raise FolderMonitorError("原生工作台正在更新，自动入队已暂缓")
+            raise FolderMonitorError("程序正在更新，自动入队已暂缓")
         try:
             return controller.start_monitored_archives(paths)
         finally:
@@ -3694,7 +3713,7 @@ def create_web_server(
         )
         server.local_tools = local_tools
         server.nas_runtime = nas_runtime
-        server.updates = SoftwareUpdates(config.path, nas_runtime, automatic=automatic_updates)
+        server.updates = updates
         server.native_update = native_update
         server.file_analysis = FileAnalysisService(lambda: (*local_tools.protected_paths, active_junk_library.get_quarantine_directory()))
         if folder_monitor_start_worker:
@@ -3731,6 +3750,7 @@ def launch_web_ui(
         if open_browser:
             webbrowser.open(url, new=2)
         return
+    server.enable_windows_updates(server.shutdown)
     url = local_web_url(server)
     if port and server.server_port != port:
         print(f"端口 {port} 无法独占监听，已改用 {server.server_port}。")

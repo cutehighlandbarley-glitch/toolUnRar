@@ -1682,12 +1682,13 @@ body.is-ssh-workspace .folder-path-add-action .picker-button {
 .update-body a:hover { text-decoration: underline; }
 .update-summary { display: grid; grid-template-columns: 46px 1fr auto; align-items: center; gap: 12px; }
 #update-headline { font-size: 1.05rem; }
-#update-notice, #update-result.is-error { color: #9c4b0d; }
+#update-notice, #update-result.is-error, #update-install-state.is-error { color: #9c4b0d; }
 #update-release { padding: 12px; background: var(--brand-pale); border-radius: 12px; }
 .update-release-heading, .update-links, .update-actions {
   display: flex; gap: 8px; flex-wrap: wrap; align-items: center; justify-content: space-between;
 }
-#update-notes { margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--label); }
+#update-install-state { color: var(--brand-dark); overflow-wrap: anywhere; }
+#update-notes { max-height: min(25vh, 180px); overflow-y: auto; margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--label); }
 #update-package, .update-preferences { display: grid; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
 .update-actions { justify-content: start; column-gap: 16px; }
 #update-progress { width: 100%; accent-color: var(--brand); height: 8px; }

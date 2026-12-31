@@ -41,7 +41,7 @@ ssh -N -L 127.0.0.1:18766:127.0.0.1:8765 用户名@NAS地址
 
 **访问范围**　工作台没有独立的多用户登录。能打开页面的人也能读取明文密码本和操作挂载文件。确需局域网直连时，将 `.env` 的 `WEB_BIND` 设为 NAS 的具体内网地址，限制允许访问的设备，再运行 `docker compose up -d`，使用 `http://NAS地址:8765/`。不要将端口发布到公网。旧版 `.env` 中显式填写的 `0.0.0.0` 会继续生效，改为 `127.0.0.1` 后重新创建容器即可恢复仅本机访问。直接执行 `python -m tool_unrar.nas` 和 SSH 原生工作台默认只在本机监听。
 
-已导入本地镜像时可执行 `docker compose up -d --no-build`。默认镜像名为 `toolunrar-fnos:5.28.0`。
+已导入本地镜像时可执行 `docker compose up -d --no-build`。默认镜像名为 `toolunrar-fnos:5.29.0`。
 
 如果 Windows 通过共享目录访问同一下载位置，可在 `.env` 设置 `DOWNLOAD_SMB_PREFIX='\\NAS\Main\Baidu'`。网页任务可继续使用这一共享路径或其子目录，服务会在已挂载的 `/downloads` 中处理。共享前缀填写对应 `DOWNLOADS_DIR` 的完整路径。
 

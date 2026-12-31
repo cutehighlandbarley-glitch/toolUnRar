@@ -1,4 +1,4 @@
-# toolUnRar 5.28.0
+# toolUnRar 5.29.0
 
 在自己的电脑或 NAS 上递归解压、清理下载目录、批量整理文件。Windows 桌面和网页工作台共用一套操作，Linux 也可以直接用命令行。基本解压不需要注册账号。
 
@@ -6,14 +6,23 @@
 
 [下载最新正式版](https://github.com/cutehighlandbarley-glitch/toolUnRar/releases/latest) · [全部发布记录](https://github.com/cutehighlandbarley-glitch/toolUnRar/releases) · [使用手册](docs/使用手册.md)
 
-从 **5.28.0** 起，工作台默认每天检查一次 GitHub 正式版。点击顶部版本号或应用图标即可查看更新、跳过一个版本或关闭检查。下载需要主动点击，不会自动替换正在运行的程序。更早版本请先手动更新一次。
+## Windows 直接下载
+
+| 只需下载一个 EXE | 适用情况 |
+| --- | --- |
+| **[下载桌面版 EXE](https://github.com/cutehighlandbarley-glitch/toolUnRar/releases/latest/download/toolUnRar-Desktop.exe)** | 在独立窗口操作，需 WebView2 |
+| **[下载网页启动器 EXE](https://github.com/cutehighlandbarley-glitch/toolUnRar/releases/latest/download/toolUnRar-Launcher.exe)** | 在默认浏览器中操作，使用期间保留服务窗口 |
+
+以上链接指向最新 Windows x64 正式版。将文件放入有写入权限的独立文件夹后双击即可。程序未签名，可对照 [SHA256SUMS.txt](https://github.com/cutehighlandbarley-glitch/toolUnRar/releases/latest/download/SHA256SUMS.txt) 校验。需要启动更快的桌面版时，可选发布页中的 Desktop ZIP，完整解压并保留 `_desktop_runtime` 文件夹。
+
+**更新方法**　工作台默认每天检查一次 GitHub 正式版。点击顶部版本号或应用图标，可以检查、跳过一个版本或关闭自动检查。5.29.0 起 Windows 用户可选择「下载并校验」→「安装并重启」。程序试运行新版并等到任务结束后重启，保留设置、密码本和数据库，在 `toolUnRar-updates` 备份原程序。5.28.0 用户可先在工作台下载 ZIP 手动更新，更早版本请从发布页下载一次。
 
 ## 选择运行方式
 
 | 运行方式 | 如何开始 | 文件在哪台设备处理 |
 | --- | --- | --- |
-| Windows x64 桌面 | 解开完整的 Desktop 便携包，双击 `toolUnRar-Desktop.exe`，保留旁边的 `_desktop_runtime` | 本机，需要 WebView2 |
-| Windows x64 网页 | 解开 Launcher 便携包，双击 `toolUnRar-Launcher.exe`，运行期间保留服务窗口 | 本机，浏览器自动打开 |
+| Windows x64 桌面 | 双击下载的 `toolUnRar-Desktop.exe` | 本机，需要 WebView2 |
+| Windows x64 网页 | 双击下载的 `toolUnRar-Launcher.exe` | 本机，浏览器自动打开 |
 | 源码版 | Python 3.10 及以上，运行 `python toolUnRar.py --web` | 启动 Python 的电脑 |
 | Linux 命令行 | 在下方示例中替换待扫描目录 | 当前主机 |
 | SSH 原生工作台 | 在顶部「SSH 连接」配置 Linux 主机、工作台目录和下载目录 | 远端主机，连接时自动准备兼容版本 |
@@ -58,7 +67,7 @@ python3 toolUnRar.py --help
 - **文件工具**支持按内容查重、批量改名、提取单文件夹内容、清理空目录和[整组归位](docs/使用手册.md#整组归位)。按记录撤销有条件限制，重要文件先另行备份。
 - **网盘转存**按需访问外部网站和百度网盘，需要自行配置第三方连接器与授权。解析成功和转存核验是两个环节。
 
-运行后，`config.json`、`passwords.txt`、数据库、连接信息和备份可能含有个人数据。配置示例见 [config.example.json](config.example.json)。**分享软件请使用原始发布 ZIP，不要压缩已运行的目录。**
+运行后，`config.json`、`passwords.txt`、数据库、连接信息和备份可能含有个人数据。配置示例见 [config.example.json](config.example.json)。**分享软件请使用原始 EXE 或发布 ZIP，不要压缩已运行的目录。**
 
 ## 详细说明
 

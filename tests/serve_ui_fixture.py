@@ -38,10 +38,13 @@ def install_release_fixture() -> None:
         if attempts == 3:
             raise software_updates.ReleaseError("测试网络暂时不可用")
         tag = NEXT if attempts == 1 else NEXT[:-1] + "1"
-        record = published(tag, payload=content)
+        kind = "Windows-x64-Launcher-exe" if "--windows-update" in sys.argv else "source"
+        record = published(tag, variant=kind, payload=content)
         record["body"] = "改进大批量解压，支持暂停后继续。\n<script>测试文本</script>"
         return record, '"fixture"'
 
+    if "--windows-update" in sys.argv:
+        software_updates.distribution = lambda _runtime: "Windows-x64-Launcher"
     software_updates.fetch_latest = fetch
     update_download.open_package = lambda _release: SlowDownload(content)
 
@@ -74,6 +77,19 @@ def main() -> None:
         service = DesktopService(config)
         try:
             url = service.start(automatic_updates="--updates" in sys.argv)
+            if "--windows-update" in sys.argv:
+                from contextlib import contextmanager
+                from tool_unrar import windows_update
+
+                @contextmanager
+                def dry_run(_release, _path):
+                    # 只测试等待与取消，绝不调用真正的替换进程。
+                    yield lambda: None
+
+                windows_update.start_helper = dry_run
+                service.server.updates.installer = windows_update.WindowsInstaller(
+                    lambda: False, lambda: None, lambda: None,
+                )
             service.server.netdisk_controller.connector = WebFakeNetdiskConnector()
             if "--history-pages" in sys.argv:
                 from tests.test_history_pages import populate_history

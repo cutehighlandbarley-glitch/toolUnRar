@@ -45,7 +45,7 @@ def _verify(server, inbox: Path, log) -> None:
     if updates["current"] != __version__:
         raise RuntimeError("更新入口与程序的版本不一致")
     if getattr(sys, "frozen", False):
-        kind = "Desktop" if Path(sys._MEIPASS).name == "_desktop_runtime" else "Launcher"
+        kind = "Desktop" if getattr(sys, "_toolunrar_desktop", False) else "Launcher"
         if updates["variant"] != "Windows-x64-" + kind:
             raise RuntimeError("未能识别 Windows 更新包类型")
     log("本机服务和页面资源正常")

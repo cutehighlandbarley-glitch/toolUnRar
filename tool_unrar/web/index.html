@@ -80,18 +80,14 @@
             <button type="button" id="update-check" class="button button-secondary">检查更新</button>
           </div>
           <p id="update-notice" role="status" hidden></p>
-          <div id="update-release" hidden>
-            <div class="update-release-heading">
-              <strong id="update-latest"></strong>
-              <button type="button" class="button button-quiet" id="update-ignore" hidden>跳过此版本</button>
-            </div>
-            <p id="update-notes"></p>
-          </div>
+          <p id="update-install-state" role="status" hidden></p>
           <div id="update-package" hidden>
             <span id="update-filename"></span>
             <div class="update-actions">
               <button id="update-download" type="button" class="button button-primary" hidden>下载并校验</button>
               <button id="update-cancel" type="button" class="button button-secondary" hidden>取消下载</button>
+              <button id="update-install" type="button" class="button button-primary" hidden>安装并重启</button>
+              <button id="update-cancel-install" type="button" class="button button-secondary" hidden>取消安装</button>
               <button id="update-open" type="button" class="button button-secondary" hidden>打开更新目录</button>
               <a id="update-browser" target="_blank" rel="noopener noreferrer" hidden>浏览器下载</a>
             </div>
@@ -99,6 +95,13 @@
             <p id="update-result" role="status" hidden></p>
             <p id="update-instructions"></p>
             <details id="update-digest" hidden><summary>SHA-256 校验值</summary><code></code></details>
+          </div>
+          <div id="update-release" hidden>
+            <div class="update-release-heading">
+              <strong id="update-latest"></strong>
+              <button type="button" class="button button-quiet" id="update-ignore" hidden>跳过此版本</button>
+            </div>
+            <p id="update-notes"></p>
           </div>
           <div class="update-preferences">
             <label id="update-auto-row"><input id="update-auto" type="checkbox"> 每天自动检查正式版</label>

@@ -19,3 +19,14 @@ executable = EXE(
     console=False,
 )
 portable_package = COLLECT(executable, analysis.binaries, analysis.datas, name=name, upx=False)
+
+
+# 直链单文件版与目录版共用分析结果，目录版仍保留快速启动的运行库布局。
+standalone = EXE(
+    archive, analysis.scripts, analysis.binaries, analysis.datas, [],
+    name=name + "-Single",
+    version=product_version(name),
+    icon=str(root / "tool_unrar/web/app-icon.ico"),
+    upx=False,
+    console=False,
+)

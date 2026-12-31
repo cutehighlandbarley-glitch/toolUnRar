@@ -1,4 +1,4 @@
-"""从已提交源码和验收过的本地镜像生成源码包、NAS 离线包及四端校验清单。"""
+"""从已提交源码和验收过的本地镜像生成源码包、NAS 离线包及统一校验清单。"""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -18,7 +19,7 @@ import zipfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.build_release import RELEASES, ROOT, check_defaults, check_entry, inspect_program, sha256
 from tool_unrar import __version__
-from tool_unrar.github_releases import MAX_PACKAGE_SIZE, PACKAGES, package_name
+from tool_unrar.github_releases import EXECUTABLES, MAX_PACKAGE_SIZE, PACKAGES, package_name
 from tool_unrar.release_files import RUNTIME_FILES
 from tool_unrar.settings_file import atomic_text
 
@@ -28,7 +29,7 @@ IMAGE = f"toolunrar-fnos:{__version__}"
 TAR_NAME = f"toolunrar-fnos-{__version__}-linux-amd64.tar"
 SOURCE = package_name(__version__, "source")
 NAS = package_name(__version__, "NAS-linux-amd64")
-FILES = tuple(package_name(__version__, variant) for variant in PACKAGES)
+FILES = tuple(package_name(__version__, variant) for variant in (*PACKAGES, *EXECUTABLES))
 SUMS = "SHA256SUMS.txt"
 
 
@@ -172,14 +173,20 @@ def checksums(directory: Path) -> str:
         if not path.is_file() or path.is_symlink() or not 0 < path.stat().st_size <= MAX_PACKAGE_SIZE:
             raise ValueError(f"发布文件不存在或大小不符合要求，{name}")
         line = f"{sha256(path)}  {name}\n"
-        if path.with_suffix(".zip.sha256").read_text(encoding="utf-8") != line:
+        if path.with_name(name + ".sha256").read_text(encoding="utf-8") != line:
             raise ValueError(f"发布包与构建摘要不一致，{name}")
         lines.append(line)
     return "".join(lines)
 
 
 def verify_windows(path: Path) -> None:
-    """复查最终 ZIP 内的程序和版本，避免同名旧包混入新版本。"""
+    """复查最终 EXE 及 ZIP 内的程序和版本，避免同名旧包混入新版本。"""
+
+    if path.name in EXECUTABLES.values():
+        with tempfile.TemporaryDirectory(dir=path.parent) as work:
+            shutil.copy2(path, Path(work) / path.name)
+            inspect_program(Path(work), "Desktop" if "Desktop" in path.name else "Launcher")
+        return
 
     with zipfile.ZipFile(path) as archive, tempfile.TemporaryDirectory(dir=path.parent) as work:
         files = check_archive(archive, path.name)
@@ -199,7 +206,7 @@ def main() -> None:
     argparse.ArgumentParser(description=__doc__).parse_args()
     commit = revision()
     for name in FILES:
-        if "Windows" in name:
+        if "Windows" in name or name in EXECUTABLES.values():
             verify_windows(RELEASES / name)
     with tempfile.TemporaryDirectory(dir=RELEASES) as folder:
         source = Path(folder) / SOURCE
@@ -212,7 +219,7 @@ def main() -> None:
             final = path.replace(RELEASES / path.name)
             atomic_text(final.with_suffix(".zip.sha256"), f"{sha256(final)}  {final.name}\n")
     atomic_text(RELEASES / SUMS, checksums(RELEASES))
-    print(f"已生成 {TAG} 的四端发布清单，提交 {commit}，目录 {RELEASES}")
+    print(f"已生成 {TAG} 的 {len(FILES)} 个发行文件校验清单，提交 {commit}，目录 {RELEASES}")
 
 
 if __name__ == "__main__":

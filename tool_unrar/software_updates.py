@@ -10,10 +10,11 @@ import threading
 import time
 
 from . import __version__
-from .github_releases import RELEASES, Release, ReleaseError, fetch_latest, version_key
+from .github_releases import EXECUTABLES, RELEASES, Release, ReleaseError, fetch_latest, version_key
 from .path_selection import plain_path
 from .settings_file import SettingsFile, atomic_json, read_json
-from .update_download import DOWNLOAD_DIRECTORY, UpdateDownload
+from .update_download import DOWNLOAD_DIRECTORY, UpdateDownload, package_directory
+from .windows_update import ACTIVE, WindowsInstaller
 
 
 CHECK_INTERVAL = 24 * 3600
@@ -30,8 +31,19 @@ def distribution(nas_runtime=None) -> str:
         return "NAS-linux-amd64"
     if getattr(sys, "frozen", False) and os.name == "nt":
         runtime = Path(getattr(sys, "_MEIPASS", "")).name
-        return "Windows-x64-Desktop" if runtime == "_desktop_runtime" else "Windows-x64-Launcher"
+        desktop = getattr(sys, "_toolunrar_desktop", False) or runtime == "_desktop_runtime"
+        return "Windows-x64-Desktop" if desktop else "Windows-x64-Launcher"
     return "source"
+
+
+def package_variant(variant: str) -> str:
+    """目录版沿用 ZIP，单文件启动器只下载对应 EXE。"""
+
+    if variant == "Windows-x64-Launcher" or (
+        variant == "Windows-x64-Desktop" and Path(getattr(sys, "_MEIPASS", "")).name != "_desktop_runtime"
+    ):
+        return variant + "-exe"
+    return variant
 
 
 class SoftwareUpdates:
@@ -39,10 +51,12 @@ class SoftwareUpdates:
 
     def __init__(self, config_path: Path, nas_runtime=None, *, automatic: bool = True):
         self.variant = distribution(nas_runtime)
+        self.package_variant = package_variant(self.variant)
+        self.installer: WindowsInstaller | None = None
         self.config = SettingsFile(config_path)
         # 复用旧版已认识的界面区段，回退后仍能正常打开同一份配置。
         self.preferences = self.config.section("interface")
-        self.cache = self.config.staging / f"release-{self.variant}.json"
+        self.cache = self.config.staging / f"release-{self.package_variant}.json"
         self._lock = threading.RLock()
         self._closed = False
         self._checking = False
@@ -62,7 +76,7 @@ class SoftwareUpdates:
             now = time.time()
             if not 0 < data["checked"] <= now:
                 return
-            self._release = Release.parse(data["metadata"], self.variant)
+            self._release = Release.parse(data["metadata"], self.package_variant)
             self._cache = data
         except (KeyError, TypeError, OSError, ValueError, RecursionError):
             # 缓存丢失或损坏时按首次启动处理，不影响文件操作。
@@ -85,6 +99,9 @@ class SoftwareUpdates:
                 "ignored": available and current.version == prefs.get("ignored_version"),
                 "release_url": current.url if current else RELEASES, "latest": current.version if current else "",
                 "can_download": self._download is not None,
+                "single_exe": self.package_variant in EXECUTABLES,
+                "can_install": self.installer is not None,
+                "install": self.installer.snapshot() if self.installer else {"status": "idle"},
                 "download": self._download.snapshot() if self._download else {"status": "idle"},
             }
             if current:
@@ -102,7 +119,7 @@ class SoftwareUpdates:
             metadata, etag = fetch_latest(self._cache.get("etag", ""))
             if metadata is None:
                 metadata = self._cache.get("metadata")
-            release = Release.parse(metadata, self.variant)
+            release = Release.parse(metadata, self.package_variant)
             # 仅缓存本工具需要的公开字段，避免把无关的用户资料与下载统计写到本机。
             item = {"tag_name": "v" + release.version, "draft": False, "prerelease": False,
                     "published_at": release.published, "body": release.notes, "assets": []}
@@ -154,13 +171,28 @@ class SoftwareUpdates:
         if self._download is None:
             raise ValueError("请从浏览器下载，NAS 服务不会自行安装或替换镜像")
         with self._lock:
-            if action == "download":
+            if action == "cancel-install" and not data and self.installer:
+                self.installer.cancel()
+                return self.snapshot()
+            if self.installer and self.installer.snapshot()["status"] in ACTIVE:
+                raise ReleaseError("正在准备安装，请先取消安装")
+            if action in {"download", "install"}:
                 release = self._release
                 if not release or data != {"version": release.version} or not self.snapshot()["available"]:
                     raise ValueError("没有对应的新版本，请重新检查")
                 if not release.sha256:
                     raise ValueError("缺少可校验的发布包，请在 GitHub 查看该版本")
-                self._download.start(release)
+                if action == "install":
+                    item = self._download.snapshot()
+                    path = package_directory(self._download.directory, release) / release.name
+                    if not self.installer or self._closed:
+                        raise ReleaseError("当前运行环境不支持自动安装")
+                    if (item["status"] != "ready" or item["version"] != release.version
+                            or Path(item["path"]) != path or not plain_path(path).is_file()):
+                        raise ReleaseError("请先下载并校验当前版本的更新包")
+                    self.installer.start(release, path)
+                else:
+                    self._download.start(release)
             elif action == "cancel" and not data:
                 self._download.cancel()
             else:
@@ -180,11 +212,13 @@ class SoftwareUpdates:
         if self._download is not None:
             item = self._download.snapshot()
             if item["status"] == "ready" and plain_path(Path(item["path"])).is_file():
-                return self._download.directory
+                return Path(item['path']).parent
         raise ValueError("更新包尚未下载完成或已移动")
 
     def close(self) -> None:
         with self._lock:
             self._closed = True
+        if self.installer:
+            self.installer.cancel()
         if self._download:
             self._download.close()

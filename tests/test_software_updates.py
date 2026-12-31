@@ -313,11 +313,15 @@ class SoftwareUpdateTests(unittest.TestCase):
 
         self.assertEqual(call("/api/updates", authenticated=False)[0], 403)
         self.assertEqual(call("/api/updates/check", {}, authenticated=False)[0], 403)
+        self.assertEqual(call("/api/updates/install", {"version": NEXT}, authenticated=False)[0], 403)
         self.assertTrue(call("/api/updates")[1]["due"])
+        self.assertFalse(call("/api/updates")[1]["can_install"])
         self.remote.assert_not_called()
         for _ in range(2):
             self.assertEqual(call("/api/updates/check", {"automatic": True})[1]["latest"], NEXT)
         self.remote.assert_called_once()
+        self.assertEqual(call("/api/updates/install", {"version": NEXT})[0], 400)
+        self.assertEqual(call("/api/updates/cancel-install", {})[0], 400)
         self.assertEqual(call("/api/updates/preferences", {"automatic": 1})[0], 400)
         self.assertEqual(call("/api/updates/open", {})[0], 400)
         self.assertEqual(call("/api/updates/download", {"version": "1.0.0"})[0], 400)

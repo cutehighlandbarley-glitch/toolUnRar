@@ -10,7 +10,7 @@ from zipfile import ZipFile
 from scripts import package_release as package
 from scripts import publish_release as publish
 from tool_unrar import __version__
-from tool_unrar.github_releases import PACKAGES, RELEASES, Release
+from tool_unrar.github_releases import EXECUTABLES, PACKAGES, RELEASES, Release
 
 
 COMMIT = "a" * 40
@@ -26,7 +26,7 @@ def sample_assets(root: Path):
         path = root / name
         if not path.exists():
             path.write_bytes(b"test")
-        path.with_suffix(".zip.sha256").write_text(f"{package.sha256(path)}  {name}\n", encoding="ascii")
+        path.with_name(name + ".sha256").write_text(f"{package.sha256(path)}  {name}\n", encoding="ascii")
     (root / package.SUMS).write_bytes(package.checksums(root).encode())
     return publish.local_assets(root, COMMIT)
 
@@ -78,7 +78,10 @@ class PackageReleaseTests(unittest.TestCase):
             assets = sample_assets(Path(temp))
             draft = make_draft(assets)
             self.assertEqual(publish.missing_assets(draft, COMMIT, assets), [])
-            for variant in PACKAGES:
+            self.assertEqual(len(assets), 7)
+            for name in EXECUTABLES.values():
+                self.assertIn(f"{RELEASES}/download/{package.TAG}/{name}", publish.notes())
+            for variant in (*PACKAGES, *EXECUTABLES):
                 parsed = Release.parse({**draft, "draft": False}, variant)
                 self.assertEqual("sha256:" + parsed.sha256, assets[parsed.name].digest)
                 self.assertGreater(parsed.size, 0)

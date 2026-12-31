@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sys
 from typing import Iterable
 
 from .config import ConfigError, application_directory
@@ -22,7 +23,7 @@ _DATA_PATHS = (
 )
 _PROGRAM_PATHS = (
     "toolUnRar-Desktop.exe", "toolUnRar-Launcher.exe", "7z.exe", "7z.dll", "7zzs", "7zz",
-    "tool_unrar", "_desktop_runtime", "build", "tests", "scripts", "dist",
+    "tool_unrar", "_desktop_runtime", DOWNLOAD_DIRECTORY, "build", "tests", "scripts", "dist",
 )
 
 
@@ -32,7 +33,8 @@ def application_paths(config_path: Path) -> tuple[Path, ...]:
     config = SettingsFile(config_path)
     data = config.path.parent
     program = application_directory()
-    return (*config.managed_paths(), *(data / name for name in _DATA_PATHS),
+    executable = (Path(sys.executable),) if getattr(sys, "frozen", False) else ()
+    return (*config.managed_paths(), *executable, *(data / name for name in _DATA_PATHS),
             *(program / name for name in _PROGRAM_PATHS),
             *(data / (name + ".sqlite3" + suffix) for name in _DATABASES for suffix in ("", "-wal", "-shm")))
 

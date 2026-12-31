@@ -13,7 +13,7 @@ from typing import Callable, BinaryIO
 from urllib.error import HTTPError
 
 from .file_moves import rename_no_replace
-from .github_releases import Release, ReleaseError, open_package
+from .github_releases import EXECUTABLES, Release, ReleaseError, open_package, version_key
 from .path_selection import plain_path, STAGE_PREFIX
 
 
@@ -46,10 +46,19 @@ def _transfer(source: BinaryIO, target: BinaryIO | None, release: Release,
         raise ReleaseError("更新包大小或 SHA-256 不匹配，未保留下载内容")
 
 
+def package_directory(directory: Path, release: Release) -> Path:
+    # 不同版本的单文件版同名，必须分开保存，避免覆盖旧包。
+    if release.variant in EXECUTABLES:
+        version_key(release.version)
+        return directory / ("v" + release.version)
+    return directory
+
+
 def download_package(directory: Path, release: Release, cancel: threading.Event,
                      progress: Callable[[int], None]) -> Path:
     if not release.sha256 or not release.size:
         raise ReleaseError("缺少文件大小或 SHA-256，无法校验更新包")
+    directory = package_directory(directory, release)
     destination = plain_path(directory / release.name)
     directory.mkdir(parents=True, exist_ok=True)
     plain_path(directory)

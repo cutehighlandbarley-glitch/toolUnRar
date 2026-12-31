@@ -15,6 +15,11 @@ REPOSITORY = "cutehighlandbarley-glitch/toolUnRar"
 RELEASES = f"https://github.com/{REPOSITORY}/releases"
 LATEST_API = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
 PACKAGES = ("Windows-x64-Desktop", "Windows-x64-Launcher", "NAS-linux-amd64", "source")
+# 固定文件名用于 GitHub 的长期直链，实际下载和校验仍锁定具体版本。
+EXECUTABLES = {
+    "Windows-x64-Desktop-exe": "toolUnRar-Desktop.exe",
+    "Windows-x64-Launcher-exe": "toolUnRar-Launcher.exe",
+}
 MAX_PACKAGE_SIZE = 1024 * 1024 * 1024
 MAX_METADATA_SIZE = 512 * 1024
 _VERSION = re.compile(r"(?:0|[1-9][0-9]{0,7})(?:\.(?:0|[1-9][0-9]{0,7})){2}")
@@ -34,6 +39,8 @@ def version_key(version: str) -> tuple[int, ...]:
 
 def package_name(version: str, variant: str) -> str:
     version_key(version)
+    if variant in EXECUTABLES:
+        return EXECUTABLES[variant]
     if variant not in PACKAGES:
         raise ReleaseError("没有适合当前安装方式的发布包")
     return f"toolUnRar-{version}-{variant}.zip"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 import sys
 
@@ -26,7 +27,11 @@ def inputs(root: Path, *, desktop: bool) -> dict:
     )
 
     verify_tools(root)
+    if not os.environ.get("TOOL_UNRAR_RELEASE_TOOLS"):
+        raise ValueError("请通过 scripts/build_release.py 构建，确保包含同版更新助手和分发说明")
+    tools = Path(os.environ["TOOL_UNRAR_RELEASE_TOOLS"])
     data, binaries = collect_delvewheel_libs_directory("av")
+    data += [(str(tools / "toolUnRar-Update.exe"), "."), (str(tools / "notices"), "notices")]
     data += copy_metadata("pillow") + copy_metadata("zxing-cpp")
     data += [(str(root / "config.example.json"), "launcher_defaults"),
              (str(root / "7zzs"), ".")]

@@ -6,9 +6,11 @@ const { spawn } = require("node:child_process");
 const { createInterface } = require("node:readline");
 const { chromium } = require("playwright");
 
-async function main() {
+async function checkUpdates(windows) {
   const root = path.resolve(__dirname, "..");
-  const service = spawn("python", ["-X", "utf8", "-u", "tests/serve_ui_fixture.py", "--updates"], {
+  const service = spawn("python", [
+    "-X", "utf8", "-u", "tests/serve_ui_fixture.py", "--updates", ...(windows ? ["--windows-update"] : []),
+  ], {
     cwd: root, windowsHide: true, stdio: ["pipe", "pipe", "inherit"],
     env: { ...process.env, TOOL_UNRAR_NO_UPDATE_CHECK: "0" },
   });
@@ -45,7 +47,26 @@ async function main() {
     assert(title.startsWith("发现新版本"));
     assert.equal(await page.locator("#update-notes script").count(), 0);
     assert((await page.locator("#update-notes").innerText()).includes("<script>"));
-    assert((await page.locator("#update-browser").getAttribute("href")).endsWith("-source.zip"));
+    const href = await page.locator("#update-browser").getAttribute("href");
+    if (windows) {
+      assert(href.endsWith("/toolUnRar-Launcher.exe"));
+      assert((await page.locator("#update-current").innerText()).includes("单文件"));
+      assert.equal(await page.locator("#update-install").isVisible(), false);
+      await page.locator("#update-download").click();
+      await page.locator("#update-install").click();
+      await page.getByText(/正在等待任务完成/).waitFor();
+      assert.equal(await page.locator("#update-check").isDisabled(), true);
+      assert.equal(await page.locator("#update-install").isVisible(), false);
+      await page.screenshot({ path: path.join(shots, "release-install-wait.png") });
+      await page.locator("#update-cancel-install").click();
+      await page.getByText(/已取消安装/).waitFor();
+      await page.locator("#update-install").waitFor();
+      assert.equal(await page.locator("#update-open").isVisible(), true);
+      assert.deepEqual(errors, []);
+      console.log("Windows 单文件更新、等待任务与取消安装通过");
+      return;
+    }
+    assert(href.endsWith("-source.zip"));
     await page.screenshot({ path: path.join(shots, "release-update.png") });
     await page.locator("#update-ignore").click();
     await page.getByText("已跳过这个版本", {exact: true}).waitFor();
@@ -69,6 +90,7 @@ async function main() {
     await page.locator("#update-dialog").waitFor({ state: "hidden" });
     await page.locator("#update-version").click();
     await page.locator("#update-open").waitFor();
+    assert.equal(await page.locator("#update-install").isVisible(), false);
     assert((await page.locator("#update-result").innerText()).includes("SHA-256 已核验"));
     await page.locator("#update-check").click();
     await page.locator("#update-notice").waitFor();
@@ -95,4 +117,4 @@ async function main() {
   }
 }
 
-main().catch(error => { console.error(error.stack); process.exitCode = 1; });
+checkUpdates(false).then(() => checkUpdates(true)).catch(error => { console.error(error.stack); process.exitCode = 1; });

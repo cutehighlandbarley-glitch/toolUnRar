@@ -285,6 +285,8 @@ def run_desktop(
                 window.on_top = False
 
         if service.server is not None:
+            if not self_test:
+                service.server.enable_windows_updates(window.destroy)
             service.server.path_picker = DesktopPathPicker(window, webview, data_directory)
             service.server.desktop_activate = lambda: threading.Thread(
                 target=activate, name="激活桌面窗口", daemon=True,

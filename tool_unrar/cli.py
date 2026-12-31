@@ -212,7 +212,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     maintenance = parser.add_mutually_exclusive_group()
     maintenance.add_argument("--check-update", action="store_true", help="检查 GitHub 最新正式版，不处理文件")
-    maintenance.add_argument("--download-update", action="store_true", help="检查更新并下载、核验新版 ZIP，不自动安装")
+    maintenance.add_argument("--download-update", action="store_true", help="检查更新并下载、核验匹配的 EXE 或 ZIP，不自动安装")
     maintenance.add_argument(
         "--self-test", action="store_true", help="用临时文件验证本机服务、解压与历史，不读取已有配置"
     )

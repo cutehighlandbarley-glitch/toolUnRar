@@ -19,7 +19,7 @@ MODULES = (
     "path_selection.py", "process_output.py", "process_utils.py", "progress.py", "quarantine.py",
     "release_files.py", "remote.py", "remote_batch.py", "review_analysis.py", "review_groups.py",
     "review_reports.py", "run_records.py", "scan_cache.py", "scanner.py", "self_check.py", "service.py",
-    "github_releases.py", "software_updates.py", "update_download.py",
+    "github_releases.py", "software_updates.py", "update_download.py", "windows_update.py",
     "settings_file.py", "ssh_native.py", "ssh_workspace.py", "task_queue.py", "web_app.py",
     "website_auth.py", "workflows.py", "workspace_instance.py",
 )

@@ -24,7 +24,7 @@ class Asset:
 
 
 def local_assets(directory: Path, commit: str) -> dict[str, Asset]:
-    """只允许上传四个程序包和校验清单。目录里即使有其他文件也不会纳入。"""
+    """只允许上传两个单文件程序、四个压缩包和校验清单。目录里即使有其他文件也不会纳入。"""
 
     listing = checksums(directory)
     manifest = directory / SUMS
@@ -58,14 +58,15 @@ def notes() -> str:
 
 ## 选择一个下载包
 
-- Windows 桌面版 · 选择 Desktop，解开完整目录后运行 toolUnRar-Desktop.exe。需要 WebView2。
-- Windows 网页版 · 选择 Launcher，运行 toolUnRar-Launcher.exe，在默认浏览器中操作。
+- [Windows 桌面版 EXE](https://github.com/{REPOSITORY}/releases/download/{TAG}/toolUnRar-Desktop.exe) · 双击打开独立窗口，需要 WebView2。
+- [Windows 网页启动器 EXE](https://github.com/{REPOSITORY}/releases/download/{TAG}/toolUnRar-Launcher.exe) · 双击在默认浏览器中使用。
+- 两个 EXE 均为 Windows x64 单文件版，只需下载一个。需要启动更快的桌面版可选 Desktop.zip，完整解压并保留 _desktop_runtime 目录。请将不同版本放在各自的文件夹中。
 - 飞牛等 Linux x86-64 NAS · 选择 NAS-linux-amd64，按「先读我.md」导入离线镜像。
 - Python 3.10 及以上 · 选择文件名以 -source.zip 结尾的项目源码包，参阅 README.md。
 
 默认完整解压成功后会删除源包。首次试用建议关闭「成功后删除源包」，先点「仅扫描预览」。
 
-5.27.0 及更早版本请先手动升级一次。升级前请完成任务并备份配置和数据库。工作台可检查新版本，不会自动安装。Windows 程序未签名，下载后可对照 SHA256SUMS.txt 校验完整性。
+从 5.29.0 起，Windows 用户可在工作台点击版本号，选择「检查更新」「下载并校验」「安装并重启」。5.28.0 可下载 ZIP 后手动替换程序，更旧版本请从这里下载。升级前请备份配置和数据库。Windows 程序未签名，下载后可对照 SHA256SUMS.txt 校验完整性。
 """
 
 

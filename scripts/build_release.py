@@ -91,16 +91,24 @@ def inspect_program(program: Path, variant: str) -> None:
             raise ValueError(f"构建目录内有重定向路径，{relative}")
         if item != binary and (variant != "Desktop" or PurePosixPath(relative).parts[0] != RUNTIME):
             raise ValueError(f"构建目录内有非程序文件，{relative}")
-    if variant == "Desktop":
+    directory = variant == "Desktop" and (program / RUNTIME).is_dir()
+    if directory:
         runtime = program / RUNTIME
         files = {path.relative_to(runtime).as_posix(): path for path in runtime.rglob("*") if path.is_file()}
 
     def read(relative):
         if relative not in files:
             raise ValueError(f"程序缺少必备资源，{relative}")
-        return files[relative].read_bytes() if variant == "Desktop" else archive.extract(files[relative])
+        return files[relative].read_bytes() if directory else archive.extract(files[relative])
 
     check_defaults(read("launcher_defaults/config.example.json"))
+    if not read("toolUnRar-Update.exe").startswith(b"MZ"):
+        raise ValueError("更新助手缺失")
+    for name, source in (("LICENSE.txt", "LICENSE"), ("使用说明.md", "docs/便携版使用说明.md")):
+        if read("notices/" + name) != (ROOT / source).read_bytes():
+            raise ValueError(f"内嵌说明与源码不一致，{name}")
+    if read("notices/第三方许可/构建依赖.txt").decode("utf-8-sig").splitlines()[0] != f"toolUnRar {__version__}":
+        raise ValueError("内嵌分发说明版本不正确")
     for name in ("7z.exe", "7z.dll", "7zzs"):
         if hashlib.sha256(read(name)).hexdigest() != sha256(ROOT / name):
             raise ValueError(f"内置工具与原件不一致，{name}")
@@ -250,7 +258,35 @@ def install_program(program: Path, variant: str, destination: Path, backups: Pat
         print(f"旧运行目录已保留在 {old}")
 
 
-def build(variant: str, install: bool) -> None:
+def build_helper(tools: Path) -> None:
+    """在同一干净目录构建可独立等待主进程退出的更新助手。"""
+
+    subprocess.run(
+        [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--noupx",
+         "--onefile", "--console", "--paths", str(ROOT), "--name", "toolUnRar-Update",
+         "--distpath", str(tools), "--specpath", str(tools), "--workpath", str(tools / "compiler"),
+         "--icon", str(ROOT / "tool_unrar/web/app-icon.ico"), str(ROOT / "scripts/windows_update_worker.py")],
+        cwd=ROOT, env={**os.environ, "PYINSTALLER_CONFIG_DIR": str(tools / "cache")}, check=True,
+    )
+    notices = tools / "notices"
+    notices.mkdir()
+    write_notices(notices)
+
+
+def publish_executable(binary: Path) -> None:
+    RELEASES.mkdir(parents=True, exist_ok=True)
+    target = RELEASES / binary.name
+    with tempfile.TemporaryDirectory(dir=RELEASES) as folder:
+        temporary = Path(folder) / binary.name
+        shutil.copy2(binary, temporary)
+        if sha256(temporary) != sha256(binary):
+            raise ValueError("单文件版复制校验失败")
+        os.replace(temporary, target)
+    atomic_text(target.with_suffix(".exe.sha256"), f"{sha256(target)}  {target.name}\n")
+    print("独立 EXE 已生成 ", target)
+
+
+def build(variant: str, install: bool, tools: Path) -> None:
     BUILD.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="package-", dir=BUILD) as temporary:
         work = Path(temporary).resolve()
@@ -259,13 +295,23 @@ def build(variant: str, install: bool) -> None:
             [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean",
              "--distpath", str(program), "--workpath", str(work / "compiler"),
              str(ROOT / f"toolUnRar-{variant}.spec")],
-            cwd=ROOT, env={**os.environ, "PYINSTALLER_CONFIG_DIR": str(work / "cache")}, check=True,
+            cwd=ROOT, env={**os.environ, "PYINSTALLER_CONFIG_DIR": str(work / "cache"),
+                           "TOOL_UNRAR_RELEASE_TOOLS": str(tools)}, check=True,
         )
         if variant == "Desktop":
             program /= "toolUnRar-Desktop"
         inspect_program(program, variant)
         smoke_test(program, variant, work)
         inspect_program(program, variant)
+        if variant == "Desktop":
+            standalone = work / "single"
+            standalone.mkdir()
+            exe = (program.parent / "toolUnRar-Desktop-Single.exe").rename(standalone / "toolUnRar-Desktop.exe")
+            inspect_program(standalone, variant)
+            smoke_test(standalone, variant, standalone)
+            publish_executable(exe)
+        else:
+            publish_executable(program / "toolUnRar-Launcher.exe")
         result = pack(program, variant, work)
         print(f"发布包已生成  {result}")
         if install:
@@ -285,8 +331,12 @@ def main() -> None:
     if args.with_native:
         from scripts.prepare_native_assets import prepare
         prepare(BUILD / "native-python311-wheels")
-    for variant in VARIANTS if args.target == "all" else (args.target,):
-        build(variant, args.install)
+    BUILD.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="update-tools-", dir=BUILD) as temporary:
+        tools = Path(temporary).resolve()
+        build_helper(tools)
+        for variant in VARIANTS if args.target == "all" else (args.target,):
+            build(variant, args.install, tools)
 
 
 if __name__ == "__main__":
