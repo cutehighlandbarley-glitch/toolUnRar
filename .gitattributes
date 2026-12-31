@@ -6,3 +6,8 @@
 /tool_unrar/licenses/*.txt -text whitespace=-trailing-space,-space-before-tab
 *.ps1 text eol=crlf
 *.sh text eol=lf
+
+# 源码发行包只提供当前软件需要的内容，排除开发环境约定与已停用的旧工具。
+/.idea export-ignore
+/AGENTS.md export-ignore
+/UnRAR.exe export-ignore
