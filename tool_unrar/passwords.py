@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Iterable, Iterator, List, Optional, Tuple
 
 from .models import PasswordCandidate
+from .settings_file import atomic_text
 
 
 MAX_PASSWORD_BOOK_BYTES = 512 * 1024
@@ -37,6 +38,30 @@ def _decode_password_file(data: bytes, path: Path) -> str:
     )
 
 
+def _read_password_data(path: Path) -> bytes:
+    """限制单次读取量，避免误选视频或压缩包时读入整个文件。"""
+
+    with path.open("rb") as stream:
+        data = stream.read(MAX_PASSWORD_BOOK_BYTES + 1)
+    if len(data) > MAX_PASSWORD_BOOK_BYTES:
+        raise PasswordBookError("密码本内容不能超过 512 KB")
+    return data
+
+
+def ensure_empty_book(path: Path) -> None:
+    """只初始化程序管理的默认密码本，并发启动时不覆盖已有内容。"""
+
+    try:
+        if path.is_file():
+            return
+        path.touch(mode=0o600, exist_ok=False)
+    except FileExistsError as error:
+        if not path.is_file():
+            raise PasswordBookError(f"默认密码本位置已被占用，请检查 {path}") from error
+    except OSError as error:
+        raise PasswordBookError(f"无法创建默认密码本，请检查程序目录的写入权限。{error}") from error
+
+
 class PasswordBook:
     """保持原始顺序并去重的密码候选集合。
 
@@ -50,7 +75,7 @@ class PasswordBook:
     @classmethod
     def from_file(cls, path: Path, include_no_password: bool = True) -> "PasswordBook":
         try:
-            data = Path(path).read_bytes()
+            data = _read_password_data(Path(path))
         except FileNotFoundError as error:
             raise PasswordBookError("密码本不存在：{0}".format(path)) from error
         except OSError as error:
@@ -111,13 +136,11 @@ def load_password_text(path: Path) -> str:
 
     password_path = Path(path)
     try:
-        data = password_path.read_bytes()
+        data = _read_password_data(password_path)
     except FileNotFoundError:
         return ""
     except OSError as error:
         raise PasswordBookError("无法读取密码本：{0}".format(error)) from error
-    if len(data) > MAX_PASSWORD_BOOK_BYTES:
-        raise PasswordBookError("密码本内容不能超过 512 KB")
     text = _decode_password_file(data, password_path)
     PasswordBook.from_text(text, include_no_password=False)
     lines = text.splitlines()
@@ -127,17 +150,16 @@ def load_password_text(path: Path) -> str:
 def save_password_text(path: Path, text: str) -> int:
     """校验并以 UTF-8 原子保存网页中编辑的密码本。"""
 
-    password_book = PasswordBook.from_text(text, include_no_password=False)
+    if not isinstance(text, str):
+        raise PasswordBookError("密码本内容必须是文本")
     lines = text.splitlines()
     normalized_text = "\n".join(lines) + ("\n" if lines else "")
+    password_book = PasswordBook.from_text(normalized_text, include_no_password=False)
     password_path = Path(path).expanduser()
     if password_path.is_symlink():
         password_path = password_path.resolve(strict=False)
-    temporary_path = password_path.with_name(password_path.name + ".tmp")
     try:
-        password_path.parent.mkdir(parents=True, exist_ok=True)
-        temporary_path.write_bytes(normalized_text.encode("utf-8"))
-        temporary_path.replace(password_path)
+        atomic_text(password_path, normalized_text)
     except OSError as error:
         raise PasswordBookError("无法保存密码本：{0}".format(error)) from error
     return len(password_book)

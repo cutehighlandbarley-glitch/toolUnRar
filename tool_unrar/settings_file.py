@@ -44,13 +44,20 @@ def read_json(path: Path) -> dict[str, Any]:
 
 
 def atomic_json(path: Path, value: Mapping[str, Any], *, staging: Path | None = None) -> None:
+    atomic_text(path, json.dumps(dict(value), ensure_ascii=False, indent=2) + "\n", staging=staging)
+
+
+def atomic_text(path: Path, text: str, *, staging: Path | None = None) -> None:
+    """独占创建临时文件，落盘后替换，保留原文件直至写入成功。"""
+
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=staging or path.parent)
     temporary = Path(name)
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            json.dump(dict(value), stream, ensure_ascii=False, indent=2)
-            stream.write("\n")
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
         deadline = time.monotonic() + 1
         while True:
             try:
@@ -76,7 +83,7 @@ class SettingsFile:
         return read_json(self.path)
 
     @contextmanager
-    def edit(self) -> Iterator[dict[str, Any]]:
+    def locked(self) -> Iterator[None]:
         self.staging.mkdir(parents=True, exist_ok=True)
         # 桌面、网页和命令行可能同时保存。独立锁文件在替换 JSON 后仍有效。
         with self.lock_path.open("a+b") as stream:
@@ -97,6 +104,11 @@ class SettingsFile:
                 import fcntl
 
                 fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+            yield
+
+    @contextmanager
+    def edit(self) -> Iterator[dict[str, Any]]:
+        with self.locked():
             current = self.read()
             before = json.dumps(current, ensure_ascii=False)
             yield current

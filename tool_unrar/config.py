@@ -229,7 +229,8 @@ def settings_from_mapping(
     if unknown:
         raise ConfigError("未知配置项：{0}".format(", ".join(unknown)))
 
-    base = defaults or default_settings()
+    # 自定义配置目录独立保存密码本，避免空配置意外读取另一份安装中的内容。
+    base = defaults or replace(default_settings(), password_file=base_directory / DEFAULT_PASSWORD_PATH.name)
     extensions_value = data.get("extensions", base.extensions)
     excluded_extensions_value = data.get(
         "excluded_extensions", base.excluded_extensions
@@ -321,6 +322,8 @@ def load_settings(config_path: Optional[Path] = None) -> AppSettings:
         raw_data = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError as error:
         raise ConfigError("配置文件不存在：{0}".format(path)) from error
+    except UnicodeDecodeError as error:
+        raise ConfigError(f"配置文件需要使用 UTF-8 编码，请检查 {path}") from error
     except json.JSONDecodeError as error:
         raise ConfigError(
             "配置文件 JSON 格式错误（第 {0} 行，第 {1} 列）：{2}".format(

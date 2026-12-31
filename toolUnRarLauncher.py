@@ -10,6 +10,7 @@ from typing import List, Optional, Sequence
 
 from tool_unrar.cli import main
 from tool_unrar.config import application_directory
+from tool_unrar.passwords import ensure_empty_book
 from tool_unrar.settings_file import LEGACY_SECTIONS, SettingsFile, read_json
 
 
@@ -44,13 +45,11 @@ def ensure_initial_files(destination_directory: Optional[Path] = None) -> None:
         with config.edit() as current:
             if not config.path.is_file():
                 current.update(template)
-    try:
-        (destination_directory / "passwords.txt").touch(exist_ok=False)
-    except FileExistsError:
-        pass
+    ensure_empty_book(destination_directory / "passwords.txt")
 
 
 if __name__ == "__main__":
-    ensure_initial_files()
     arguments = sys.argv[1:]
+    if not arguments:
+        ensure_initial_files()
     raise SystemExit(main(launcher_arguments(arguments), fallback_if_port_in_use=not arguments))

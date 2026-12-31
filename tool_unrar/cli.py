@@ -17,6 +17,7 @@ from .config import (
     load_settings,
     normalize_excluded_extensions,
     normalize_extensions,
+    settings_from_mapping,
     validate_for_run,
     with_overrides,
 )
@@ -28,7 +29,7 @@ from .models import (
     OverwriteMode,
     ResultStatus,
 )
-from .passwords import PasswordBook, PasswordBookError
+from .passwords import PasswordBook, PasswordBookError, ensure_empty_book
 from .path_selection import absolute_path
 from .scanner import ArchiveScanner
 from .service import BatchExtractionService, scan_configured_targets
@@ -232,10 +233,10 @@ def _load_merged_settings(args: argparse.Namespace) -> Tuple[AppSettings, Path]:
         if args.config
         else DEFAULT_CONFIG_PATH
     )
-    if args.config:
+    if args.config or config_path.exists():
         settings = load_settings(config_path)
     else:
-        settings = load_settings(config_path if config_path.exists() else None)
+        settings = settings_from_mapping({}, config_path.parent)
     extensions = (
         normalize_extensions(args.extensions) if args.extensions is not None else None
     )
@@ -407,6 +408,10 @@ def main(argv: Optional[Sequence[str]] = None, *, fallback_if_port_in_use: bool 
             and not args.target
             and not args.dry_run
         )
+        if (should_open_web or (not args.dry_run and settings.scan_targets)) and (
+            args.password_file is None and settings.password_file == config_path.parent / "passwords.txt"
+        ):
+            ensure_empty_book(settings.password_file)
         if should_open_web:
             return _run_web(
                 settings,

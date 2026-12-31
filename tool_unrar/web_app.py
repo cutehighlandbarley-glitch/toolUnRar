@@ -595,7 +595,8 @@ class WebTaskController:
                 continue
             seen.add(value)
             candidates.append(value)
-        with self._lock:
+        # 桌面端、网页端可同时运行，追加前在跨进程锁内重新读取最新内容。
+        with self._lock, SettingsFile(self.config_path).locked():
             content = load_password_text(self._settings.password_file)
             lines = content.splitlines()
             existing = set(lines)
