@@ -35,6 +35,10 @@ def workspace_bundle(include_tool: bool, wheel_tag: str = "") -> bytes:
         for path in sorted((*source.glob("*.py"), *(source / "web").iterdir())):
             if path.is_file() and path.suffix in {".py", ".html", ".js", ".css", ".png", ".svg", ".ico"}:
                 bundle.writestr("tool_unrar/" + path.relative_to(source).as_posix(), path.read_bytes())
+        for license_name in ("7-Zip.md", "7-Zip-linux.txt", "7-Zip-windows.txt", "LGPL-2.1.txt"):
+            notice = source / "licenses" / license_name
+            if notice.is_file():
+                bundle.writestr("tool_unrar/licenses/" + license_name, notice.read_bytes())
         if include_tool:
             executable = local_tool_binary()
             if executable and executable.is_file():

@@ -81,6 +81,29 @@ class SevenZipBackend(ArchiveBackend):
     def __init__(self, executable: Path) -> None:
         self.executable = Path(executable).resolve()
 
+    @staticmethod
+    def _compatible_executable(path: Path, system: str) -> bool:
+        """跳过跨平台仓库中不适用的二进制，保留系统包装脚本和原生版本。"""
+
+        if system == "Windows":
+            return True
+        try:
+            with path.open("rb") as stream:
+                header = stream.read(20)
+        except OSError:
+            # 仅有执行权限时交由操作系统决定能否运行。
+            return True
+        if not header.startswith(b"\x7fELF"):
+            return True
+        if system == "Darwin" or len(header) < 20:
+            return False
+        machine = int.from_bytes(header[18:20], "little" if header[5] == 1 else "big")
+        architectures = {
+            62: {"x86_64", "amd64"},
+            183: {"aarch64", "arm64"},
+        }
+        return machine not in architectures or platform.machine().lower() in architectures[machine]
+
     @classmethod
     def discover(
         cls,
@@ -120,12 +143,13 @@ class SevenZipBackend(ArchiveBackend):
 
         seen = set()
         unusable: List[str] = []
+        incompatible: List[str] = []
         for candidate in candidates:
             try:
                 resolved = candidate.resolve()
-            except OSError:
+            except (OSError, RuntimeError):
                 continue
-            key = str(resolved).casefold()
+            key = str(resolved).casefold() if system_name == 'Windows' else str(resolved)
             if key in seen:
                 continue
             seen.add(key)
@@ -133,6 +157,9 @@ class SevenZipBackend(ArchiveBackend):
                 continue
             if system_name != "Windows" and not os.access(str(resolved), os.X_OK):
                 unusable.append(str(resolved))
+                continue
+            if not cls._compatible_executable(resolved, system_name):
+                incompatible.append(str(resolved))
                 continue
             return cls(resolved)
 
@@ -142,11 +169,12 @@ class SevenZipBackend(ArchiveBackend):
             detail = "未在程序目录或 PATH 中找到 7z/7zz"
         if unusable:
             detail += "；以下文件缺少执行权限：{0}".format(", ".join(unusable))
-        raise BackendNotFoundError(
-            "找不到可用的 7-Zip。{0}。Linux 可先执行 chmod +x ./7zzs。".format(
-                detail
-            )
-        )
+        if incompatible:
+            detail += "；以下文件与本机架构不匹配：" + ", ".join(incompatible)
+        help_text = "请安装适配本机的 7-Zip 或指定可执行文件路径。"
+        if system_name == "Linux" and unusable and not incompatible:
+            help_text = "请检查执行权限，或安装适配本机的 7-Zip。"
+        raise BackendNotFoundError(f"找不到可用的 7-Zip。{detail}。{help_text}")
 
     def test_password(
         self,

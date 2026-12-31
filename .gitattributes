@@ -1,0 +1,8 @@
+# 二进制工具及上游许可原件按原始字节保存，跨平台校验摘要保持一致。
+/7z.exe binary
+/7z.dll binary
+/7zz binary
+/7zzs binary
+/tool_unrar/licenses/*.txt -text whitespace=-trailing-space,-space-before-tab
+*.ps1 text eol=crlf
+*.sh text eol=lf

@@ -40,6 +40,7 @@ analysis = Analysis(
         (str(project_directory / "config.example.json"), "launcher_defaults"),
         (str(project_directory / "tool_unrar" / "*.py"), "workspace_sources/tool_unrar"),
         (str(project_directory / "tool_unrar" / "web"), "workspace_sources/tool_unrar/web"),
+        (str(project_directory / "tool_unrar" / "licenses"), "workspace_sources/tool_unrar/licenses"),
         # 远端缺少 7-Zip 时上传这个 Linux x64 静态版本。
         (str(project_directory / "7zzs"), "."),
     ] + video_datas + copy_metadata("pillow") + copy_metadata("zxing-cpp") + native_wheels,
