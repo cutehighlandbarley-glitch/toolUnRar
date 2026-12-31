@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import os
-import re
 from collections import deque
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path, PurePath
 from typing import Callable, Deque, Dict, List, Optional, Sequence, Tuple
 
+from .archive_checks import compare_totals
+from .archive_sources import ArchiveSources, source_volumes
 from .backend import ArchiveBackend
+from .extraction_output import output_stage, publish_output
 from .models import (
     AppSettings,
     BatchSummary,
@@ -364,20 +366,7 @@ class BatchExtractionService:
                     total=total,
                 ),
             )
-            generated_baseline: ArchiveSnapshot = {}
-            generated_destination = self._destination_for(archive, settings)
-            if (
-                settings.extract_generated_archives
-                and depth < MAX_GENERATED_ARCHIVE_DEPTH
-            ):
-                generated_baseline, warnings = self._archive_snapshot(
-                    generated_destination,
-                    settings,
-                    token,
-                    self._scan_progress(callback, "正在检查已有输出"),
-                )
-                for warning in warnings:
-                    record_warning(warning)
+            published: List[Path] = []
             archive_candidates = ordered_candidates
             if statistics is not None:
                 try:
@@ -388,6 +377,7 @@ class BatchExtractionService:
                 archive=archive,
                 settings=settings,
                 candidates=archive_candidates,
+                published=published,
                 cancellation=token,
                 callback=callback,
                 current=current,
@@ -422,22 +412,14 @@ class BatchExtractionService:
                         )
                         depth_limit_warned = True
                 elif result.output_directory is not None:
-                    generated_after, warnings = self._archive_snapshot(
-                        result.output_directory,
-                        settings,
-                        token,
+                    generated_after, warnings = self._generated_archives(
+                        published, settings, token,
                         self._scan_progress(callback, "正在扫描新生成的压缩包"),
                     )
                     for warning in warnings:
                         record_warning(warning)
                     discovered = []
                     for key, (path, fingerprint) in generated_after.items():
-                        baseline_item = generated_baseline.get(key)
-                        if (
-                            baseline_item is not None
-                            and baseline_item[1] == fingerprint
-                        ):
-                            continue
                         version = (key,) + fingerprint
                         if key in pending_keys or version in seen_versions:
                             continue
@@ -525,58 +507,55 @@ class BatchExtractionService:
             int(file_stat.st_mtime_ns),
         )
 
-    def _archive_snapshot(
+    def _generated_archives(
         self,
-        directory: Path,
+        published: Sequence[Path],
         settings: AppSettings,
         cancellation: CancellationToken,
         progress: Optional[ArchiveScanProgress] = None,
     ) -> Tuple[ArchiveSnapshot, Tuple[str, ...]]:
-        """扫描一个输出目录中的普通压缩文件并记录稳定版本。"""
+        """只检查实际新增的目录与文件，避免反复扫描共用输出目录或解压无关文件。"""
 
-        root = Path(directory)
-        if not root.is_dir():
-            return {}, ()
-        scan = self._scanner.scan(
-            target=root,
-            extensions=settings.extensions,
-            recursive=True,
-            follow_symlinks=False,
-            cancellation=cancellation,
-            excluded_extensions=settings.excluded_extensions,
-            include_extensionless_files=settings.include_extensionless_files,
-            excluded_paths=settings.disabled_target_paths,
-            progress=progress,
-        )
         snapshot: ArchiveSnapshot = {}
-        warnings = list(scan.warnings)
-        try:
-            resolved_root = root.resolve(strict=True)
-        except OSError as error:
-            return {}, tuple(warnings + ["无法读取解压输出目录：{0}".format(error)])
-        for archive in scan.archives:
+        warnings: List[str] = []
+        for root in published:
+            if cancellation.is_cancelled:
+                break
+            if root.is_file() and not (
+                ArchiveScanner.matches(root, settings.extensions)
+                or (settings.include_extensionless_files and ArchiveScanner.is_extensionless(root))
+            ):
+                continue
+            scan = self._scanner.scan(
+                target=root,
+                extensions=settings.extensions,
+                recursive=True,
+                follow_symlinks=False,
+                cancellation=cancellation,
+                excluded_extensions=settings.excluded_extensions,
+                include_extensionless_files=settings.include_extensionless_files,
+                excluded_paths=settings.disabled_target_paths,
+                progress=progress,
+            )
+            warnings.extend(scan.warnings)
             try:
-                if archive.is_symlink():
-                    continue
-                resolved = archive.resolve(strict=True)
-                resolved.relative_to(resolved_root)
-                file_stat = resolved.stat()
-                fingerprint = (
-                    int(file_stat.st_dev),
-                    int(file_stat.st_ino),
-                    int(file_stat.st_size),
-                    int(file_stat.st_mtime_ns),
-                )
-                snapshot[self._archive_path_key(resolved)] = (
-                    resolved,
-                    fingerprint,
-                )
-            except (OSError, ValueError) as error:
-                warnings.append(
-                    "忽略不安全或无法读取的新压缩包 {0}：{1}".format(
-                        archive, error
-                    )
-                )
+                resolved_root = root.resolve(strict=True)
+            except (OSError, RuntimeError) as error:
+                warnings.append(f"无法读取解压输出 {root}，{error}")
+                continue
+            for archive in scan.archives:
+                try:
+                    if archive.is_symlink():
+                        continue
+                    resolved = archive.resolve(strict=True)
+                    resolved.relative_to(resolved_root)
+                    info = resolved.stat()
+                    fingerprint = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+                    snapshot[self._archive_path_key(resolved)] = (resolved, fingerprint)
+                except (OSError, RuntimeError, ValueError) as error:
+                    warnings.append(f"忽略不安全或无法读取的新压缩包 {archive}，{error}")
+        if progress is not None:
+            progress.finish()
         return snapshot, tuple(warnings)
 
     def _extract_one(
@@ -584,6 +563,7 @@ class BatchExtractionService:
         archive: Path,
         settings: AppSettings,
         candidates: Sequence[PasswordCandidate],
+        published: List[Path],
         cancellation: CancellationToken,
         callback: Optional[EventCallback],
         current: int,
@@ -604,6 +584,11 @@ class BatchExtractionService:
                 ),
                 None,
             )
+
+        try:
+            sources = ArchiveSources.capture(archive, excluded)
+        except (OSError, ValueError) as error:
+            return ExtractionResult(archive, ResultStatus.FAILED, 0, message=f"无法核对源文件，{error}"), None
 
         matched: Optional[PasswordCandidate] = None
         fatal_message = ""
@@ -661,50 +646,64 @@ class BatchExtractionService:
                 None,
             )
 
-        command_result = self._backend.extract(
-            archive=archive,
-            destination=destination,
-            candidate=matched,
-            overwrite_mode=settings.overwrite_mode,
-            cancellation=cancellation,
-        )
-        if command_result.cancelled:
+        try:
+            if cancellation.is_cancelled:
+                raise InterruptedError("操作已取消")
+            sources.check()
+            with output_stage(destination, check.totals) as stage:
+                command_result = self._backend.extract(
+                    archive=archive,
+                    destination=stage,
+                    candidate=matched,
+                    overwrite_mode=settings.overwrite_mode,
+                    cancellation=cancellation,
+                )
+                if command_result.cancelled or cancellation.is_cancelled:
+                    raise InterruptedError("操作已取消")
+                if not command_result.succeeded:
+                    detail = self._concise_message(command_result.output)
+                    if command_result.return_code == 1:
+                        raise ValueError("7-Zip 返回警告，未确认完整解压。" + detail)
+                    raise ValueError(detail or f"解压失败（7-Zip 退出码 {command_result.return_code}）")
+                sources.check()
+                if self._backend.requires_totals or check.totals or command_result.totals:
+                    problem = compare_totals(check.totals, command_result.totals)
+                    if problem:
+                        raise ValueError(problem)
+                protected = (*sources.paths, settings.password_file)
+                if self._config_path:
+                    protected = (*protected, self._config_path)
+                paths, output_is_new = publish_output(
+                    stage, destination, settings.overwrite_mode, check.totals,
+                    excluded, protected, cancellation,
+                )
+                published.extend(paths)
+        except (OSError, ValueError) as error:
+            cancelled = isinstance(error, InterruptedError) or cancellation.is_cancelled
+            message = str(error)
+            if "保留源压缩包" not in message:
+                message += "。未删除源压缩包"
             return (
                 ExtractionResult(
                     archive=archive,
-                    status=ResultStatus.CANCELLED,
-                    attempts=attempts,
-                    output_directory=destination,
-                    message="操作已取消",
-                ),
-                matched,
-            )
-        if not command_result.succeeded or command_result.return_code == 1:
-            message = self._concise_message(command_result.output)
-            if command_result.return_code == 1:
-                message = "7-Zip 返回警告，未确认完整解压，源压缩包已保留供核对" + ("：" + message if message else "")
-            return (
-                ExtractionResult(
-                    archive=archive,
-                    status=ResultStatus.FAILED,
+                    status=ResultStatus.CANCELLED if cancelled else ResultStatus.FAILED,
                     attempts=attempts,
                     output_directory=destination,
                     password_source_line=matched.source_line,
                     used_password=bool(matched.value),
-                    message=message
-                    or "密码测试通过，但解压失败（7-Zip 退出码 {0}）".format(
-                        command_result.return_code
-                    ),
+                    message=message,
                 ),
                 matched,
             )
 
         deleted: Tuple[Path, ...] = ()
         warnings: List[str] = []
-        if settings.delete_after_success:
-            deleted, delete_warnings = self._delete_archive_sources(archive, settings.disabled_target_paths)
-            warnings.extend(delete_warnings)
-
+        if settings.delete_after_success and not cancellation.is_cancelled:
+            deleted, warning = sources.delete(check.totals)
+            if warning:
+                warnings.append(warning)
+        if not output_is_new and (settings.workflow_cleanup or settings.workflow_flatten or settings.workflow_empty):
+            warnings.append("输出目录已有内容，已跳过该目录的自动整理")
         message = "解压成功（{0}）".format(matched.description)
         if warnings:
             message += "；" + "；".join(warnings)
@@ -718,6 +717,7 @@ class BatchExtractionService:
                 used_password=bool(matched.value),
                 message=message,
                 deleted_sources=deleted,
+                output_is_new=output_is_new,
             ),
             matched,
         )
@@ -754,71 +754,8 @@ class BatchExtractionService:
             return parent / base_name
         return parent
 
-    @classmethod
-    def _delete_archive_sources(
-        cls, archive: Path, excluded_paths: Sequence[Path] = (),
-    ) -> Tuple[Tuple[Path, ...], Tuple[str, ...]]:
-        deleted: List[Path] = []
-        warnings: List[str] = []
-        try:
-            sources = cls._volume_sources(archive)
-        except OSError as error:
-            return (), ("无法枚举源压缩包分卷：{0}".format(error),)
-        for source in sources:
-            if PathExclusions(excluded_paths).contains(source):
-                warnings.append("保留已关闭的源分卷：{0}".format(source.name))
-                continue
-            try:
-                source.unlink()
-                deleted.append(source)
-            except OSError as error:
-                warnings.append("无法删除 {0}：{1}".format(source.name, error))
-        return tuple(deleted), tuple(warnings)
-
-    @staticmethod
-    def _volume_sources(archive: Path, directory_entries: Optional[Sequence[Path]] = None) -> Tuple[Path, ...]:
-        """返回与当前文件属于同一分卷压缩包的准确同级文件集合。"""
-
-        name = archive.name
-        escaped = re.escape
-        patterns = []
-        part_match = re.search(r"(?i)\.part\d+\.rar$", name)
-        numbered_match = re.search(r"(?i)\.\d{3}$", name)
-        if part_match:
-            prefix = name[: part_match.start()]
-            patterns.append(re.compile(r"(?i)^" + escaped(prefix) + r"\.part\d+\.rar$"))
-        elif numbered_match:
-            prefix = name[: numbered_match.start()]
-            patterns.append(re.compile(r"(?i)^" + escaped(prefix) + r"\.\d{3}$"))
-        elif name.casefold().endswith(".zip"):
-            stem = name[:-4]
-            patterns.extend(
-                (
-                    re.compile(r"(?i)^" + escaped(stem) + r"\.zip$"),
-                    re.compile(r"(?i)^" + escaped(stem) + r"\.z\d{2,}$"),
-                )
-            )
-        elif name.casefold().endswith(".rar"):
-            stem = name[:-4]
-            patterns.extend(
-                (
-                    re.compile(r"(?i)^" + escaped(stem) + r"\.rar$"),
-                    re.compile(r"(?i)^" + escaped(stem) + r"\.r\d{2,}$"),
-                )
-            )
-
-        if not patterns:
-            return (archive,)
-        sources = [
-            child
-            for child in (directory_entries if directory_entries is not None else archive.parent.iterdir())
-            if any(pattern.match(child.name) for pattern in patterns)
-            and child.is_file()
-        ]
-        if archive not in sources and archive.exists():
-            sources.append(archive)
-        sources.sort(key=lambda item: str(item).casefold())
-        return tuple(sources)
+    # 文件夹监控和下载就绪检查也使用同一组分卷规则。
+    _volume_sources = staticmethod(source_volumes)
 
     @staticmethod
     def _concise_message(output: str) -> str:

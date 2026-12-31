@@ -11,6 +11,7 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import List, Optional
 
+from .archive_checks import seven_zip_totals
 from .models import (
     CancellationToken,
     CommandResult,
@@ -28,6 +29,8 @@ class BackendNotFoundError(RuntimeError):
 
 class ArchiveBackend(ABC):
     """压缩工具的策略接口。"""
+
+    requires_totals = False
 
     @abstractmethod
     def test_password(
@@ -52,6 +55,8 @@ class ArchiveBackend(ABC):
 
 class SevenZipBackend(ArchiveBackend):
     """供 Windows、Linux 和 macOS 共用的 7-Zip 后端。"""
+
+    requires_totals = True
 
     _WRONG_PASSWORD_MARKERS = (
         "wrong password",
@@ -157,11 +162,13 @@ class SevenZipBackend(ArchiveBackend):
         if result.cancelled:
             return PasswordCheck(PasswordCheckStatus.CANCELLED, "操作已取消")
 
+        if result.return_code == 0:
+            return PasswordCheck(PasswordCheckStatus.MATCH, totals=result.totals)
+        if result.return_code == 1:
+            return PasswordCheck(PasswordCheckStatus.FATAL, "7-Zip 测试存在警告，已保留源压缩包。" + message)
         lowered = result.output.casefold()
         if any(marker in lowered for marker in self._WRONG_PASSWORD_MARKERS):
             return PasswordCheck(PasswordCheckStatus.MISMATCH, message)
-        if result.return_code in (0, 1):
-            return PasswordCheck(PasswordCheckStatus.MATCH, message)
         if any(marker in lowered for marker in self._FATAL_MARKERS):
             return PasswordCheck(
                 PasswordCheckStatus.FATAL,
@@ -206,11 +213,11 @@ class SevenZipBackend(ArchiveBackend):
         arguments = [
             str(self.executable),
             command,
-            str(archive),
             "-y",
             "-bd",
             "-bb0",
-            "-bso0",
+            "-sccUTF-8",
+            "-spd",
             "-bsp0",
         ]
         if candidate.value:
@@ -219,6 +226,7 @@ class SevenZipBackend(ArchiveBackend):
             arguments.extend(
                 ("-o" + str(destination), overwrite_mode.seven_zip_switch)
             )
+        arguments.extend(("--", str(archive)))
 
         try:
             process = subprocess.Popen(
@@ -259,6 +267,7 @@ class SevenZipBackend(ArchiveBackend):
         return CommandResult(
             return_code=process.returncode or 0,
             output=self._redact(decoded, candidate),
+            totals=seven_zip_totals(decoded),
         )
 
     @staticmethod

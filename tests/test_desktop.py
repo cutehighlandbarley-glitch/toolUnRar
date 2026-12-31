@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import struct
 import tempfile
@@ -118,7 +119,11 @@ class DesktopTests(unittest.TestCase):
             service.close()
         self.assertFalse(service.thread.is_alive())
         with socket.socket() as probe:
+            # 与实际服务采用相同的端口复用策略，避免把 Linux 上已关闭连接的等待期误判成仍在监听。
+            if os.name != "nt":
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             probe.bind(("127.0.0.1", port))
+            probe.listen()
         service.close()
 
     def test_busy_saved_port_falls_back_without_reusing_other_service(self) -> None:

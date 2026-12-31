@@ -633,7 +633,8 @@ class ParamikoConnection:
             raise RemoteError("SSH 连接已断开")
         channel = transport.open_session(timeout=CONNECT_TIMEOUT)
         stdout, stderr = bytearray(), bytearray()
-        limit = MAX_SCAN_OUTPUT_BYTES if command.startswith("find ") else MAX_OUTPUT_BYTES
+        # 远端解压会逐行报告实际写出的文件，按目录扫描的上限接收并检查截断。
+        limit = MAX_SCAN_OUTPUT_BYTES if command.startswith("find ") or " -bb1 " in command else MAX_OUTPUT_BYTES
         truncated = False
         marker = "__TOOL_UNRAR_" + uuid.uuid4().hex + "__"
         marker_pattern = re.compile(re.escape(marker).encode() + rb":([0-9]+):([01])\r?\n")
@@ -807,7 +808,7 @@ def build_extract_command(
             "overwrite": "-aoa",
         }.get(overwrite_mode, "-aos")
         parts = [
-            quoted_tool, "x", "-y", "-bd", "-bso0", "-bsp0",
+            quoted_tool, "x", "-y", "-bd", "-bb1", "-sccUTF-8", "-spd", "-bsp0",
             overwrite, "-o" + quoted_output,
         ]
         if password:
@@ -837,7 +838,7 @@ def build_test_command(tool_name: str, tool_path: str, archive: str, password: s
     """先校验密码和完整性，避免错误密码留下空文件影响跳过模式。"""
 
     if tool_name in ("7z", "7zz", "7za"):
-        parts = [quote(tool_path), "t", "-y", "-bd", "-bso0", "-bsp0"]
+        parts = [quote(tool_path), "t", "-y", "-bd", "-sccUTF-8", "-spd", "-bsp0"]
         if password:
             parts.append("-p" + quote(password))
         return " ".join(parts + ["--", quote(archive)]) + " < /dev/null"

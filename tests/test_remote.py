@@ -135,10 +135,11 @@ class FakeConnection:
                 return CommandResult(0, "", "")
             return CommandResult(self.chmod_exit, "", "Operation not permitted")
         if " x " in command or " t " in command:
+            summary = "7-Zip\n- 测试文件\nEverything is Ok\n\nSize: 1\nCompressed: 100\n"
             for key, (code, error) in self.password_results.items():
                 if "-p" + quote(key) in command:
-                    return CommandResult(code, "", error)
-            return CommandResult(self.extract_exit, "", self.extract_stderr)
+                    return CommandResult(code, summary if code == 0 else "", error)
+            return CommandResult(self.extract_exit, summary if self.extract_exit == 0 else "", self.extract_stderr)
         if command.startswith("rm -f"):
             return CommandResult(0, "", "")
         if " i < /dev/null" in command:

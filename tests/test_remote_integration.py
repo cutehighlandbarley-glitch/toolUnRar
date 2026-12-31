@@ -208,6 +208,18 @@ class RemoteIntegrationTests(unittest.TestCase):
         self.assertEqual(PasswordStatistics.for_password_file(password_file).snapshot().records["correct-password"].success_count, 2)
         self.assertTrue(any(event["type"] == "remote_discovered" for event in events))
 
+    def test_remote_skip_is_not_a_success_and_preserves_source(self):
+        (self.root / "内容.txt").write_text("新的内容", encoding="utf-8")
+        archive = self.archive("重名.7z", ["内容.txt"])
+        existing = self.root / "重名" / "内容.txt"
+        existing.parent.mkdir()
+        existing.write_text("旧的内容", encoding="utf-8")
+        result = self.service.extract(self.host, [posix_path(archive)], RemoteExtractOptions(delete_after_success=True))
+        self.assertEqual(result["failed"], 1, result)
+        self.assertIn("解压不完整", result["results"][0]["message"])
+        self.assertEqual(existing.read_text(encoding="utf-8"), "旧的内容")
+        self.assertTrue(archive.is_file())
+
     def test_remote_command_preserves_nonzero_status_from_session_leader(self):
         connection = ParamikoConnection(self.host).connect()
         try:

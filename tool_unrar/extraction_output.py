@@ -1,0 +1,158 @@
+"""先解压到同盘临时目录，核对无误后才把普通文件交付到用户目录。"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import stat
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Iterator, Optional, Sequence, Tuple
+
+from .archive_checks import ArchiveTotals
+from .file_moves import rename_no_replace
+from .local_tools import plain_path
+from .models import CancellationToken, OverwriteMode
+from .path_selection import PathExclusions
+
+
+STAGE_PREFIX = ".toolunrar-stage-"
+
+
+def _check_cancel(token: CancellationToken) -> None:
+    if token.is_cancelled:
+        raise InterruptedError("已停止写入，保留源压缩包")
+
+
+@contextmanager
+def output_stage(destination: Path, totals: Optional[ArchiveTotals]) -> Iterator[Path]:
+    """在目标所在文件系统暂存，避免复制大文件或把半成品当作已解压文件。"""
+
+    destination = plain_path(destination)
+    parent = destination if destination.is_dir() else destination.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    plain_path(parent)
+    if totals and totals.size:
+        free = shutil.disk_usage(parent).free
+        if totals.size > free:
+            raise ValueError(
+                f"输出磁盘空间不足，需 {totals.size / 1024**2:,.1f} MiB，"
+                f"可用 {free / 1024**2:,.1f} MiB。请更换输出目录或释放空间"
+            )
+    with tempfile.TemporaryDirectory(dir=parent, prefix=STAGE_PREFIX) as directory:
+        yield Path(directory) / "output"
+
+
+def _validate_tree(root: Path, destination: Path, expected: Optional[ArchiveTotals],
+                   excluded: PathExclusions, token: CancellationToken) -> None:
+    """完整核对暂存树后再开始写入。不允许链接、特殊文件和已关闭子目录。"""
+
+    plain_path(root)
+    if not root.is_dir():
+        raise ValueError("解压工具未生成输出目录")
+    check_disabled = excluded.protects_descendant(destination)
+    count = size = 0
+    pending = [root]
+    while pending:
+        current = pending.pop()
+        with os.scandir(current) as entries:
+            for entry in entries:
+                _check_cancel(token)
+                info = entry.stat(follow_symlinks=False)
+                if check_disabled:
+                    target = destination / Path(entry.path).relative_to(root)
+                    # 单独关闭尚未生成的嵌套包表示不继续解压，仍允许首次生成该文件。
+                    if excluded.contains(target) and (
+                        stat.S_ISDIR(info.st_mode) or excluded.contains(target.parent) or os.path.lexists(target)
+                    ):
+                        raise ValueError("压缩包包含将写入已关闭目录的文件")
+                if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+                    raise ValueError("解压结果含有链接或目录联接，未写入目标目录")
+                if stat.S_ISDIR(info.st_mode):
+                    pending.append(Path(entry.path))
+                elif stat.S_ISREG(info.st_mode) and info.st_nlink <= 1:
+                    count += 1
+                    size += info.st_size
+                else:
+                    raise ValueError("解压结果含有硬链接或特殊文件，未写入目标目录")
+    if expected is not None and (count, size) != (expected.files, expected.size):
+        raise ValueError(
+            f"解压核对未通过，预计 {expected.files} 个文件、{expected.size} 字节，"
+            f"暂存目录实际有 {count} 个文件、{size} 字节。请检查包内重名或分卷"
+        )
+
+
+def _move_new_file(source: Path, target: Path) -> None:
+    """优先使用不覆盖改名，缺少该能力的文件系统也必须独占创建。"""
+
+    try:
+        rename_no_replace(source, target)
+    except NotImplementedError:
+        with source.open("rb") as src, target.open("xb") as dst:
+            shutil.copyfileobj(src, dst, length=1024 * 1024)
+        shutil.copystat(source, target)
+
+
+def _place_file(source: Path, target: Path, mode: OverwriteMode, protected: set[Path]) -> Optional[Path]:
+    """同名改名时每次尝试都不得覆盖并发创建的文件。"""
+
+    index = 0
+    while True:
+        candidate = target if not index else target.with_name(f"{target.stem}_{index}{target.suffix}")
+        try:
+            _move_new_file(source, candidate)
+            return candidate
+        except FileExistsError:
+            if mode is OverwriteMode.RENAME:
+                index += 1
+                continue
+            if mode is OverwriteMode.SKIP:
+                return None
+            plain_path(candidate)
+            if candidate in protected or not candidate.is_file():
+                raise ValueError(f"不能覆盖源压缩包、受保护文件或目录 {candidate.name}")
+            os.replace(source, candidate)
+            return candidate
+
+
+def publish_output(stage: Path, destination: Path, mode: OverwriteMode, expected: Optional[ArchiveTotals],
+                   excluded: PathExclusions, protected_paths: Sequence[Path], token: CancellationToken,
+                   ) -> Tuple[Tuple[Path, ...], bool]:
+    """返回本次实际交付的目录或文件，后续嵌套解压只从这些位置查找。"""
+
+    destination = plain_path(destination)
+    _validate_tree(stage, destination, expected, excluded, token)
+    _check_cancel(token)
+    protected = {Path(os.path.abspath(path)) for path in protected_paths}
+    written = []
+    skipped = 0
+    pending = [(stage, destination)]
+    while pending:
+        _check_cancel(token)
+        source, target = pending.pop()
+        plain_path(target)
+        if not os.path.lexists(target):
+            try:
+                rename_no_replace(source, target)
+            except (NotImplementedError, FileExistsError):
+                pass
+            else:
+                written.append(target)
+                continue
+        target.mkdir(exist_ok=True)
+        plain_path(target)
+        for child in source.iterdir():
+            _check_cancel(token)
+            path = target / child.name
+            if child.is_dir():
+                pending.append((child, path))
+                continue
+            placed = _place_file(child, path, mode, protected)
+            if placed is None:
+                skipped += 1
+            else:
+                written.append(placed)
+    if skipped:
+        raise ValueError(f"有 {skipped} 个同名文件已跳过，其余文件已写入。请核对后选择「自动重命名新文件」重试")
+    return tuple(written), written == [destination]

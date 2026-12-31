@@ -28,7 +28,7 @@ class OutputWorkflow:
                 except Exception as error:
                     task.append_event({"kind": "workflow_failed", "message": "无法保存自动整理步骤记录：{0}".format(error)})
         roots = tuple(dict.fromkeys(item.output_directory for item in summary.results
-                                    if item.status is ResultStatus.SUCCESS and item.output_directory is not None and item.output_directory.is_dir()))
+                                    if item.status is ResultStatus.SUCCESS and item.output_is_new and item.output_directory is not None and item.output_directory.is_dir()))
         roots = tuple(dict.fromkeys((*roots, *(Path(value) for value in getattr(task, "workflow_outputs", []) if Path(value).is_dir()))))
         allowed = []
         excluded = PathExclusions(settings.disabled_target_paths)

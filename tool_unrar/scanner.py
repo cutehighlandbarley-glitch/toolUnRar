@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePath
 from typing import Callable, List, Optional, Sequence, Tuple
 
+from .extraction_output import STAGE_PREFIX
 from .models import ArchiveScanUpdate, CancellationToken
 from .path_selection import PathExclusions
 
@@ -186,6 +187,8 @@ class ArchiveScanner:
                 if cancellation is not None and cancellation.is_cancelled:
                     cancelled = True
                     return False, {}, []
+                if entry.name.startswith(STAGE_PREFIX):
+                    continue
                 entry_path = Path(entry.path)
                 try:
                     is_dir = entry.is_dir(follow_symlinks=follow_symlinks)
@@ -339,6 +342,13 @@ class ArchiveScanner:
 
 
 def archive_base_name(path: Path, extensions: Sequence[str]) -> str:
+    """压缩包去掉后缀后也只能是一个普通目录名。"""
+
+    result = _archive_stem(path, extensions)
+    return result if result.rstrip(" .") else "extracted"
+
+
+def _archive_stem(path: Path, extensions: Sequence[str]) -> str:
     """为普通压缩包和分卷压缩包生成稳定的解压文件夹名称。"""
 
     name = path.name

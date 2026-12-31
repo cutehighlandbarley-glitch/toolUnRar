@@ -8,6 +8,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Optional, Tuple
 
+from .archive_checks import ArchiveTotals
 from .path_selection import PathExclusions
 
 
@@ -118,6 +119,7 @@ class PasswordCheckStatus(str, Enum):
 class PasswordCheck:
     status: PasswordCheckStatus
     message: str = ""
+    totals: Optional[ArchiveTotals] = None
 
 
 @dataclass(frozen=True)
@@ -125,11 +127,12 @@ class CommandResult:
     return_code: int
     output: str = ""
     cancelled: bool = False
+    totals: Optional[ArchiveTotals] = None
 
     @property
     def succeeded(self) -> bool:
-        # 7-Zip 退出码 1 表示操作已经完成，但同时产生了警告。
-        return not self.cancelled and self.return_code in (0, 1)
+        # 警告也可能表示文件未写出，不能作为删源依据。
+        return not self.cancelled and self.return_code == 0
 
 
 @dataclass(frozen=True)
@@ -142,6 +145,8 @@ class ExtractionResult:
     used_password: bool = False
     message: str = ""
     deleted_sources: Tuple[Path, ...] = ()
+    # 只有本次独占创建的目录可交给后续自动清理和提取。
+    output_is_new: bool = True
 
 
 @dataclass(frozen=True)

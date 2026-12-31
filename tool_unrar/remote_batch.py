@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import posixpath
-import re
+import stat
 import threading
 import time
 from collections import deque
@@ -11,6 +11,7 @@ from dataclasses import replace
 from pathlib import PurePosixPath
 from typing import Any, Callable, Dict, Optional, Sequence, Tuple
 
+from .archive_checks import compare_totals, seven_zip_totals, volume_names, volume_pattern, volumes_confirmed
 from .models import PasswordCandidate
 from .password_stats import PasswordRanking, PasswordStatistics, PasswordStatisticsError
 from .scanner import ArchiveScanner, archive_base_name
@@ -123,23 +124,31 @@ class RemoteBatch:
         """只枚举完整同名分卷；不使用 shell 通配符删除相似文件。"""
 
         source = PurePosixPath(archive)
-        part = re.search(r"(?i)\.part\d+\.rar$", source.name)
-        numbered = re.search(r"\.\d{3}$", source.name)
-        patterns = []
-        if part:
-            patterns = [re.compile(r"(?i)^" + re.escape(source.name[:part.start()]) + r"\.part\d+\.rar$")]
-        elif numbered:
-            patterns = [re.compile(r"(?i)^" + re.escape(source.name[:numbered.start()]) + r"\.\d{3}$")]
-        elif source.suffix.casefold() in (".rar", ".zip"):
-            patterns = [re.compile(r"(?i)^" + re.escape(source.stem) + (r"\.(?:rar|r\d{2,})$" if source.suffix.casefold() == ".rar" else r"\.(?:zip|z\d{2,})$"))]
         sources = {archive: version}
-        if patterns:
-            for entry in self.connection.listdir(str(source.parent)):
-                if not entry.is_directory and any(pattern.fullmatch(entry.name) for pattern in patterns):
-                    sources[entry.path] = (entry.size, entry.modified)
+        if volume_pattern(source.name) is None:
+            return sources
+        siblings = {entry.name: entry for entry in self.connection.listdir(str(source.parent))}
+        for name in volume_names(source.name, siblings)[1:]:
+            entry = siblings[name]
+            path = str(source.with_name(name))
+            if not stat.S_ISREG(entry.mode) or path != entry.path or self.excluded(path):
+                raise RemoteError("同组分卷无法确认或已关闭，已保留全部源文件")
+            sources[path] = (entry.size, entry.modified)
         return sources
 
     def delete_sources(self, item: Dict[str, Any], sources: Dict[str, tuple]) -> None:
+        # 先检查所有分卷，避免删除第一卷后才发现最后一卷已被替换。
+        for path, version in sources.items():
+            self.check_cancel()
+            try:
+                if self.connection.file_version(path) != version:
+                    item["message"] += "；源文件在解压期间发生变化，已保留全部源文件"
+                    return
+            except (RemoteError, OSError) as error:
+                if isinstance(error, RemoteCancelled):
+                    raise
+                item["message"] += f"；无法复核源文件，已保留全部源文件。{error}"
+                return
         deleted = []
         for path, version in sources.items():
             self.check_cancel()
@@ -153,10 +162,12 @@ class RemoteBatch:
                 if result.exit_code != 0:
                     raise RemoteError("远端删除命令未成功")
                 deleted.append(path)
+                item.update(deleted_sources=deleted, deleted_count=len(deleted), source_deleted=item["path"] in deleted)
             except (RemoteError, OSError) as error:
                 if isinstance(error, RemoteCancelled):
                     raise
                 item["message"] += "；删除源压缩包失败：{0}：{1}".format(path, error)
+                break
         item["deleted_sources"] = deleted
         item["deleted_count"] = len(deleted)
         item["source_deleted"] = item["path"] in deleted
@@ -213,11 +224,34 @@ class RemoteBatch:
                 self.send("remote_progress", index=index, total=total, path=archive, stage="密码测试通过，正在远端解压")
                 result = self.connection.run(command, timeout=EXTRACT_TIMEOUT, cancel=self.cancel)
                 success, item["message"] = self.service._interpret_result(self.tool_name, result, candidate.value)
+                totals = None
+                if success and self.tool_name in ("7z", "7zz", "7za"):
+                    expected = None if check.truncated else seven_zip_totals(check.stdout)
+                    totals = None if result.truncated else seven_zip_totals(result.stdout)
+                    problem = compare_totals(expected, totals)
+                    # 部分 7z 包把被跳过的文件计入汇总，另核对实际写出行。
+                    if not problem:
+                        written = sum(
+                            line.startswith("- ") and not line.endswith(("/", "\\"))
+                            for line in result.stdout.splitlines()
+                        )
+                        if written != expected.files:
+                            problem = (
+                                f"远端解压不完整，预计 {expected.files} 个文件，实际写入 {written} 个。"
+                                "请核对同名文件，已保留源压缩包"
+                            )
+                    if problem:
+                        item["message"] = problem
+                        break
                 if success:
                     item["status"] = "success"
                     self.learn(candidate.value, archive)
                     if self.options.delete_after_success:
-                        self.delete_sources(item, sources)
+                        names = tuple(posixpath.basename(path) for path in sources)
+                        if totals is None or not volumes_confirmed(names, totals):
+                            item["message"] += "；无法确认输出或分卷范围，已保留全部源文件"
+                        else:
+                            self.delete_sources(item, sources)
                 break
             if item["status"] == "success" and self.options.extract_generated_archives:
                 try:

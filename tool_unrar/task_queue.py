@@ -79,7 +79,7 @@ class TaskQueueRepository:
             value = json.loads(row[0])
             completed = value.get("completed", [])
             if result is not None and result.status is not ResultStatus.CANCELLED:
-                completed.append({"path": str(result.archive), "status": result.status.value, "fingerprint": dict(fingerprint or {}), "output": str(result.output_directory or "")})
+                completed.append({"path": str(result.archive), "status": result.status.value, "fingerprint": dict(fingerprint or {}), "output": str(result.output_directory or "") if result.output_is_new else ""})
             value = {"initialized": True, "pending": [{"path": str(path), "depth": depth} for path, depth in pending], "completed": completed, "generated_count": generated_count}
             connection.execute("UPDATE task_queue SET checkpoint=?, updated_at=? WHERE id=?", (json.dumps(value, ensure_ascii=False), now_text(), task_id))
 

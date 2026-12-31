@@ -4,6 +4,8 @@
 def classify_failure(message: str):
     text = str(message).casefold()
     patterns = (
+        ("conflict", "同名文件冲突", ("同名文件已跳过", "同名冲突", "包内重名")),
+        ("changed", "源文件已变化", ("分卷在解压期间发生变化", "源文件在解压期间发生变化")),
         ("space", "空间不足", ("no space", "disk full", "not enough space", "空间不足", "磁盘已满")),
         ("permission", "权限或文件占用", ("access denied", "permission denied", "拒绝访问", "权限", "being used", "占用")),
         ("volume", "缺少分卷或下载不完整", ("missing volume", "unexpected end", "缺少分卷", "next volume", "未找到分卷")),
