@@ -467,11 +467,13 @@
       const snapshot = await api(`/api/remote/task?task_id=${encodeURIComponent(taskId)}&after=${remote.after}`);
       if (remote.taskId !== taskId) return;
       remote.failures = 0;
-      for (const event of snapshot.events || []) {
-        if (Number(event.sequence) <= remote.after) continue;
-        applyEvent(event);
-        remote.after = Math.max(remote.after, Number(event.sequence) || 0);
-      }
+      batchLiveRows(() => {
+        for (const event of snapshot.events || []) {
+          if (Number(event.sequence) <= remote.after) continue;
+          applyEvent(event);
+          remote.after = Math.max(remote.after, Number(event.sequence) || 0);
+        }
+      });
       if (snapshot.summary) {
         remote.total = Number(snapshot.summary.total) || 0;
         remote.succeeded = Number(snapshot.summary.succeeded) || 0;

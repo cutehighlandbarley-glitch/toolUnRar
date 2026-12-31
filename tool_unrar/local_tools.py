@@ -16,7 +16,7 @@ from collections import defaultdict
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, Mapping, Sequence, Tuple
+from typing import Callable, Dict, Mapping, Optional, Sequence, Tuple
 
 from .path_selection import PathExclusions, disabled_paths_from_data, plain_path
 from .file_moves import rename_no_replace
@@ -32,7 +32,10 @@ def now_text() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
-def file_snapshot(path: Path) -> Dict[str, object]:
+def file_snapshot(
+    path: Path, *, cancelled: Optional[Callable[[], bool]] = None,
+    on_read: Optional[Callable[[int, int], None]] = None,
+) -> Dict[str, object]:
     """计算稳定的文件身份和内容摘要，读取期间发生变化则拒绝执行。"""
 
     path = plain_path(path)
@@ -43,9 +46,16 @@ def file_snapshot(path: Path) -> Dict[str, object]:
     read_bytes = 0
     report_bytes(0, before.st_size, path)
     with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        while True:
+            if cancelled and cancelled():
+                raise InterruptedError("已停止文件校验")
+            chunk = stream.read(1024 * 1024)
+            if not chunk:
+                break
             digest.update(chunk)
             read_bytes += len(chunk)
+            if on_read:
+                on_read(read_bytes, before.st_size)
             report_bytes(read_bytes, before.st_size, path)
     after = path.stat()
     identity = lambda value: (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns)

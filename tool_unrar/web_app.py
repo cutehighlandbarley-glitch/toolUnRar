@@ -250,7 +250,9 @@ def summary_to_mapping(summary: BatchSummary) -> Dict[str, Any]:
 
 
 class TaskState:
-    """保存单次异步解压任务的状态和有序事件。"""
+    """仅保留最近的实时事件。完整的逐包结果仍由历史库保存。"""
+
+    MAX_EVENTS = 1200
 
     def __init__(self) -> None:
         self.task_id = uuid.uuid4().hex
@@ -259,7 +261,9 @@ class TaskState:
         self.summary: Optional[Dict[str, Any]] = None
         self.error = ""
         self.thread: Optional[threading.Thread] = None
-        self._events: List[Dict[str, Any]] = []
+        self._events = deque(maxlen=self.MAX_EVENTS)
+        self._last_discarded = 0
+        self._counts = {"total": 0, "succeeded": 0, "failed": 0, "cancelled": 0}
         self._sequence = 0
         self._lock = threading.Lock()
 
@@ -275,10 +279,23 @@ class TaskState:
                 "occurred_at",
                 time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             )
-            if item.get("kind") == EventKind.SCAN_PROGRESS.value and self._events and self._events[-1].get("kind") == item["kind"]:
+            kind = item.get("kind")
+            if item.get("total") and kind in ("scan_completed", "archive_started", "archives_discovered", "archive_completed"):
+                self._counts["total"] = item["total"]
+            if kind == "archive_completed":
+                status = (item.get("result") or {}).get("status")
+                name = {"success": "succeeded", "failed": "failed", "cancelled": "cancelled"}.get(status)
+                if name:
+                    self._counts[name] += 1
+            if kind in ("scan_progress", "archive_progress") and self._events and self._events[-1].get("kind") == kind:
                 self._events[-1] = item
             else:
-                self._events.append(item)
+                self._append(item)
+
+    def _append(self, item: dict) -> None:
+        if len(self._events) == self.MAX_EVENTS:
+            self._last_discarded = self._events[0]["sequence"]
+        self._events.append(item)
 
     def set_status(self, status: str) -> None:
         with self._lock:
@@ -294,7 +311,7 @@ class TaskState:
             self.error = message
             self.status = "error"
             self._sequence += 1
-            self._events.append(
+            self._append(
                 {
                     "sequence": self._sequence,
                     "kind": "task_error",
@@ -307,14 +324,18 @@ class TaskState:
 
     def snapshot(self, after_sequence: int = 0) -> Dict[str, Any]:
         with self._lock:
+            recent = []
+            # 轮询通常只新增一两条，倒序遇到已读游标即可结束。
+            for event in reversed(self._events):
+                if event["sequence"] <= after_sequence:
+                    break
+                recent.append(dict(event))
             return {
                 "task_id": self.task_id,
                 "status": self.status,
-                "events": [
-                    dict(event)
-                    for event in self._events
-                    if int(event["sequence"]) > after_sequence
-                ],
+                "events": list(reversed(recent)),
+                "events_truncated": self._last_discarded > after_sequence,
+                "counts": dict(self._counts),
                 "last_sequence": self._sequence,
                 "summary": dict(self.summary) if self.summary else None,
                 "error": self.error,
@@ -660,7 +681,7 @@ class WebTaskController:
             self.queue.add(task.queue_id, {**settings_to_web_mapping(settings), "password_file": str(settings.password_file)})
             task.set_status("queued")
             self._tasks[task.task_id] = task
-            self._pending.append((task, settings, None))
+            self._pending.append((task, settings, False))
             if persist_settings:
                 self._settings = settings
             if not allow_queue:
@@ -673,11 +694,15 @@ class WebTaskController:
 
         if self._local_action_running or self._queue_stopped or not self._pending or (self._current_task is not None and self._current_task.status in ("preparing", "running", "paused", "pausing")):
             return
-        task, settings, plan = self._pending.popleft()
+        task, settings, resume = self._pending.popleft()
         self._current_task = task
+        # 保留近期任务供重连，长期结果从历史库读取，避免常驻 NAS 内存随任务数增长。
+        finished = [key for key, item in self._tasks.items() if item.status in ("completed", "cancelled", "error", "removed")]
+        for key in finished[:-12]:
+            self._tasks.pop(key, None)
         task.set_status("preparing")
         self.queue.state(task.queue_id, "preparing")
-        task.thread = threading.Thread(target=self._run_task, args=(task, settings, plan), name="tool-unrar-web-worker", daemon=True)
+        task.thread = threading.Thread(target=self._run_task, args=(task, settings, resume), name="tool-unrar-web-worker", daemon=True)
         task.thread.start()
 
     def enqueue(self, data: Mapping[str, Any]) -> TaskState:
@@ -714,9 +739,12 @@ class WebTaskController:
         with self._lock:
             if self._current_task is not None and self._current_task.queue_id == queue_id and self._current_task.status in ("preparing", "running", "paused", "pausing"):
                 raise ValueError("当前任务正在运行，请使用停止任务")
-            record = self.queue.get(queue_id)
+            record = self.queue.get(queue_id, include_items=False)
             if record["state"] not in ("queued", "interrupted", "cancelled", "error"):
                 raise ValueError("该任务不能移出队列")
+            for waiting, _, _ in self._pending:
+                if waiting.queue_id == queue_id:
+                    waiting.set_status("removed")
             self._pending = deque(item for item in self._pending if item[0].queue_id != queue_id)
             self.queue.state(queue_id, "removed", "已手动移出队列，不会执行文件操作")
         return {"message": "已移出队列，文件保持不变"}
@@ -747,8 +775,13 @@ class WebTaskController:
                 self._queue_stopped = False
                 return {"task_id": active.task_id, "message": "已继续任务"}
             scheduled = {task.queue_id for task, _, _ in self._pending}
-            records = [self.queue.get(task_id)] if task_id else [self.queue.get(item["id"]) for item in reversed(self.queue.overview()["tasks"]) if item["state"] in ("queued", "interrupted", "cancelled")]
-            for record in records:
+            ids = [task_id] if task_id else [
+                item["id"] for item in reversed(self.queue.overview()["tasks"])
+                if item["state"] in ("queued", "interrupted", "cancelled")
+            ]
+            prepared = []
+            for key in ids:
+                record = self.queue.get(key, include_items=False)
                 if record["state"] not in ("queued", "interrupted", "cancelled", "error"):
                     raise ValueError("该任务已经完成，不能重复续跑")
                 if record["id"] in scheduled:
@@ -756,15 +789,17 @@ class WebTaskController:
                 settings = settings_from_mapping(record["settings"], self.config_path.parent, defaults=self._settings)
                 if not settings.password_file.is_file():
                     raise ValueError("密码本不存在，无法继续任务")
-                plan = self.queue.resume_plan(record["id"])
-                if plan is None:
+                resume = bool(record["checkpoint"].get("initialized"))
+                if not resume:
                     validate_for_run(settings)
+                prepared.append((record, settings, resume))
+            for record, settings, resume in prepared:
                 task = TaskState()
                 task.queue_id = record["id"]
                 task.set_status("queued")
                 self._tasks[task.task_id] = task
                 self.queue.state(task.queue_id, "queued")
-                self._pending.append((task, settings, plan))
+                self._pending.append((task, settings, resume))
             self._queue_stopped = False
             self._dispatch_locked()
             return {"task_id": self._current_task.task_id if self._current_task else "", "message": "已继续未完成任务"}
@@ -786,7 +821,34 @@ class WebTaskController:
             tasks.append(self._start_with_settings(settings, persist_settings=False, allow_queue=True).task_id)
         return {"task_ids": tasks, "total": len(paths), "message": "已将 {0} 个失败压缩包加入队列，不重新扫描整个目录".format(len(paths))}
 
-    def _run_task(self, task: TaskState, settings: AppSettings, plan=None) -> None:
+    def _restore_plan(self, task: TaskState):
+        """文件内容核对可能需要较长时间，在工作线程内执行，允许查询进度或停止。"""
+
+        started = time.monotonic()
+        last = started - 1
+
+        def progress(path: Path, index: int, total: int) -> None:
+            nonlocal last
+            now = time.monotonic()
+            if now - last < 0.3 and index != total:
+                return
+            last = now
+            task.append_event({"kind": "scan_progress", "scan": {
+                "stage": "正在核对已完成项目", "files": index - 1, "archives": 0,
+                "elapsed": now - started, "path": str(path), "check_total": total,
+            }})
+
+        try:
+            return self.queue.resume_plan(
+                task.queue_id, cancelled=lambda: task.cancellation.is_cancelled, progress=progress,
+            )
+        except InterruptedError:
+            if not task.cancellation.is_cancelled:
+                raise
+            # 服务层会直接返回取消状态，不会用空列表覆盖已有检查点。
+            return ()
+
+    def _run_task(self, task: TaskState, settings: AppSettings, resume: bool = False) -> None:
         try:
             self._history.start_run(task.task_id, settings.scan_targets)
             with self._lock:
@@ -798,6 +860,7 @@ class WebTaskController:
                 settings.password_file,
                 include_no_password=settings.try_empty_password,
             )
+            plan = self._restore_plan(task) if resume else None
             summary = BatchExtractionService(
                 backend,
                 config_path=self.config_path,
@@ -810,10 +873,11 @@ class WebTaskController:
                 callback=lambda event: self._record_event(task, event),
                 initial_queue=plan,
                 before_archive=lambda: self._wait_at_boundary(task),
-                checkpoint=lambda pending, result, fingerprint, count: self.queue.checkpoint(task.queue_id, pending, result, fingerprint, count),
-                restored_generated_count=int(self.queue.get(task.queue_id)["checkpoint"].get("generated_count", 0)),
+                checkpoint_writer=self.queue.writer(task.queue_id),
+                restored_generated_count=int(self.queue.get(task.queue_id, include_items=False)["checkpoint"].get("generated_count", 0)),
             )
-            if not summary.interrupted and self.after_extraction is not None:
+            needs_workflow = settings.workflow_cleanup or settings.workflow_flatten or settings.workflow_empty
+            if not summary.interrupted and self.after_extraction is not None and needs_workflow:
                 if self._wait_at_boundary(task):
                     completed = self.queue.get(task.queue_id)["checkpoint"].get("completed", [])
                     latest = {item["path"]: item for item in completed}

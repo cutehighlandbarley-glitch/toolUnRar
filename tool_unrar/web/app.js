@@ -1253,9 +1253,10 @@ function setProgress(current, total, label) {
 
 function setScanning(scan = null, label = "正在扫描压缩包") {
   elements.progressLabel.textContent = scan?.stage || label;
-  const checking = scan?.stage === "正在检查目录变化";
+  const checking = scan?.stage === "正在检查目录变化" || Boolean(scan?.check_total);
   const reading = scan?.stage === "正在读取远端目录";
   elements.progressValue.textContent = scan ? `${reading ? "已读取" : "已检查"} ${scan.files} ${checking ? "项" : "个文件"}` : "准备中";
+  if (scan?.check_total) elements.progressValue.textContent = `已核对 ${scan.files} / ${scan.check_total} 项`;
   elements.progressTrack.removeAttribute("aria-valuenow");
   elements.progressTrack.setAttribute("aria-valuetext", elements.progressValue.textContent);
   elements.progressBar.style.width = "36%";
@@ -1280,7 +1281,47 @@ function refreshScanElapsed() {
   elements.archiveScanElapsed.textContent = `已用时 ${seconds} 秒`;
 }
 
+// 同一次轮询只更新一次筛选、统计和滚动。完整逐包结果保留在历史库。
+const LIVE_LOG_LIMIT = 300;
+const logCaption = document.querySelector(".log-heading-copy small");
+const defaultLogCaption = logCaption.textContent;
+const liveLogClock = new Intl.DateTimeFormat("zh-CN", {
+  hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+});
+let logFragment = null;
+
+function markLimitedLog() {
+  logCaption.textContent = `实时区最多显示最近 ${LIVE_LOG_LIMIT} 条，已完成的文件可在解压历史查看`;
+}
+
+function insertLiveRow(row) {
+  if (logFragment) logFragment.append(row);
+  else batchLiveRows(() => logFragment.append(row));
+}
+
+function batchLiveRows(append) {
+  if (logFragment) return append();
+  const fragment = document.createDocumentFragment();
+  logFragment = fragment;
+  try {
+    append();
+  } finally {
+    logFragment = null;
+    if (fragment.childElementCount) {
+      const log = elements.eventLog;
+      log.querySelectorAll(".empty-log, .filtered-log-empty").forEach((item) => item.remove());
+      if (fragment.childElementCount + log.childElementCount > LIVE_LOG_LIMIT) markLimitedLog();
+      while (fragment.childElementCount > LIVE_LOG_LIMIT) fragment.firstElementChild.remove();
+      while (log.childElementCount + fragment.childElementCount > LIVE_LOG_LIMIT) log.firstElementChild.remove();
+      log.append(fragment);
+      updateLiveLogSummary();
+      scrollLiveLogToLatest();
+    }
+  }
+}
+
 function clearLog() {
+  logCaption.textContent = defaultLogCaption;
   elements.eventLog.replaceChildren();
   selectLiveLogFilter("all");
   updateLiveLogSummary();
@@ -1294,12 +1335,7 @@ function setLiveLogActivity(label, state = "idle") {
 function formatLiveLogTime(value) {
   const date = new Date(value || Date.now());
   if (Number.isNaN(date.getTime())) return "--:--:--";
-  return new Intl.DateTimeFormat("zh-CN", {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  }).format(date);
+  return liveLogClock.format(date);
 }
 
 function liveLogToneMeta(tone) {
@@ -1379,7 +1415,6 @@ function scrollLiveLogToLatest() {
 
 function appendLog(message, tone = "neutral", metadata = {}) {
   if (!message) return;
-  elements.eventLog.querySelectorAll(".empty-log, .filtered-log-empty").forEach((item) => item.remove());
   const toneMeta = liveLogToneMeta(tone);
   const entry = document.createElement("article");
   entry.className = `log-entry ${tone}`;
@@ -1408,9 +1443,7 @@ function appendLog(message, tone = "neutral", metadata = {}) {
   text.textContent = message;
   body.append(header, text);
   entry.append(marker, body);
-  elements.eventLog.append(entry);
-  updateLiveLogSummary();
-  scrollLiveLogToLatest();
+  insertLiveRow(entry);
 }
 
 function toast(message, tone = "neutral") {
@@ -1650,12 +1683,7 @@ function createArchiveResultCard(result, position = 0, total = 0, context = "liv
 }
 
 function appendArchiveResult(result, position, total) {
-  elements.eventLog.querySelectorAll(".empty-log, .filtered-log-empty").forEach((item) => item.remove());
-  elements.eventLog.append(
-    createArchiveResultCard(result, position, total, "live"),
-  );
-  updateLiveLogSummary();
-  scrollLiveLogToLatest();
+  insertLiveRow(createArchiveResultCard(result, position, total, "live"));
 }
 
 function runStatusMeta(run) {
@@ -2748,7 +2776,14 @@ async function pollTask() {
     if (polledTaskId !== currentTaskId) return;
     if (localPollFailures) setLiveLogActivity("正在实时更新", "running");
     localPollFailures = 0;
-    snapshot.events.forEach(handleEvent);
+    if (snapshot.events_truncated) markLimitedLog();
+    batchLiveRows(() => snapshot.events.forEach(handleEvent));
+    if (snapshot.counts?.total) {
+      taskTotal = snapshot.counts.total;
+      elements.summaryTotal.textContent = String(taskTotal);
+      elements.summarySuccess.textContent = String(snapshot.counts.succeeded);
+      elements.summaryFailed.textContent = String(snapshot.counts.failed);
+    }
     lastSequence = snapshot.last_sequence;
     refreshScanElapsed();
     showTaskPauseState(snapshot.status);

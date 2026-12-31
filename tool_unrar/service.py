@@ -28,6 +28,7 @@ from .models import (
 from .passwords import PasswordBook
 from .password_stats import PasswordRanking, PasswordStatistics, PasswordStatisticsError
 from .scan_cache import ScanCache
+from .task_queue import QueueCheckpoint
 from .scanner import ArchiveScanner, ArchiveScanProgress, ScanResult, archive_base_name
 from .local_tools import file_snapshot
 from .path_selection import PathExclusions, absolute_path, input_path
@@ -247,6 +248,7 @@ class BatchExtractionService:
         before_archive: Optional[Callable[[], bool]] = None,
         checkpoint: Optional[Callable[..., None]] = None,
         restored_generated_count: int = 0,
+        checkpoint_writer: Optional[QueueCheckpoint] = None,
     ) -> BatchSummary:
         token = cancellation or CancellationToken()
         excluded = PathExclusions(settings.disabled_target_paths)
@@ -346,6 +348,9 @@ class BatchExtractionService:
         candidates = tuple(password_book)
         ordered_candidates = ranking.ordered(candidates)
 
+        if checkpoint_writer is not None:
+            checkpoint_writer.begin(queue, generated_count)
+
         while queue:
             if token.is_cancelled or (before_archive is not None and not before_archive()):
                 interrupted = True
@@ -353,15 +358,6 @@ class BatchExtractionService:
             if checkpoint is not None:
                 checkpoint(tuple(queue), None, None, generated_count)
             archive, depth = queue.popleft()
-            if excluded.contains(archive):
-                pending_keys.discard(self._archive_path_key(archive))
-                continue
-            archive_fingerprint = None
-            if checkpoint is not None:
-                try:
-                    archive_fingerprint = file_snapshot(archive)
-                except (OSError, ValueError) as error:
-                    record_warning("无法建立文件检查点：{0}".format(error))
             current += 1
             archive_key = self._archive_path_key(archive)
             pending_keys.discard(archive_key)
@@ -378,7 +374,18 @@ class BatchExtractionService:
                     total=total,
                 ),
             )
+            archive_fingerprint = None
+            # 删除成功的源包不会留在原处，若以后出现同名文件，恢复时始终把它当作新输入。
+            if (checkpoint_writer is not None or checkpoint is not None) and not settings.delete_after_success:
+                try:
+                    archive_fingerprint = file_snapshot(archive, cancelled=lambda: token.is_cancelled)
+                except InterruptedError:
+                    interrupted = True
+                    break
+                except (OSError, ValueError) as error:
+                    record_warning("无法建立文件检查点：{0}".format(error))
             published: List[Path] = []
+            new_entries: list[tuple[Path, int]] = []
             archive_candidates = ordered_candidates
             if statistics is not None:
                 try:
@@ -445,6 +452,7 @@ class BatchExtractionService:
                     )
                     accepted = discovered[:remaining]
                     for key, path, _ in accepted:
+                        new_entries.append((path, depth + 1))
                         queue.append((path, depth + 1))
                         pending_keys.add(key)
                     generated_count += len(accepted)
@@ -469,6 +477,8 @@ class BatchExtractionService:
                         )
                         generated_limit_warned = True
             total = current + len(queue)
+            if checkpoint_writer is not None:
+                checkpoint_writer.advance(result, archive_fingerprint, new_entries, generated_count)
             if checkpoint is not None:
                 remaining = ((archive, depth), *queue) if result.status is ResultStatus.CANCELLED else tuple(queue)
                 checkpoint(remaining, result, archive_fingerprint, generated_count)
