@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 import tempfile
 import threading
 import unittest
@@ -15,9 +16,10 @@ from pathlib import Path
 from tests.test_folder_monitor import MutableClock
 from tool_unrar.folder_monitor import FolderMonitorRepository, FolderMonitorService, FolderMonitorError
 from tool_unrar.nas import prepare_nas, service_host
-from tool_unrar.web_app import create_web_server, WebAppError
+from tool_unrar.web_app import create_web_server, WebAppError, WebTaskController
 from tool_unrar.nas_seed import export_seed
 from tool_unrar.password_stats import PasswordStatistics
+from tool_unrar.scanner import ArchiveScanner
 
 
 class NasTests(unittest.TestCase):
@@ -41,8 +43,6 @@ class NasTests(unittest.TestCase):
         self.temporary.cleanup()
 
     def test_network_binding_is_local_except_inside_docker(self):
-        from dataclasses import replace
-
         self.assertEqual(service_host(self.runtime, {}), "127.0.0.1")
         docker = {"TOOL_UNRAR_CONTAINER": "1"}
         self.assertEqual(service_host(self.runtime, docker), "0.0.0.0")
@@ -90,6 +90,83 @@ class NasTests(unittest.TestCase):
             self.runtime.map_download_path("/nas/downloads/../../outside")
         with self.assertRaises(ValueError):
             self.runtime.map_download_path("/nas/downloads-other/目录")
+
+    def test_source_prefix_is_shared_by_browser_tasks_and_switches(self):
+        root = self.runtime.download_directory
+        (root / "测试 目录").mkdir()
+        host = "/nas/downloads/测试 目录"
+        destination = str(root / "测试 目录")
+        self.assertEqual(self.runtime.browse(host)["path"], destination)
+        windows = r"\\cutefn\Main\Baidu\测试 目录"
+        for value, expected in (([host, windows], [destination, destination]), (host, destination)):
+            data = {"target_paths": value, "disabled_target_paths": [host + "/关闭"],
+                    "output_directory": host + "/结果", "quarantine_directory": host + "/隔离"}
+            self.runtime.map_target_paths(data)
+            self.assertEqual(data["target_paths"], expected)
+            self.assertEqual(data["disabled_target_paths"], [str(root / "测试 目录" / "关闭")])
+            self.assertEqual(data["output_directory"], str(root / "测试 目录" / "结果"))
+            self.assertEqual(data["quarantine_directory"], str(root / "测试 目录" / "隔离"))
+        one = {"target_path": host}
+        self.runtime.map_target_paths(one)
+        self.assertEqual(one["target_path"], destination)
+
+    def test_disabled_stale_entry_can_be_kept_but_not_enabled(self):
+        old = str(self.root / "此前挂载")
+        data = {"target_paths": [str(self.runtime.download_directory), old], "disabled_target_paths": [old]}
+        self.runtime.map_target_paths(data)
+        self.assertEqual(data["target_paths"][1], old)
+        self.assertEqual(data["disabled_target_paths"], [old])
+        for key in ("target_path", "target_paths", "output_directory", "quarantine_directory"):
+            for invalid in (old, "/nas/downloads-other", "/nas/downloads/../其他", "无效相对路径"):
+                with self.subTest(field=key, path=invalid), self.assertRaises(ValueError):
+                    self.runtime.map_target_paths({key: invalid})
+        moved = replace(self.settings, target_paths=(Path(old),))
+        with self.assertRaisesRegex(ValueError, "浏览添加"):
+            self.runtime.validate_extraction(moved)
+        self.runtime.validate_extraction(replace(moved, disabled_target_paths=(Path(old),)))
+        # SSH 原生服务的工作范围仍由远端账号和目录选择决定。
+        replace(self.runtime, native_identity="原生").validate_extraction(moved)
+
+    def test_followed_directory_links_must_stay_in_an_available_mount(self):
+        root = self.runtime.download_directory
+        outside = self.root / "其他位置"
+        outside.mkdir()
+        (outside / "不能处理.zip").touch()
+        (self.runtime.output_directory / "允许处理.zip").touch()
+        try:
+            (root / "外部目录").symlink_to(outside, target_is_directory=True)
+            (root / "结果目录").symlink_to(self.runtime.output_directory, target_is_directory=True)
+        except (NotImplementedError, OSError):
+            self.skipTest("当前环境无法创建目录符号链接")
+        scan = ArchiveScanner(self.runtime.check_scan_path).scan(root, (".zip",), follow_symlinks=True)
+        self.assertEqual([p.name for p in scan.archives], ["允许处理.zip"])
+        self.assertTrue(any("已挂载" in warning for warning in scan.warnings))
+        self.assertTrue((outside / "不能处理.zip").exists())
+
+    def test_cannot_resume_a_queue_saved_for_previous_container_mounts(self):
+        controller = WebTaskController(self.settings, self.config, nas_runtime=self.runtime)
+        stale = self.root / "原下载目录"
+        stale.mkdir()
+        archived = stale / "不允许启动.zip"
+        archived.touch()
+        controller.queue.add("old", {"target_paths": [str(stale)]})
+        with self.assertRaisesRegex(ValueError, "已挂载"):
+            controller.resume_queue("old")
+        self.assertEqual(controller.queue.get("old")["state"], "queued")
+        self.assertTrue(archived.exists())
+
+    def test_host_mapping_keeps_the_link_identity_of_single_files(self):
+        archive = self.runtime.download_directory / "原件.zip"
+        archive.touch()
+        link = self.runtime.download_directory / "链接.zip"
+        try:
+            link.symlink_to(archive)
+        except (NotImplementedError, OSError):
+            self.skipTest("当前环境无法创建文件链接")
+        for method in (self.runtime.map_user_path, self.runtime.map_download_path):
+            path = method("/nas/downloads/链接.zip")
+            self.assertEqual(Path(path), link)
+            self.assertEqual(ArchiveScanner().scan(Path(path), (".zip",), follow_symlinks=True).archives, ())
 
     def test_shared_path_mapping_preserves_the_mount_boundary(self):
         target = self.runtime.download_directory / "目录"

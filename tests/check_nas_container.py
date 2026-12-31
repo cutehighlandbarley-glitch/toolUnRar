@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import time
 import urllib.parse
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -50,7 +51,8 @@ def main():
             arguments.extend(["--mount", "type=bind,source={0},target={1}".format(root / name, target)])
         share_prefix = r"\\cutefn\Main\Baidu"
         arguments.extend(["-e", "TOOL_UNRAR_DOWNLOAD_SMB_PREFIX=" + share_prefix,
-                          "-e", "TOOL_UNRAR_EXTRA_SCAN_DIR=" + extra_path])
+                          "-e", "TOOL_UNRAR_EXTRA_SCAN_DIR=" + extra_path,
+                          "-e", "TOOL_UNRAR_DOWNLOAD_SOURCE_PREFIX=/volume/测试 下载"])
         container = command(*arguments, "toolunrar-fnos:" + __version__)
         try:
             port = command("port", container, "8765/tcp").rsplit(":", 1)[1]
@@ -93,12 +95,24 @@ def main():
             scan = request("/api/folder-tools/scan", {"target_paths": [share_prefix + r"\整理测试"]})
             assert scan["target_paths"] == ["/downloads/整理测试"]
             assert scan["total_count"] == 1 and (folder / "正文.txt").is_file()
+            host_path = "/volume/测试 下载/整理测试"
+            assert request("/api/nas/browse?" + urllib.parse.urlencode({"path": host_path}))["path"] == "/downloads/整理测试"
+            by_prefix = request("/api/folder-tools/scan", {"target_paths": [host_path]})
+            assert by_prefix["target_paths"] == scan["target_paths"] and by_prefix["total_count"] == 1
+            for endpoint in ("extract/preview", "folder-tools/scan", "cleanup/scan"):
+                try:
+                    request("/api/" + endpoint, {"target_paths": ["/volume/未挂载"]})
+                except urllib.error.HTTPError as error:
+                    with error:
+                        assert error.code == 400 and "浏览添加" in json.load(error)["error"]
+                else:
+                    raise AssertionError("未挂载路径不应被接受")
             request("/api/monitor/settings", {"enabled": True, "auto_extract": True, "interval_seconds": 5})
             wait_for(lambda: request("/api/monitor"), lambda data: bool(data["last_scan_at"]))
             request("/api/cleanup/sample", headers={"Content-Type": "application/octet-stream", "X-File-Name": urllib.parse.quote("推广.txt")}, body=junk)
             command("exec", "-w", "/config/fixture", container, seven_zip, "a", "-t7z", "-mhe=on", "-p" + password,
                     "/downloads/加密测试.7z", "正文.txt", "推广.txt")
-            callback = {"path": "/downloads/加密测试.7z", "source": "隔离容器测试", "download_id": "container-one"}
+            callback = {"path": "/volume/测试 下载/加密测试.7z", "source": "隔离容器测试", "download_id": "container-one"}
             first = request("/api/downloads/completed", callback, {"X-Tool-Download-Key": key})
             assert first["accepted"] == 1
             assert request("/api/downloads/completed", callback, {"X-Tool-Download-Key": key})["accepted"] == 0

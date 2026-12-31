@@ -19,6 +19,8 @@ from .backend import SevenZipBackend
 from .config import load_settings, save_settings, settings_from_mapping
 from .folder_monitor import FolderMonitorRepository, FolderMonitorSettings
 from .junk_library import JunkLibrary
+from .models import AppSettings
+from .path_selection import PathExclusions, disabled_paths_from_data
 
 
 @dataclass(frozen=True)
@@ -64,34 +66,100 @@ class NasRuntime:
             raise ValueError("Windows 共享路径超出 NAS 下载目录")
         return str(target)
 
-    def map_target_paths(self, data: Dict[str, Any]) -> None:
-        """在各目录工具解析路径之前，统一转换目标和关闭列表。"""
+    def map_user_path(self, value: str) -> str:
+        """手输、目录浏览和下载器使用同一前缀，优先保留已挂载路径的含义。"""
 
-        if isinstance(data.get("target_paths"), str):
-            data["target_paths"] = "\n".join(self.map_shared_path(path) for path in data["target_paths"].splitlines())
-        elif "target_paths" not in data and isinstance(data.get("target_path"), str):
-            data["target_path"] = "\n".join(self.map_shared_path(path) for path in data["target_path"].splitlines())
-        for field in ("target_paths", "disabled_target_paths"):
-            if isinstance(data.get(field), list):
-                data[field] = [self.map_shared_path(path) if isinstance(path, str) else path for path in data[field]]
+        path = self.map_shared_path(value.strip())
+        prefix = self.source_prefix.rstrip("/")
+        if not prefix or not path.startswith("/") or not (path == prefix or path.startswith(prefix + "/")):
+            return path
+        candidate = Path(path)
+        if any(candidate == root or root in candidate.parents for root in self.roots):
+            return path
+        return str(self._download_alias(path, prefix))
+
+    def _download_alias(self, value: str, prefix: str) -> Path:
+        # 验证真实位置后保留原始子路径，单个文件链接仍由扫描器按链接处理。
+        relative = value[len(prefix):].lstrip("/")
+        destination = self.download_directory / relative
+        resolved = destination.resolve()
+        if ".." in Path(relative).parts or (resolved != self.download_directory and self.download_directory not in resolved.parents):
+            raise ValueError("下载路径不在下载挂载目录内，请用“浏览添加”选择已挂载的目录")
+        return destination
 
     def allowed_path(self, value: str) -> Path:
-        """浏览和回调只能访问挂载目录，解析符号链接后再检查范围。"""
+        """把绝对路径限制在已挂载目录内，链接解析后再次比较完整路径分量。"""
 
-        path = Path(self.map_shared_path(value)).expanduser().resolve()
-        if not any(path == root or root in path.parents for root in self.roots):
-            raise ValueError("路径不在 NAS 已挂载的文件目录内")
-        return path
+        return self._mounted_path(Path(self.map_user_path(value)).expanduser())
+
+    def _mounted_path(self, candidate: Path) -> Path:
+        if candidate.is_absolute() and ".." not in candidate.parts:
+            path = candidate.resolve()
+            if any(path == root or root in path.parents for root in self.roots):
+                return path
+        raise ValueError("路径不在 NAS 已挂载的文件目录内，请用“浏览添加”选择目录，或先配置下载路径映射")
+
+    def validate_extraction(self, settings: AppSettings) -> None:
+        """队列可能来自旧挂载配置，按当前容器目录复查。原生 SSH 使用账号的实际目录。"""
+
+        if self.native_identity:
+            return
+        for target in settings.scan_targets:
+            self._mounted_path(target)
+        if settings.output_directory:
+            self._mounted_path(settings.output_directory)
+
+    def check_scan_path(self, path: Path) -> None:
+        """扫描入口、续跑项目和跟随链接时都要检查实际路径。"""
+
+        if not self.native_identity:
+            self._mounted_path(path)
+
+    def map_target_paths(self, data: Dict[str, Any]) -> None:
+        """统一手输与浏览路径。保留关闭的旧路径，换设备后仍可编辑或移除。"""
+
+        disabled = data.get("disabled_target_paths", [])
+        disabled_paths_from_data(disabled)
+
+        def map_item(value):
+            if not isinstance(value, str):
+                return value
+            try:
+                return self.map_user_path(value)
+            except ValueError:
+                if value in disabled:
+                    return value
+                raise
+
+        if disabled:
+            data["disabled_target_paths"] = [map_item(item) for item in disabled]
+        excluded = PathExclusions(disabled_paths_from_data(data.get("disabled_target_paths", [])))
+
+        def target(value):
+            path = map_item(value)
+            if isinstance(path, str) and path and not self.native_identity and not excluded.contains(Path(path)):
+                self._mounted_path(Path(path))
+            return path
+
+        field = "target_paths" if "target_paths" in data else "target_path"
+        values = data.get(field)
+        if isinstance(values, list):
+            data[field] = [target(value) for value in values]
+        elif isinstance(values, str):
+            data[field] = "\n".join(target(value) for value in values.splitlines())
+        for key in ("output_directory", "quarantine_directory"):
+            if isinstance(data.get(key), str) and data[key].strip():
+                data[key] = self.map_user_path(data[key])
+                if not self.native_identity:
+                    self._mounted_path(Path(data[key]))
 
     def map_download_path(self, value: str) -> str:
         """将下载器看到的目录前缀映射到本容器，保持边界匹配。"""
 
         prefix = self.source_prefix.rstrip("/")
-        if value == prefix or value.startswith(prefix + "/"):
-            relative = value[len(prefix):].lstrip("/")
-            path = (self.download_directory / relative).resolve()
-        else:
-            path = self.allowed_path(value)
+        if prefix and (value == prefix or value.startswith(prefix + "/")):
+            return str(self._download_alias(value, prefix))
+        path = self._mounted_path(Path(self.map_shared_path(value)).expanduser())
         if not (path == self.download_directory or self.download_directory in path.parents):
             raise ValueError("下载回调路径不在下载挂载目录内")
         return str(path)

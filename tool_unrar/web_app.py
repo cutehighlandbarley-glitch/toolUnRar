@@ -113,6 +113,7 @@ from .website_auth import (
 )
 from .archive_preview import preview_archives
 from .managed_paths import application_paths
+from .scanner import ArchiveScanner
 from .service import BatchExtractionService
 from .scan_cache import ScanCache
 from .task_queue import PauseGate, TaskQueueRepository
@@ -358,7 +359,10 @@ class WebTaskController:
         config_path: Path,
         backend_factory: BackendFactory = SevenZipBackend.discover,
         extraction_history: Optional[ExtractionHistory] = None,
+        nas_runtime=None,
     ) -> None:
+        self._nas = nas_runtime
+        self.archive_scanner = ArchiveScanner(nas_runtime.check_scan_path if nas_runtime else None)
         self._settings = settings
         self.config_path = Path(config_path).resolve()
         self._backend_factory = backend_factory
@@ -482,9 +486,10 @@ class WebTaskController:
     def parse_settings(self, data: Mapping[str, Any]) -> AppSettings:
         with self._lock:
             defaults = self._settings
-        return settings_from_mapping(
-            data, self.config_path.parent, defaults=defaults
-        )
+        settings = settings_from_mapping(data, self.config_path.parent, defaults=defaults)
+        if self._nas:
+            self._nas.validate_extraction(settings)
+        return settings
 
     def get_password_book(self) -> Dict[str, Any]:
         """读取只追加的明文密码列表，不向网页暴露文件路径。"""
@@ -676,6 +681,8 @@ class WebTaskController:
     ) -> TaskState:
         """统一创建网页手动任务和监控任务。"""
 
+        if self._nas:
+            self._nas.validate_extraction(settings)
         with self._lock:
             if not allow_queue and self._local_action_running:
                 raise TaskConflictError("已有文件整理正在运行，请等待完成")
@@ -798,6 +805,8 @@ class WebTaskController:
                 if record["id"] in scheduled:
                     continue
                 settings = settings_from_mapping(record["settings"], self.config_path.parent, defaults=self._settings)
+                if self._nas:
+                    self._nas.validate_extraction(settings)
                 if not settings.password_file.is_file():
                     raise ValueError("密码本不存在，无法继续任务")
                 resume = bool(record["checkpoint"].get("initialized"))
@@ -872,8 +881,14 @@ class WebTaskController:
                 include_no_password=settings.try_empty_password,
             )
             plan = self._restore_plan(task) if resume else None
+            if self._nas and plan:
+                for path, _ in plan:
+                    if task.cancellation.is_cancelled:
+                        break
+                    self._nas.check_scan_path(path)
             summary = BatchExtractionService(
                 backend,
+                scanner=self.archive_scanner,
                 config_path=self.config_path,
                 scan_cache=getattr(self, "scan_cache", None),
                 protected_output_paths=self.protected_paths(),
@@ -2787,6 +2802,7 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
             if self.server.nas_runtime is not None and parsed.path in (
                 "/api/config", "/api/start", "/api/extract/preview", "/api/queue/enqueue", "/api/cleanup/rules", "/api/cleanup/scan",
                 "/api/folder-tools/scan", "/api/local-tools/scan", "/api/file-analysis/scan", "/api/file-analysis/hash",
+                "/api/cleanup/library/settings",
             ):
                 self.server.nas_runtime.map_target_paths(data)
             if parsed.path != "/api/netdisk/transfer":
@@ -2860,7 +2876,10 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/extract/preview":
                 settings = self.server.controller.parse_settings(data)
                 result = self.server.controller.local_action(
-                    lambda: preview_archives(settings, preview_token, self.server.controller.protected_paths())
+                    lambda: preview_archives(
+                        settings, preview_token, self.server.controller.protected_paths(),
+                        self.server.controller.archive_scanner,
+                    )
                 )
                 self._send_json(HTTPStatus.OK, result)
             elif parsed.path == "/api/extract/preview/stop":
@@ -3479,6 +3498,7 @@ def create_web_server(
         config_path,
         backend_factory,
         extraction_history=active_history,
+        nas_runtime=nas_runtime,
     )
     controller.backups = active_backups
     try:
@@ -3555,6 +3575,7 @@ def create_web_server(
         repository=active_monitor_repository,
         settings_provider=controller.get_settings_model,
         start_archives=start_monitored_archives,
+        scanner=controller.archive_scanner,
         start_worker=False,
         run_records=run_records,
         managed_provider=controller.protected_paths,

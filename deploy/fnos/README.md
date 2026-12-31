@@ -41,6 +41,8 @@ ssh -N -L 127.0.0.1:18766:127.0.0.1:8765 用户名@NAS地址
 
 如果 Windows 通过共享目录访问同一下载位置，可在 `.env` 设置 `DOWNLOAD_SMB_PREFIX='\\NAS\Main\Baidu'`。网页任务可继续使用这一共享路径或其子目录，服务会在已挂载的 `/downloads` 中处理。共享前缀填写对应 `DOWNLOADS_DIR` 的完整路径。
 
+把 `DOWNLOAD_SOURCE_PREFIX` 设为宿主机上实际的下载目录后，「浏览添加」、手动粘贴和下载完成回调都会识别这个前缀。例如 `/vol2/1000/Main/Baidu/新下载` 可映射到 `/downloads/新下载`。只映射已配置的前缀，其他目录需另行挂载。已关闭的旧路径允许留在列表里，开启后才会检查。挂载变化后，旧队列需要在原目录仍可访问时才能恢复。
+
 需要在网页中浏览和解压下载目录之外的文件时，可在 `compose.yaml` 同目录创建 `compose.override.yaml`。将 `source` 改为飞牛上的实际目录，`target` 和 `TOOL_UNRAR_EXTRA_SCAN_DIR` 填写同一个容器路径。重新创建容器后，可在「本地解压 → 浏览添加」中选择这个目录。
 
 ```yaml

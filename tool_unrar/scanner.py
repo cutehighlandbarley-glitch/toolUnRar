@@ -95,6 +95,9 @@ class ArchiveScanner:
     )
     _SIGNATURE_READ_BYTES = 33 * 1024
 
+    def __init__(self, check_path: Optional[Callable[[Path], None]] = None) -> None:
+        self._check_path = check_path
+
     def scan(
         self,
         target: Path,
@@ -133,6 +136,8 @@ class ArchiveScanner:
             if follow_symlinks:
                 target = target.resolve(strict=True) if target.is_dir() else target.parent.resolve(strict=True) / target.name
             plain_path(target)
+            if self._check_path:
+                self._check_path(target)
         except (OSError, RuntimeError, ValueError) as error:
             return ScanResult((), (f"已跳过 {target}，{error}",))
         if cancelled():
@@ -207,9 +212,8 @@ class ArchiveScanner:
         return ScanResult(tuple(archives), tuple(warnings), cancelled=cancelled(),
                           skipped_dirs=tuple(skipped_dirs), cached_dir_count=saved_dirs)
 
-    @staticmethod
     def _read_directory(
-        directory: Path, recursive: bool, follow_symlinks: bool, excluded: PathExclusions,
+        self, directory: Path, recursive: bool, follow_symlinks: bool, excluded: PathExclusions,
         cancelled: Callable[[], bool], warnings: List[str],
     ) -> Tuple[List[Path], Sequence[str]]:
         """命令行和超出预检上限的目录直接读取，只对普通文件进行文件头识别。"""
@@ -228,7 +232,10 @@ class ArchiveScanner:
                         )
                     if linked:
                         if recursive and follow_symlinks and entry.is_dir() and not excluded.contains(Path(entry.path)):
-                            children.append(Path(entry.path).resolve(strict=True))
+                            resolved = Path(entry.path).resolve(strict=True)
+                            if self._check_path:
+                                self._check_path(resolved)
+                            children.append(resolved)
                         continue
                     if excluded.paths and excluded.contains_plain(Path(entry.path)):
                         continue
@@ -237,7 +244,7 @@ class ArchiveScanner:
                             children.append(Path(entry.path))
                     elif entry.is_file(follow_symlinks=False):
                         files.append(entry.name)
-                except (OSError, RuntimeError) as error:
+                except (OSError, RuntimeError, ValueError) as error:
                     warnings.append(f"无法扫描 {entry.path}：{error}")
         return children, files
 

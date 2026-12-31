@@ -9,7 +9,7 @@ from .config import validate_scan_targets
 from .models import AppSettings, ArchiveScanUpdate, CancellationToken
 from .path_selection import PathExclusions, is_link_info, plain_path
 from .progress import report_progress
-from .scanner import ArchiveScanProgress
+from .scanner import ArchiveScanner, ArchiveScanProgress
 from .service import BatchExtractionService, scan_configured_targets
 
 
@@ -32,7 +32,7 @@ def _destination_state(path: Path, excluded: PathExclusions) -> str:
 
 
 def preview_archives(settings: AppSettings, cancellation: CancellationToken,
-                     managed_paths: tuple[Path, ...] = ()) -> dict[str, object]:
+                     managed_paths: tuple[Path, ...] = (), scanner: ArchiveScanner | None = None) -> dict[str, object]:
     """统计当前可见的首卷和独立压缩包，列表和诊断数量有界。"""
 
     validate_scan_targets(settings)
@@ -43,7 +43,9 @@ def preview_archives(settings: AppSettings, cancellation: CancellationToken,
 
     progress = ArchiveScanProgress(publish, "扫描待解压文件")
     protected = (*managed_paths, settings.password_file)
-    result = scan_configured_targets(settings, cancellation=cancellation, progress=progress, managed_paths=protected)
+    result = scan_configured_targets(
+        settings, scanner=scanner, cancellation=cancellation, progress=progress, managed_paths=protected,
+    )
     progress.finish()
     excluded = PathExclusions((*settings.disabled_target_paths, *protected))
     items = []
