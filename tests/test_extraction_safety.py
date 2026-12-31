@@ -70,6 +70,37 @@ class OutputTests(unittest.TestCase):
         self.assertEqual(existing.with_name("原文_2.txt").read_bytes(), b"new")
         self.assertFalse(self.archive.exists())
 
+    def test_no_native_rename_still_owns_exclusively_created_directory(self):
+        with patch("tool_unrar.extraction_output.rename_no_replace", side_effect=NotImplementedError):
+            summary = self.extract(workflow_cleanup=True)
+        self.assertEqual(summary.succeeded, 1, summary)
+        self.assertTrue(summary.results[0].output_is_new)
+        self.assertEqual((self.out / "其他.txt").read_bytes(), b"new file")
+        self.assertEqual((self.out / "其他.txt").stat().st_nlink, 1)
+
+    def test_racing_directory_is_not_auto_organized(self):
+        def race(source, target):
+            if target == self.out:
+                self.out.mkdir()
+                (self.out / "外部文件").write_bytes(b"external")
+                raise FileExistsError()
+            raise NotImplementedError()
+
+        with patch("tool_unrar.extraction_output.rename_no_replace", side_effect=race):
+            summary = self.extract(workflow_cleanup=True)
+        self.assertEqual(summary.succeeded, 1, summary)
+        self.assertFalse(summary.results[0].output_is_new)
+        self.assertEqual((self.out / "外部文件").read_bytes(), b"external")
+
+    def test_mounted_copy_failure_does_not_leave_a_partial_file(self):
+        with patch("tool_unrar.extraction_output.rename_no_replace", side_effect=NotImplementedError), \
+             patch("tool_unrar.extraction_output.os.link", side_effect=OSError("不支持硬链接")), \
+             patch("tool_unrar.extraction_output.os.fsync", side_effect=OSError("空间不足")):
+            summary = self.extract()
+        self.assertEqual(summary.failed, 1, summary)
+        self.assertTrue(self.archive.exists())
+        self.assertFalse(any(path.is_file() for path in self.out.rglob("*")))
+
     def test_overwrite_is_explicit(self):
         existing = self.conflict()
         summary = self.extract(overwrite_mode=OverwriteMode.OVERWRITE)

@@ -83,23 +83,59 @@ def _validate_tree(root: Path, destination: Path, expected: Optional[ArchiveTota
         )
 
 
-def _move_new_file(source: Path, target: Path) -> None:
-    """优先使用不覆盖改名，缺少该能力的文件系统也必须独占创建。"""
+def _move_new_file(source: Path, target: Path, token: CancellationToken) -> None:
+    """挂载盘不支持独占改名时，优先链接已校验的暂存文件，最后才独占复制。"""
 
     try:
         rename_no_replace(source, target)
+        return
     except NotImplementedError:
+        pass
+    try:
+        os.link(source, target)
+        return
+    except FileExistsError:
+        raise
+    except (NotImplementedError, OSError):
+        pass
+    size = source.stat().st_size
+    created = None
+    try:
         with source.open("rb") as src, target.open("xb") as dst:
-            shutil.copyfileobj(src, dst, length=1024 * 1024)
+            created = os.fstat(dst.fileno())
+            while True:
+                _check_cancel(token)
+                block = src.read(1024 * 1024)
+                if not block:
+                    break
+                dst.write(block)
+                report_archive("正在写入目标文件", dst.tell() * 100 // max(size, 1))
+            dst.flush()
+            os.fsync(dst.fileno())
+            if dst.tell() != size:
+                raise ValueError("写入长度不符，源包已保留")
+        if not os.path.samestat(created, target.lstat()):
+            raise ValueError("写入期间目标文件已变化，源包已保留")
         shutil.copystat(source, target)
+    except BaseException:
+        # 只回收本次创建的半成品。目标被替换时保留现场，绝不删除其他文件。
+        if created is not None and created.st_ino:
+            try:
+                if os.path.samestat(created, target.lstat()):
+                    target.unlink()
+            except OSError:
+                pass
+        raise
+    source.unlink()
 
 
 def _place_file(source: Path, target: Path, mode: OverwriteMode, protected: set[Path],
-                pending_keys: set[str]) -> Optional[Path]:
+                pending_keys: set[str], token: CancellationToken) -> Optional[Path]:
     """同名改名时每次尝试都不得覆盖并发创建的文件。"""
 
     index = 0
     while True:
+        _check_cancel(token)
         candidate = target if not index else target.with_name(f"{target.stem}_{index}{target.suffix}")
         if candidate in protected or os.path.normcase(str(candidate)) in pending_keys:
             if mode is OverwriteMode.RENAME:
@@ -109,7 +145,7 @@ def _place_file(source: Path, target: Path, mode: OverwriteMode, protected: set[
                 return None
             raise ValueError(f"不能覆盖源压缩包、排队中的压缩包或受保护文件 {candidate.name}")
         try:
-            _move_new_file(source, candidate)
+            _move_new_file(source, candidate, token)
             return candidate
         except FileExistsError:
             if mode is OverwriteMode.RENAME:
@@ -139,6 +175,7 @@ def publish_output(stage: Path, destination: Path, mode: OverwriteMode, expected
         raise ValueError("解压目标位于程序管理目录，请更换输出目录")
     protected_parents = {parent for item in protected if destination in item.parents for parent in item.parents}
     written = []
+    created_root = False
     skipped = 0
     pending = [(stage, destination)]
     while pending:
@@ -154,8 +191,18 @@ def publish_output(stage: Path, destination: Path, mode: OverwriteMode, expected
                 pass
             else:
                 written.append(target)
+                if target == destination:
+                    created_root = True
                 continue
-        target.mkdir(exist_ok=True)
+        try:
+            target.mkdir()
+        except FileExistsError:
+            if not target.is_dir():
+                raise ValueError(f"预期的输出文件夹已被文件占用，{target.name}")
+        else:
+            # 独占建目录成功才取得归属。预先检查不存在，不能代表别的任务没有抢先建好。
+            if target == destination and target not in protected_parents:
+                created_root = True
         plain_path(target)
         for child in source.iterdir():
             _check_cancel(token)
@@ -163,11 +210,11 @@ def publish_output(stage: Path, destination: Path, mode: OverwriteMode, expected
             if child.is_dir():
                 pending.append((child, path))
                 continue
-            placed = _place_file(child, path, mode, protected, pending_keys)
+            placed = _place_file(child, path, mode, protected, pending_keys, token)
             if placed is None:
                 skipped += 1
             else:
                 written.append(placed)
     if skipped:
         raise ValueError(f"有 {skipped} 个同名文件已跳过，其余文件已写入。请核对后选择「自动重命名新文件」重试")
-    return tuple(written), written == [destination]
+    return tuple(written), created_root

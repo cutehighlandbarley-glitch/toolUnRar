@@ -105,7 +105,11 @@ def main():
             history = wait_for(lambda: request("/api/history"), lambda data: bool(data["runs"]) and data["runs"][0]["status"] == "completed", timeout=45)
             assert history["runs"][0]["succeeded"] == 1, history
             assert (root / "output" / "加密测试" / "正文.txt").read_text(encoding="utf-8") == "这是需要保留的文件"
-            assert not (root / "output" / "加密测试" / "推广.txt").exists()
+            task = request("/api/task?" + urllib.parse.urlencode({"task_id": history["runs"][0]["run_id"], "after": 0}))
+            workflow = [(event["kind"], event.get("message", "")) for event in task["events"]
+                        if event["kind"].startswith("workflow")]
+            assert not (root / "output" / "加密测试" / "推广.txt").exists(), (workflow, [event.get("result", {}).get("message") for event in task["events"] if event.get("result")])
+            assert workflow and not any(kind == "workflow_failed" for kind, _ in workflow), workflow
             assert not (root / "downloads" / "加密测试.7z").exists()
             assert (root / "junk" / "推广.txt").read_bytes() == junk
             assert request("/api/downloads/completed", callback, {"X-Tool-Download-Key": key})["already_received"]
