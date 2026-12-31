@@ -369,7 +369,9 @@ def with_overrides(settings: AppSettings, **overrides: Any) -> AppSettings:
     return replace(settings, **values)
 
 
-def validate_for_run(settings: AppSettings) -> None:
+def validate_scan_targets(settings: AppSettings) -> None:
+    """正式运行和只读预览共用相同的输入、输出范围检查。"""
+
     targets = settings.scan_targets
     if not targets:
         raise ConfigError("请至少添加并启用一个待扫描路径")
@@ -380,13 +382,17 @@ def validate_for_run(settings: AppSettings) -> None:
             raise ConfigError("目标路径不存在：{0}".format(target))
         if not target.is_dir() and not target.is_file():
             raise ConfigError("目标路径不是文件或文件夹：{0}".format(target))
-    if not settings.password_file.is_file():
-        raise ConfigError("密码本不存在：{0}".format(settings.password_file))
     if settings.output_directory is not None and settings.output_directory.exists():
         if not settings.output_directory.is_dir():
             raise ConfigError(
                 "输出路径存在但不是文件夹：{0}".format(settings.output_directory)
             )
+
+
+def validate_for_run(settings: AppSettings) -> None:
+    validate_scan_targets(settings)
+    if not settings.password_file.is_file():
+        raise ConfigError("密码本不存在：{0}".format(settings.password_file))
 
 
 def _portable_path(path: Optional[Path], config_directory: Path) -> str:

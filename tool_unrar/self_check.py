@@ -37,7 +37,7 @@ def _verify(server, inbox: Path, log) -> None:
 
     if request("/api/health").get("version") != __version__:
         raise RuntimeError("本机服务的版本与程序不一致")
-    for path in ("/", "/app.js", "/extraction-history.js", "/app.css"):
+    for path in ("/", "/app.js", "/extraction-history.js", "/archive-preview.js", "/app.css"):
         if not request(path, raw=True):
             raise RuntimeError(f"页面文件为空，{path}")
     log("本机服务和页面资源正常")

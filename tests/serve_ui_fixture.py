@@ -97,6 +97,11 @@ def main() -> None:
                 archives = root / "队列测试"
                 archives.mkdir()
                 (archives / "test.7z").touch()
+                if "--archive-preview" in sys.argv:
+                    (archives / "已存在.7z").touch()
+                    (archives / "已存在").mkdir()
+                    (archives / "目标被占用.7z").touch()
+                    (archives / "目标被占用").write_bytes(b"keep")
                 if "--extract-progress" in sys.argv:
                     import time
                     from tool_unrar.scanner import ArchiveScanner

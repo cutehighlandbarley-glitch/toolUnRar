@@ -20,6 +20,7 @@
     <script src="/workspace-activity.js" defer></script>
     <script src="/run-records.js" defer></script>
     <script src="/extraction-history.js" defer></script>
+    <script src="/archive-preview.js" defer></script>
     <script src="/app.js" defer></script>
     <script src="/workbench.js" defer></script>
     <script src="/file-analysis.js" defer></script>
@@ -166,10 +167,14 @@
             <div class="panel-primary-toolbar" role="group" aria-label="解压主操作">
               <div class="primary-action-buttons task-actions">
                 <button id="start-button" class="button button-primary" type="button">开始解压</button>
+                <button id="preview-archives" class="button button-secondary" type="button" aria-controls="archive-preview" title="查看压缩包和预计输出目录，不解压或删除文件">仅扫描预览</button>
                 <span data-workspace-action-home="task-pause-button"><button id="task-pause-button" class="button button-secondary" type="button" hidden>暂停任务</button></span>
                 <span data-workspace-action-home="cancel-button"><button id="cancel-button" class="button button-danger" type="button" hidden disabled>停止任务</button></span>
               </div>
-              <p class="primary-action-hint"><strong id="extract-execution-place">运行位置：本机</strong> <span id="extract-mode-hint">仅扫描已启用的目录，实时显示处理进度。</span>
+              <p class="primary-action-hint extract-run-options">
+                <strong id="extract-execution-place">运行位置：本机</strong>
+                <label class="extract-source-policy"><input id="source-policy" type="checkbox" disabled>成功后删除源包</label>
+                <span id="extract-mode-hint"></span>
                 <span class="extract-mode-switch" role="radiogroup" aria-label="解压方式">
                   <label><input type="radio" name="extract-mode" value="local" checked /> 本地解压</label>
                   <label><input type="radio" name="extract-mode" value="remote" /> 远端解压</label>
@@ -272,6 +277,18 @@
               </div>
               <a class="workspace-jump" href="#extraction-input-title">回到操作 ↑</a>
             </div>
+
+            <section id="archive-preview" aria-labelledby="archive-preview-title" hidden>
+              <div class="preview-heading">
+                <h2 id="archive-preview-title" tabindex="-1">解压预览</h2>
+                <button id="archive-preview-control" class="text-button" type="button">停止扫描</button>
+              </div>
+              <div id="archive-preview-progress" class="operation-progress" hidden></div>
+              <p id="archive-preview-status" role="status"></p>
+              <p id="archive-preview-policy"></p>
+              <div id="archive-preview-notices" hidden></div>
+              <ol id="archive-preview-list" aria-label="压缩包及预计输出目录" tabindex="0" hidden></ol>
+            </section>
 
             <div class="task-status-strip">
               <div class="progress-card">

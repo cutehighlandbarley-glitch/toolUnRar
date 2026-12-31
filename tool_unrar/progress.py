@@ -121,7 +121,7 @@ class OperationProgress:
                 break
             del self._records[expired]
 
-    def begin(self, operation_id: str, kind: str):
+    def begin(self, operation_id: str, kind: str, *, cancel: Callable[[], None] | None = None):
         if not isinstance(operation_id, str) or not re.fullmatch(r"[a-f0-9]{32}", operation_id):
             raise ValueError("操作进度标识无效")
         with self._lock:
@@ -134,8 +134,18 @@ class OperationProgress:
             self._prune()
             self._records[operation_id] = {"id": operation_id, "kind": kind, "state": "running", "stage": "正在准备",
                 "current": 0, "total": None, "path": "", "detail": "", "unit": "项", "started": time.monotonic(),
-                "_candidates": {}, "_revision": 0, "candidate_total_size": 0}
+                "_candidates": {}, "_revision": 0, "candidate_total_size": 0, "_cancel": cancel}
         return _reporter.set(lambda **values: self.update(operation_id, **values))
+
+    def request_stop(self, operation_id: str, kind: str) -> bool:
+        """仅停止明确支持取消且类型匹配的任务，保留原请求及其最终结果。"""
+
+        with self._lock:
+            item = self._records.get(operation_id)
+            if not item or item["kind"] != kind or item["state"] != "running" or not item["_cancel"]:
+                return False
+            item["_cancel"]()
+            return True
 
     @staticmethod
     def reset(token) -> None:

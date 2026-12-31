@@ -48,7 +48,7 @@
   }
 
   function syncControls() {
-    const blocked = remote.busy || extractionRunning;
+    const blocked = remote.busy || extractionRunning || ArchivePreview.running;
     const isRemote = remote.mode === "remote";
     const location = isRemote ? (remote.running ? remote.executionHost : remote.host ? hostIdentity(remote.host) : "待连接的 SSH 服务器")
       : WorkspaceLayout.location;
@@ -76,7 +76,7 @@
       if (elements.cancelButton.disabled !== stopDisabled) elements.cancelButton.disabled = stopDisabled;
       elements.cancelButton.textContent = remote.cancelling ? "正在停止…" : "停止远端解压";
     } else {
-      const disabled = extractionRunning || cleanupBusy || passwordBookAdding;
+      const disabled = localStartBlocked();
       if (elements.startButton.disabled !== disabled) elements.startButton.disabled = disabled;
       elements.startButton.textContent = "开始解压";
       elements.cancelButton.textContent = "停止任务";
@@ -332,13 +332,15 @@
   }
 
   function setMode(mode, scroll = true) {
-    if (remote.running || extractionRunning) return;
+    if (remote.running || extractionRunning || ArchivePreview.running) return;
     remote.mode = mode === "remote" ? "remote" : "local";
     document.body.classList.toggle("extract-remote-mode", remote.mode === "remote");
     document.getElementById("remote-target-path-editor").hidden = remote.mode !== "remote";
     el.modeNote.hidden = remote.mode !== "remote";
     document.querySelector(`[name="extract-mode"][value="${remote.mode}"]`).checked = true;
-    el.modeHint.textContent = remote.mode === "remote" ? "仅处理当前服务器的已启用目录和所选压缩包。" : "仅扫描已启用的目录，处理进度在右侧实时显示。";
+    el.modeHint.textContent = remote.mode === "remote" ? "仅处理当前服务器的已启用目录和所选压缩包。" : "";
+    if (remote.mode === "remote") ArchivePreview.dismiss();
+    ArchivePreview.sync();
     if (remote.mode === "remote" && !remote.host && scroll) setOpen(true);
     if (remote.mode === "local") setOpen(false);
     updateSelection();

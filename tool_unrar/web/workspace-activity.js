@@ -3,6 +3,7 @@ window.WorkspaceActivity = (() => {
   const strip = document.getElementById("workspace-activity");
   const entries = new Map();
   const modes = {
+    "/api/extract/preview": ["extract", "archive-preview-progress", "解压预览", (id) => ArchivePreview.scan(id)],
     "/api/cleanup/scan": ["cleanup", "cleanup-progress", "扫描垃圾文件", (id) => scanCleanup(false, id)],
     "/api/cleanup/clean": ["cleanup", "cleanup-progress", "清理选中项", (id) => cleanSelected(id)],
     "/api/folder-tools/scan": ["tools", "folder-tool-progress", "扫描可提取文件夹", (id) => scanFolderTool(id)],
@@ -81,7 +82,7 @@ window.WorkspaceActivity = (() => {
     }
     for (const item of data.operations || []) {
       const mode = modes[item.kind];
-      if (!mode) continue;
+      if (!mode || (item.kind === "/api/extract/preview" && item.state !== "running")) continue;
       const [feature, panelId, , follow] = mode;
       if (seen.has(panelId)) continue;
       seen.add(panelId);

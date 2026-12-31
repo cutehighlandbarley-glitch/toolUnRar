@@ -606,7 +606,7 @@ class BatchExtractionService:
         current: int,
         total: int,
     ) -> Tuple[ExtractionResult, Optional[PasswordCandidate]]:
-        destination = self._destination_for(archive, settings)
+        destination = self.destination_for(archive, settings)
         excluded = PathExclusions(settings.disabled_target_paths)
         if excluded.contains(archive) or excluded.contains(destination):
             return ExtractionResult(archive=archive, status=ResultStatus.FAILED, attempts=0,
@@ -760,7 +760,7 @@ class BatchExtractionService:
         )
 
     @staticmethod
-    def _destination_for(archive: Path, settings: AppSettings) -> Path:
+    def destination_for(archive: Path, settings: AppSettings) -> Path:
         if settings.output_directory is None:
             parent = archive.parent
         else:

@@ -1274,6 +1274,26 @@ class LocalWebServerTests(unittest.TestCase):
         with self.assertRaises(KeyError):
             controller.image_preview(item["preview_scan_id"], item["id"])
 
+    def test_archive_preview_does_not_queue_persist_settings_or_run_extractor(self):
+        identity = "9" * 32
+        prior = self.request("/api/config")[2]
+        payload = {"target_paths": [str(self.archive)], "delete_after_success": False, "_progress_id": identity}
+        with patch.object(self.server.controller, "_backend_factory", side_effect=AssertionError("预览不应启动解压器")):
+            result = self.request("/api/extract/preview", "POST", payload)[2]
+        self.assertEqual(result["total_count"], 1)
+        self.assertFalse(result["delete_after_success"])
+        self.assertTrue(self.archive.samefile(result["items"][0]["path"]))
+        self.assertEqual(self.request("/api/operation-progress/" + identity)[2]["result"], result)
+        self.assertTrue(self.archive.is_file())
+        self.assertFalse(self.settings.output_directory.exists())
+        self.assertEqual(self.request("/api/config")[2], prior)
+        self.assertEqual(self.request("/api/history")[2]["runs"], [])
+        self.assertFalse(self.request("/api/queue")[2]["active_task_id"])
+        records = self.request("/api/run-records?scope=extract")[2]["runs"]
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["category"], "extract")
+        self.assertFalse(self.request("/api/extract/preview/stop", "POST", {"operation_id": identity})[2]["accepted"])
+
     def test_progress_validation_and_failed_result_are_queryable(self) -> None:
         payload = {"target_paths": [], "_progress_id": "b" * 32}
         with self.assertRaises(HTTPError):

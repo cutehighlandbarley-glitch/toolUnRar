@@ -30,6 +30,7 @@ RUN_ACTIONS = {
     "/api/local-tools/undo": ("tools", "撤销文件整理"),
     "/api/file-analysis/scan": ("tools", "分析目录空间"),
     "/api/file-analysis/hash": ("tools", "校验文件"),
+    "/api/extract/preview": ("extract", "预览待解压文件"),
     "/api/monitor/scan": ("monitor", "检查监控目录"),
     "monitor:auto": ("monitor", "自动发现监控文件"),
     "/api/monitor/process": ("monitor", "提交监控项目"),
@@ -96,7 +97,7 @@ def _outcome(action: str, status: int, result: Mapping) -> tuple[str, dict, str]
         state = "failed"
     elif source.get("cancelled"):
         state = "cancelled"
-    elif source.get("failed") or source.get("mismatched") or source.get("pending") or source.get("truncated"):
+    elif source.get("failed") or source.get("warning_count") or source.get("mismatched") or source.get("pending") or source.get("truncated"):
         state = "warning"
     else:
         state = "completed"

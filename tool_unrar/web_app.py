@@ -111,6 +111,7 @@ from .website_auth import (
     WebsiteAuthError,
     WebsiteCredentialVault,
 )
+from .archive_preview import preview_archives
 from .service import BatchExtractionService
 from .scan_cache import ScanCache
 from .task_queue import PauseGate, TaskQueueRepository
@@ -2759,6 +2760,7 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, result)
                 return
             data = self._read_json()
+            preview_token = CancellationToken() if parsed.path == "/api/extract/preview" else None
             if parsed.path == SSH_WORKSPACE_API + "/connect" and "attempt_id" in data:
                 operation_id = data["attempt_id"]
                 self._progress_store = self.server.ssh_connection_progress
@@ -2768,13 +2770,15 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
                 if parsed.path not in ("/api/cleanup/scan", "/api/cleanup/clean", "/api/folder-tools/scan",
                                        "/api/folder-tools/apply", "/api/local-tools/scan", "/api/local-tools/apply",
                                        "/api/file-analysis/scan", "/api/file-analysis/hash",
-                                       "/api/monitor/scan", "/api/netdisk/scan"):
+                                       "/api/monitor/scan", "/api/netdisk/scan", "/api/extract/preview"):
                     raise ValueError("该接口不支持操作进度")
                 operation_id = data.pop("_progress_id")
-                progress_token = self.server.operation_progress.begin(operation_id, parsed.path)
+                progress_token = self.server.operation_progress.begin(
+                    operation_id, parsed.path, cancel=preview_token.cancel if preview_token else None,
+                )
                 self._progress_id = operation_id
             if self.server.nas_runtime is not None and parsed.path in (
-                "/api/config", "/api/start", "/api/queue/enqueue", "/api/cleanup/rules", "/api/cleanup/scan",
+                "/api/config", "/api/start", "/api/extract/preview", "/api/queue/enqueue", "/api/cleanup/rules", "/api/cleanup/scan",
                 "/api/folder-tools/scan", "/api/local-tools/scan", "/api/file-analysis/scan", "/api/file-analysis/hash",
             ):
                 self.server.nas_runtime.map_target_paths(data)
@@ -2846,6 +2850,15 @@ class ToolUnRarRequestHandler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/password-stats":
                 result = self.server.controller.save_password_weights(data)
                 self._send_json(HTTPStatus.OK, result)
+            elif parsed.path == "/api/extract/preview":
+                settings = self.server.controller.parse_settings(data)
+                result = self.server.controller.local_action(lambda: preview_archives(settings, preview_token))
+                self._send_json(HTTPStatus.OK, result)
+            elif parsed.path == "/api/extract/preview/stop":
+                accepted = self.server.operation_progress.request_stop(
+                    str(data.get("operation_id", "")), "/api/extract/preview",
+                )
+                self._send_json(HTTPStatus.OK, {"accepted": accepted})
             elif parsed.path == "/api/start":
                 task = self.server.controller.start(data)
                 self._send_json(

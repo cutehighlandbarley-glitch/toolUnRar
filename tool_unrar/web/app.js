@@ -782,10 +782,7 @@ function fillSettings(settings) {
   elements.extractToSubdirectory.checked = Boolean(settings.extract_to_subdirectory);
   elements.tryEmptyPassword.checked = Boolean(settings.try_empty_password);
   elements.deleteAfterSuccess.checked = Boolean(settings.delete_after_success);
-  const toolbarHint = elements.startButton.closest(".panel-primary-toolbar").querySelector(".primary-action-hint");
-  const modeHint = toolbarHint.querySelector("#extract-mode-hint");
-  (modeHint || toolbarHint).textContent =
-    settings.delete_after_success ? "沿用已保存设置 · 成功后删除源包" : "沿用已保存设置 · 成功后保留源包";
+  ArchivePreview.sync(true);
   elements.followSymlinks.checked = Boolean(settings.follow_symlinks);
   document.querySelector("#password-origin-url").value = settings.password_origin_url || "";
   for (const key of ["cleanup", "flatten", "empty"]) document.querySelector(`#workflow-${key}`).checked = Boolean(settings[`workflow_${key}`]);
@@ -970,12 +967,17 @@ function schedulePasswordStatisticsRefresh() {
   }, 1500);
 }
 
+function localStartBlocked() {
+  return extractionRunning || cleanupBusy || passwordBookAdding || ArchivePreview.running;
+}
+
 function updatePasswordAddControls() {
   const disabled = extractionRunning || passwordBookAdding;
   elements.passwordQuickAddInput.disabled = disabled;
   elements.passwordQuickAddButton.disabled = disabled;
   elements.passwordQuickAddButton.textContent = passwordBookAdding ? "正在添加…" : "添加密码";
-  elements.startButton.disabled = extractionRunning || cleanupBusy || passwordBookAdding;
+  elements.startButton.disabled = localStartBlocked();
+  ArchivePreview.sync();
 }
 
 function readCleanupRules() {
@@ -1135,6 +1137,7 @@ document.getElementById("task-pause-button").addEventListener("click", toggleTas
 
 function setRunning(running) {
   extractionRunning = running;
+  if (running) ArchivePreview.dismiss();
   WorkspaceActivity.updateExtraction();
   if (!running) {
     showTaskPauseState();
@@ -1148,7 +1151,6 @@ function setRunning(running) {
   updateDownloadControls();
   document.querySelector('[data-workspace-records="extract"] .task-panel')
     ?.classList.toggle("is-running", running);
-  elements.startButton.disabled = running || cleanupBusy || passwordBookAdding;
   elements.cancelButton.hidden = !running;
   elements.cancelButton.disabled = !running;
   elements.saveButton.disabled = running;
@@ -1194,7 +1196,8 @@ function setCleanupBusy(busy) {
   elements.openQuarantineButton.disabled = busy || extractionRunning;
   elements.saveRetentionButton.disabled = busy;
   elements.purgeQuarantineButton.disabled = busy || extractionRunning || quarantineItems.length === 0;
-  elements.startButton.disabled = busy || extractionRunning || passwordBookAdding;
+  elements.startButton.disabled = localStartBlocked();
+  ArchivePreview.sync();
   elements.cleanSelectedButton.disabled = busy || extractionRunning || !cleanupScanId || selectedCleanupIds().length === 0;
   elements.junkSignatureList.querySelectorAll(".signature-remove").forEach((button) => {
     button.disabled = busy;
@@ -4152,6 +4155,7 @@ async function performConfigurationSave(showToast) {
 }
 
 function scheduleSettingsAutoSave(delay = 850) {
+  ArchivePreview.changed();
   if (settingsAutoSaveTimer !== null) {
     window.clearTimeout(settingsAutoSaveTimer);
   }
@@ -4283,6 +4287,7 @@ elements.passwordQuickAddInput.addEventListener("keydown", (event) => {
 
 elements.startButton.addEventListener("click", async () => {
   if (window.RemoteExtraction?.isRemote()) { await window.RemoteExtraction.start(); return; }
+  if (localStartBlocked()) return;
   elements.startButton.disabled = true;
   try {
     folderEditors.extract.commitDraft();
@@ -4309,7 +4314,6 @@ elements.startButton.addEventListener("click", async () => {
     elements.progressBar.classList.remove("is-scanning");
     elements.progressBar.style.width = "0";
     setRunning(false);
-    elements.startButton.disabled = cleanupBusy;
     setTaskState("无法开始", "error");
     setLiveLogActivity("启动失败", "error");
     appendLog(error.message, "error", { label: "启动失败" });

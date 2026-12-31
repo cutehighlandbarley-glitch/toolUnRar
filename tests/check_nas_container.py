@@ -129,13 +129,18 @@ def main():
             request("/api/monitor/settings", {"enabled": False})
             command("exec", "-w", "/config/fixture", container, seven_zip, "a", "-t7z", "-mhe=on", "-p" + password,
                     extra_path + "/额外目录测试.7z", "正文.txt")
-            request("/api/start", {"target_paths": [extra_path], "delete_after_success": False})
+            settings = {"target_paths": [extra_path], "delete_after_success": False}
+            preview = request("/api/extract/preview", settings)
+            assert preview["total_count"] == 1 and preview["items"][0]["path"] == extra_path + "/额外目录测试.7z"
+            assert not (root / "output" / "额外目录测试").exists()
+            assert request("/api/history")["runs"][0]["run_id"] == run_id
+            request("/api/start", settings)
             runs = wait_for(lambda: request("/api/history"),
                             lambda data: data["runs"][0]["run_id"] != run_id and data["runs"][0]["status"] == "completed")
             assert runs["runs"][0]["succeeded"] == 1
             assert (root / "output" / "额外目录测试" / "正文.txt").read_text(encoding="utf-8") == "这是需要保留的文件"
             assert (root / "extra" / "额外目录测试.7z").is_file()
-            print("NAS 真实容器验证通过：加密解压、下载回调、垃圾隔离、重启持久化和额外扫描目录")
+            print("NAS 真实容器验证通过：只读预览、加密解压、下载回调、垃圾隔离、重启持久化和额外扫描目录")
         except Exception:
             print(command("logs", "--tail", "60", container))
             raise
