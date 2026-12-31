@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, Mapping, Optional, Sequence, Tuple
 
-from .path_selection import PathExclusions, disabled_paths_from_data, plain_path
+from .path_selection import PathExclusions, disabled_paths_from_data, is_link_or_unreadable, plain_path
 from .file_moves import rename_no_replace
 from .progress import report_progress, report_bytes
 
@@ -133,25 +133,34 @@ def _matches_file_metadata(actual: Mapping[str, object], expected: Mapping[str, 
 
 
 def group_snapshot(path: Path) -> Dict[str, object]:
-    """为同盘整组改名计算目录结构和文件身份摘要，不读取媒体正文。"""
+    """保留操作日志的原始格式，兼容旧版撤销记录。"""
+
+    summary, _ = tree_identity(path, organizing=True)
+    return summary
+
+
+def tree_identity(path: Path, *, organizing: bool = False) -> Tuple[Dict[str, object], int]:
+    """遍历一次，核对目录结构、子项身份和最新修改时间，不跟随联接或跨设备。"""
     path = plain_path(path)
-    device = path.lstat().st_dev
+    initial = path.lstat()
+    device, newest = initial.st_dev, initial.st_mtime_ns
     digest = hashlib.sha256()
     pending = [path]
     files = folders = size = 0
     while pending:
         current = pending.pop()
         info = current.lstat()
+        newest = max(newest, info.st_mtime_ns)
         if (info.st_dev != device or stat.S_ISLNK(info.st_mode)
                 or getattr(info, "st_file_attributes", 0) & 0x400):
             raise ValueError("目录内有链接、联接点或跨设备路径")
         if stat.S_ISDIR(info.st_mode):
-            if current.name.casefold() in {".git", ".sync", "@eadir", "@recycle", "#recycle", "$recycle.bin"}:
+            if organizing and current.name.casefold() in {".git", ".sync", "@eadir", "@recycle", "#recycle", "$recycle.bin"}:
                 raise ValueError("目录含系统或同步管理路径")
             folders += 1
             pending.extend(sorted(current.iterdir(), reverse=True))
         elif stat.S_ISREG(info.st_mode):
-            if current.name.casefold().endswith((".xltd", ".bc!", ".!qb", ".!ut", ".aria2", ".part",
+            if organizing and current.name.casefold().endswith((".xltd", ".bc!", ".!qb", ".!ut", ".aria2", ".part",
                                                   ".crdownload", ".download", ".downloading", ".partial")):
                 raise ValueError("存在未完成下载")
             files += 1
@@ -162,7 +171,7 @@ def group_snapshot(path: Path) -> Dict[str, object]:
         row = (current.relative_to(path).as_posix(), info.st_dev, info.st_ino, info.st_mode,
                info.st_size, info.st_mtime_ns, info.st_ctime_ns if current != path else None)
         digest.update(json.dumps(row, ensure_ascii=False).encode("utf-8") + b"\n")
-    return {"type": "group", "files": files, "folders": folders, "size": size, "manifest": digest.hexdigest()}
+    return {"type": "group", "files": files, "folders": folders, "size": size, "manifest": digest.hexdigest()}, newest
 
 
 def move_group(source: Path, destination: Path, expected: Mapping[str, object]) -> Dict[str, object]:
@@ -182,7 +191,7 @@ def move_group(source: Path, destination: Path, expected: Mapping[str, object]) 
             raise ValueError("仅目录可以收缩同名外层")
         if collapse:
             check_wrapper(source)
-        _move_nested_entry(source, destination, exclusive=True)
+        _move_nested_entry(source, destination)
         if group_snapshot(destination) != expected:
             raise ValueError("同名目录归位后结构变化，请核对")
         return dict(expected)
@@ -217,7 +226,7 @@ def move_directory_exclusive(source: Path, destination: Path, expected: Mapping[
             raise ValueError("目标已有同名项目，未覆盖")
         destination.parent.mkdir(parents=True, exist_ok=True)
         plain_path(destination.parent)
-        source.rename(destination)
+        _rename_exclusively(source, destination)
     if directory_snapshot(destination, with_content=False) != directory_metadata(verified):
         raise ValueError("文件夹在移动期间变化，目标已保留，请核对文件")
     return verified
@@ -238,7 +247,16 @@ def check_wrapper(source: Path) -> None:
         raise ValueError("同名内外层的所有者、设备或权限不同")
 
 
-def _move_nested_entry(source: Path, destination: Path, *, exclusive: bool = False) -> None:
+def _rename_exclusively(source: Path, destination: Path) -> None:
+    """移动及回滚都禁止覆盖其他进程新建的同名目录。"""
+
+    try:
+        rename_no_replace(source, destination)
+    except NotImplementedError as exc:
+        raise ValueError("当前文件系统不支持无覆盖改名，已停止移动") from exc
+
+
+def _move_nested_entry(source: Path, destination: Path) -> None:
     """安全收缩或还原多层外壳；仅删除已校验身份的空目录，中断时尽量原路恢复。"""
 
     collapse = destination in source.parents
@@ -261,16 +279,8 @@ def _move_nested_entry(source: Path, destination: Path, *, exclusive: bool = Fal
         child, current = current, current.parent
     staging = boundary.parent / (".toolUnRar-moving-" + uuid.uuid4().hex)
     removed, created = [], []
-    def rename(start, end):
-        if exclusive:
-            try:
-                rename_no_replace(start, end)
-            except NotImplementedError as exc:
-                raise ValueError("系统不支持无覆盖改名") from exc
-        else:
-            start.rename(end)
 
-    rename(source, staging)
+    _rename_exclusively(source, staging)
     try:
         if collapse:
             for wrapper, identity in wrappers:
@@ -287,7 +297,7 @@ def _move_nested_entry(source: Path, destination: Path, *, exclusive: bool = Fal
                 created.append(wrapper)
         if os.path.lexists(destination):
             raise ValueError("目标已有同名项目，未覆盖")
-        rename(staging, destination)
+        _rename_exclusively(staging, destination)
     except (OSError, ValueError) as error:
         try:
             for wrapper in reversed(created):
@@ -298,7 +308,7 @@ def _move_nested_entry(source: Path, destination: Path, *, exclusive: bool = Fal
                 wrapper.mkdir()
             if not os.path.lexists(source):
                 plain_path(source)
-                rename(staging, source)
+                _rename_exclusively(staging, source)
         except (OSError, ValueError):
             pass
         if staging.exists():
@@ -504,15 +514,17 @@ class LocalFileTools:
             scan = self._scans.get(scan_id)
             return scan is not None and time.monotonic() - scan["created"] < self._SCAN_TTL
 
-    def _protected(self, path: Path) -> bool:
-        protected = (*self._excluded, self._quarantine_provider().resolve())
-        return any(path == item or item in path.parents for item in protected) or any(item.name in (".git", ".hg", ".svn") for item in (path, *path.parents))
+    @staticmethod
+    def _protected(path: Path, managed: PathExclusions) -> bool:
+        return managed.contains_plain(path) or any(
+            os.path.normcase(name) in (".git", ".hg", ".svn") for name in path.parts
+        )
 
     @property
     def protected_paths(self) -> Tuple[Path, ...]:
         return self._excluded
 
-    def _targets(self, data: Mapping[str, object]) -> Tuple[Path, ...]:
+    def _targets(self, data: Mapping[str, object], managed: PathExclusions) -> Tuple[Path, ...]:
         values = data.get("target_paths")
         if not isinstance(values, list) or not 1 <= len(values) <= 50 or any(not isinstance(item, str) for item in values):
             raise ValueError("请提供 1～50 个待处理文件夹")
@@ -520,7 +532,7 @@ class LocalFileTools:
         targets = tuple(dict.fromkeys(plain_path(Path(value.strip())) for value in values if value.strip() and not excluded.contains(Path(value.strip()))))
         if not targets:
             raise ValueError("请至少添加并启用一个待处理文件夹")
-        if not targets or any(not item.is_dir() or item.parent == item or self._protected(item) for item in targets):
+        if not targets or any(not item.is_dir() or item.parent == item or self._protected(item, managed) for item in targets):
             raise ValueError("目标必须是普通文件夹，不能是磁盘根目录或程序管理目录")
         return tuple(path for path in targets if not any(parent != path and parent in path.parents for parent in targets))
 
@@ -528,7 +540,10 @@ class LocalFileTools:
         mode = str(data.get("mode", "duplicates"))
         if mode not in ("duplicates", "rename", "classify", "empty"):
             raise ValueError("文件工具类型无效")
-        targets = self._targets(data)
+        # 每轮只读取一次配置，执行前再读取并复核，避免大目录逐文件打开设置文件。
+        quarantine = self._quarantine_provider().resolve()
+        managed = PathExclusions((*self._excluded, quarantine))
+        targets = self._targets(data, managed)
         disabled = disabled_paths_from_data(data.get("disabled_target_paths", []))
         excluded = PathExclusions(disabled)
         files, directories, warnings = [], [], []
@@ -538,14 +553,17 @@ class LocalFileTools:
             for root, names, filenames in os.walk(target, followlinks=False, onerror=lambda error: warnings.append(str(error))):
                 directory = Path(root)
                 report_progress("盘点文件与目录", len(files), path=directory, detail="已发现 {0} 个目录".format(len(directories)), unit="个文件")
-                names[:] = sorted(name for name in names if not excluded.contains(directory / name) and not self._protected(directory / name) and not (directory / name).is_symlink() and not (hasattr(directory / name, "is_junction") and (directory / name).is_junction()))
+                names[:] = sorted(
+                    name for name in names if not is_link_or_unreadable(directory / name)
+                    and not excluded.contains_plain(directory / name) and not self._protected(directory / name, managed)
+                )
                 directories.append(directory)
                 if len(directories) >= MAX_FILES:
                     truncated = True
                     break
                 for name in sorted(filenames):
                     path = directory / name
-                    if excluded.contains(path) or path.is_symlink() or self._protected(path):
+                    if is_link_or_unreadable(path) or excluded.contains_plain(path) or self._protected(path, managed):
                         continue
                     files.append(path)
                     if len(files) >= MAX_FILES:
@@ -575,7 +593,7 @@ class LocalFileTools:
                 for index, path in enumerate(paths):
                     report_progress("完整校验重复内容", index, len(paths), path, "正在核对同大小文件的 SHA-256", "个同大小文件")
                     try:
-                        item = candidate(path, self._quarantine_provider() / path.name)
+                        item = candidate(path, quarantine / path.name)
                         by_digest[item["snapshot"]["sha256"]].append(item)
                     except (OSError, ValueError) as error:
                         warnings.append(str(error))
@@ -592,9 +610,17 @@ class LocalFileTools:
         elif mode == "empty":
             for index, directory in enumerate(sorted(directories, key=lambda path: len(path.parts), reverse=True)):
                 report_progress("检查空目录", index, len(directories), directory, unit="个目录")
-                if directory not in targets and not excluded.protects_descendant(directory) and not self._protected(directory) and not any(directory.iterdir()):
+                if directory in targets or excluded.protects_descendant(directory) or self._protected(directory, managed):
+                    continue
+                try:
+                    if any(directory.iterdir()):
+                        continue
                     metadata = directory.stat()
-                    candidates.append({"id": uuid.uuid4().hex, "source": str(directory), "destination": "", "snapshot": {"inode": metadata.st_ino, "device": metadata.st_dev}})
+                except OSError as error:
+                    warnings.append(str(error))
+                    continue
+                candidates.append({"id": uuid.uuid4().hex, "source": str(directory), "destination": "",
+                                   "snapshot": {"inode": metadata.st_ino, "device": metadata.st_dev}})
         else:
             find, replacement, prefix = (data.get(key, "") for key in ("find", "replacement", "prefix"))
             if any(not isinstance(value, str) for value in (find, replacement, prefix)):
@@ -651,16 +677,19 @@ class LocalFileTools:
                     raise ValueError("保留文件必须属于对应重复组")
                 keeper_items[group["id"]] = by_id[keeper_id]
             results, batch_id = [], uuid.uuid4().hex
-            for index, item_id in enumerate(dict.fromkeys(ids)):
+            quarantine = self._quarantine_provider().resolve()
+            managed = PathExclusions((*self._excluded, quarantine))
+            excluded = PathExclusions(Path(path) for path in scan.get("disabled_target_paths", []))
+            selected = tuple(dict.fromkeys(ids))
+            for index, item_id in enumerate(selected):
                 item = by_id[item_id]
                 source = Path(item["source"])
-                report_progress("执行选中文件操作", index, len(set(ids)), source)
+                report_progress("执行选中文件操作", index, len(selected), source)
                 try:
                     plain_path(source)
-                    excluded = PathExclusions(Path(path) for path in scan.get("disabled_target_paths", []))
                     if excluded.contains(source) or (scan["mode"] == "empty" and excluded.protects_descendant(source)):
                         raise ValueError("路径已关闭，不处理其中的文件")
-                    if self._protected(source):
+                    if self._protected(source, managed):
                         raise ValueError("不能处理程序管理文件")
                     if scan["mode"] == "empty":
                         operation_id = self.journal.remove_directory(source, item["snapshot"], batch_id)
@@ -673,17 +702,21 @@ class LocalFileTools:
                                 continue
                             if file_snapshot(Path(keeper["source"])) != keeper["snapshot"]:
                                 raise ValueError("保留文件已变化或不存在，未移动重复项")
-                            destination = self._quarantine_provider() / source.name
+                            destination = quarantine / source.name
+                            if Path(item["destination"]) != destination:
+                                raise ValueError("隔离目录已更改，请重新预览")
                         else:
                             destination = Path(item["destination"])
-                        if self._protected(destination) and scan["mode"] != "duplicates":
+                        if self._protected(destination, managed) and scan["mode"] != "duplicates":
                             raise ValueError("不能移动到程序管理目录")
                         destination = available_path(plain_path(destination))
+                        if scan["mode"] != "duplicates" and self._protected(destination, managed):
+                            raise ValueError("新文件名与程序管理文件冲突")
                         if excluded.contains(destination):
                             raise ValueError("不能移动到已关闭的路径")
                         operation_id = self.journal.move(source, destination, item["snapshot"], scan["mode"], batch_id)
                     results.append({"id": item_id, "operation_id": operation_id, "status": "done", "source": str(source), "destination": str(destination)})
                 except (OSError, ValueError) as error:
                     results.append({"id": item_id, "status": "failed", "source": str(source), "message": str(error)})
-            report_progress("执行选中文件操作", len(set(ids)), len(set(ids)), detail="正在汇总执行结果与操作记录")
+            report_progress("执行选中文件操作", len(selected), len(selected), detail="正在汇总执行结果与操作记录")
             return {"batch_id": batch_id, "results": results, "succeeded": sum(item["status"] == "done" for item in results), "failed": sum(item["status"] == "failed" for item in results)}

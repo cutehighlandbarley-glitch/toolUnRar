@@ -17,6 +17,23 @@ def absolute_path(path: Path) -> Path:
     return Path(os.path.abspath(str(Path(path).expanduser())))
 
 
+def is_link_info(metadata: os.stat_result) -> bool:
+    """兼容没有 Path.is_junction 的 Python，同时识别符号链接和 Windows 联接点。"""
+
+    return stat.S_ISLNK(metadata.st_mode) or getattr(metadata, "st_reparse_tag", 0) in (
+        0xA0000003, 0xA000000C,
+    )
+
+
+def is_link_or_unreadable(path: Path) -> bool:
+    """用于递归剪枝，无法确认目录身份时也不进入。"""
+
+    try:
+        return is_link_info(path.lstat())
+    except OSError:
+        return True
+
+
 def plain_path(path: Path) -> Path:
     """拒绝链接和联接点，避免实际操作越出用户选定目录。"""
 
@@ -26,9 +43,7 @@ def plain_path(path: Path) -> Path:
             metadata = parent.lstat()
         except (FileNotFoundError, NotADirectoryError):
             continue
-        # 一次不跟随链接的查询同时识别符号链接和 Windows 联接点。
-        tag = getattr(metadata, "st_reparse_tag", 0)
-        if stat.S_ISLNK(metadata.st_mode) or tag in (0xA0000003, 0xA000000C):
+        if is_link_info(metadata):
             raise ValueError("不处理符号链接或目录联接：{0}".format(parent))
     return value
 

@@ -304,15 +304,15 @@ class FolderToolServiceTests(unittest.TestCase):
     def test_interrupted_same_name_collapse_restores_source(self):
         source = self._nested_folder(outer="相同", inner="相同")
         scan = self._scan()
-        original = Path.rename
+        from tool_unrar.file_moves import rename_no_replace
         interrupted = False
         def rename(path, target):
             nonlocal interrupted
             if path.name.startswith(".toolUnRar-moving-") and not interrupted:
                 interrupted = True
                 raise OSError("模拟移动中断")
-            return original(path, target)
-        with patch.object(Path, "rename", rename):
+            return rename_no_replace(path, target)
+        with patch("tool_unrar.local_tools.rename_no_replace", rename):
             result = self._apply_all(scan)
         self.assertEqual(result["failed"], 1)
         self.assertEqual((source / "一.txt").read_bytes(), b"one")

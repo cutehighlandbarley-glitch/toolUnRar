@@ -29,7 +29,9 @@ from typing import (
 
 from .settings_file import SettingsSection, settings_store
 from .download_junk import DownloadEvidence, DownloadJunkAnalyzer, DownloadJunkOptions, IMAGE_EXTENSIONS, stable_sha256
-from .path_selection import PathExclusions
+from .guarded_transfer import FileFingerprint, fingerprint as _fingerprint, transfer_exclusive
+from .local_tools import tree_identity
+from .path_selection import PathExclusions, is_link_or_unreadable, plain_path
 from .progress import report_progress, report_candidate
 
 
@@ -173,9 +175,6 @@ class CleanupRuleStore:
             raise CleanupRuleError(f"无法保存垃圾清理规则：{self.path}") from error
 
 
-FileFingerprint = Tuple[int, int, int, int, int]
-
-
 @dataclass(frozen=True)
 class LearnedFileMatch:
     """表示文件命中了样本库中的精确内容特征。"""
@@ -239,6 +238,7 @@ class CleanupCandidate:
     match_source: str = "rule"
     signature_id: Optional[int] = None
     download_evidence: Optional[DownloadEvidence] = None
+    directory_manifest: str = ""
 
     def to_mapping(self) -> Dict[str, Any]:
         payload = {
@@ -313,17 +313,6 @@ class CleanupSummary:
         }
 
 
-def _fingerprint(path: Path) -> FileFingerprint:
-    file_stat = path.lstat()
-    return (
-        int(file_stat.st_dev),
-        int(file_stat.st_ino),
-        stat.S_IFMT(file_stat.st_mode),
-        int(file_stat.st_size),
-        int(file_stat.st_mtime_ns),
-    )
-
-
 def _matches(name: str, patterns: Sequence[str]) -> Optional[str]:
     folded_name = name.casefold()
     for pattern in patterns:
@@ -350,7 +339,9 @@ def validate_cleanup_target(target: Path) -> Path:
     """解析目标目录，并拒绝文件系统根目录和用户主目录。"""
 
     try:
-        resolved = Path(target).expanduser().resolve(strict=True)
+        resolved = plain_path(Path(target).expanduser()).resolve(strict=True)
+    except ValueError as error:
+        raise CleanupSafetyError(str(error)) from error
     except (OSError, RuntimeError) as error:
         raise CleanupSafetyError("垃圾清理目标路径不存在") from error
     if not resolved.is_dir():
@@ -370,7 +361,9 @@ def validate_quarantine_directory(directory: Path) -> Path:
     """解析统一垃圾文件夹，并拒绝根目录、用户主目录和文件路径。"""
 
     try:
-        resolved = Path(directory).expanduser().resolve(strict=False)
+        resolved = plain_path(Path(directory).expanduser()).resolve(strict=False)
+    except ValueError as error:
+        raise CleanupSafetyError(str(error)) from error
     except (OSError, RuntimeError) as error:
         raise CleanupSafetyError("垃圾文件夹路径无效") from error
     if resolved.parent == resolved:
@@ -424,15 +417,13 @@ class CleanupScanner:
 
             for directory_name in tuple(directory_names):
                 path = current / directory_name
-                if excluded.contains(path):
+                if is_link_or_unreadable(path) or excluded.contains(path):
                     directory_names.remove(directory_name)
                     continue
                 matched_rule = _matches(directory_name, rules.directory_patterns)
                 if matched_rule is not None and excluded.protects_descendant(path):
                     warnings.append("保留包含关闭路径或程序管理文件的目录：{0}".format(path))
                     matched_rule = None
-                if path.is_symlink() and directory_name in directory_names:
-                    directory_names.remove(directory_name)
                 if matched_rule is not None:
                     if directory_name in directory_names:
                         directory_names.remove(directory_name)
@@ -520,15 +511,17 @@ class CleanupScanner:
     ) -> Optional[CleanupCandidate]:
         try:
             fingerprint = known_fingerprint or _fingerprint(path)
-            if path.is_symlink():
-                kind = "symlink"
-                size = 0
-            elif path.is_dir():
+            manifest_hash = ""
+            if fingerprint[2] == stat.S_IFDIR:
                 kind = "directory"
-                size = self._directory_size(path, warnings)
-            else:
+                summary, _ = tree_identity(path)
+                size = int(summary["size"])
+                manifest_hash = str(summary["manifest"])
+            elif fingerprint[2] == stat.S_IFREG:
                 kind = "file"
                 size = max(0, fingerprint[3])
+            else:
+                return None
             relative_path = str(path.relative_to(root))
         except (OSError, ValueError) as error:
             warnings.append("无法读取：{0}（{1}）".format(path, error))
@@ -543,6 +536,7 @@ class CleanupScanner:
             fingerprint=fingerprint,
             match_source=match_source,
             signature_id=signature_id,
+            directory_manifest=manifest_hash,
         )
 
     @staticmethod
@@ -570,30 +564,6 @@ class CleanupScanner:
         except OSError as error:
             warnings.append("无法计算文件特征：{0}（{1}）".format(path, error))
             return None, None
-
-    @staticmethod
-    def _directory_size(path: Path, warnings: List[str]) -> int:
-        total = 0
-        pending = [path]
-        while pending:
-            current = pending.pop()
-            try:
-                with os.scandir(str(current)) as entries:
-                    for entry in entries:
-                        try:
-                            if entry.is_symlink():
-                                continue
-                            if entry.is_dir(follow_symlinks=False):
-                                pending.append(Path(entry.path))
-                            elif entry.is_file(follow_symlinks=False):
-                                total += max(0, int(entry.stat(follow_symlinks=False).st_size))
-                        except OSError as error:
-                            warnings.append(
-                                "无法统计：{0}（{1}）".format(entry.path, error)
-                            )
-            except OSError as error:
-                warnings.append("无法统计：{0}（{1}）".format(current, error))
-        return total
 
 
 class RecycleBin(ABC):
@@ -682,15 +652,6 @@ class QuarantineMoveResult:
     warning: str = ""
 
 
-def _remove_path_permanently(path: Path) -> None:
-    """永久删除已经确认无需保留的文件或目录。"""
-
-    if path.is_dir() and not path.is_symlink():
-        shutil.rmtree(str(path))
-    else:
-        path.unlink()
-
-
 def _regular_files_are_identical(first: Path, second: Path) -> bool:
     """逐块比较两个普通文件，读取失败时按不相同处理。"""
 
@@ -734,29 +695,33 @@ def _next_available_destination(source: Path, destination: Path) -> Path:
 class LocalQuarantineMover:
     """把项目移入统一垃圾文件夹，并安全处理重复或同名项目。"""
 
-    def move(self, source: Path, directory: Path) -> QuarantineMoveResult:
+    def move(self, source: Path, directory: Path, *, expected: Optional[FileFingerprint] = None,
+             manifest_hash: str = "") -> QuarantineMoveResult:
         quarantine = validate_quarantine_directory(directory)
         try:
+            source = plain_path(source)
+            expected = expected or _fingerprint(source)
+            if source == quarantine or source in quarantine.parents or quarantine in source.parents:
+                raise QuarantineMoveError("来源和垃圾文件夹不能相互包含")
             quarantine.mkdir(parents=True, exist_ok=True)
-        except OSError as error:
-            raise QuarantineMoveError("无法创建垃圾文件夹") from error
-
-        destination = quarantine / source.name
-        action = "moved"
-        if _is_present(destination):
-            if _regular_files_are_identical(source, destination):
-                try:
-                    _remove_path_permanently(source)
-                except OSError as error:
-                    raise QuarantineMoveError("无法删除已存在的重复来源文件") from error
-                return QuarantineMoveResult(destination, "duplicate_deleted")
-            destination = _next_available_destination(source, destination)
-            action = "renamed"
-
-        try:
-            shutil.move(str(source), str(destination))
-        except (OSError, shutil.Error) as error:
-            raise QuarantineMoveError("无法移动到垃圾文件夹") from error
+            destination = plain_path(quarantine) / source.name
+            action = "moved"
+            if _is_present(destination):
+                if expected[2] == stat.S_IFREG and not is_link_or_unreadable(destination):
+                    existing = _fingerprint(destination)
+                    if existing[2] == stat.S_IFREG and _regular_files_are_identical(source, destination):
+                        # 只删除比对过的普通文件，任一端发生替换都不能继续去重。
+                        if (_fingerprint(plain_path(source)) != expected
+                                or _fingerprint(plain_path(destination)) != existing
+                                or source.resolve(strict=True) == destination.resolve(strict=True)):
+                            raise QuarantineMoveError("比对期间文件发生变化，已保留来源")
+                        source.unlink()
+                        return QuarantineMoveResult(destination, "duplicate_deleted")
+                destination = _next_available_destination(source, destination)
+                action = "renamed"
+            transfer_exclusive(source, destination, expected=expected, manifest_hash=manifest_hash)
+        except (OSError, ValueError) as error:
+            raise QuarantineMoveError(f"无法移动到垃圾文件夹（{error}）") from error
         return QuarantineMoveResult(destination, action)
 
 
@@ -877,7 +842,7 @@ class CleanupService:
         directory = start
         while directory != root and root in directory.parents:
             try:
-                if directory.is_symlink() or not directory.is_dir():
+                if is_link_or_unreadable(directory) or not directory.is_dir():
                     return
                 if any(directory.iterdir()):
                     return
@@ -977,17 +942,20 @@ class CleanupService:
                         )
                 if not _is_present(candidate.path):
                     raise CleanupSafetyError("项目已不存在")
-                if _fingerprint(candidate.path) != candidate.fingerprint:
+                if _fingerprint(plain_path(candidate.path)) != candidate.fingerprint:
                     raise CleanupSafetyError("项目在扫描后发生变化，请重新扫描")
-                if candidate.kind == "file" and candidate.path.resolve(strict=True) != candidate.path:
-                    raise CleanupSafetyError("文件的父级路径发生变化，请重新扫描")
+                if candidate.kind not in {"file", "directory"} or candidate.path.resolve(strict=True) != candidate.path:
+                    raise CleanupSafetyError("路径发生变化，请重新扫描")
+                if candidate.kind == "directory" and not candidate.directory_manifest:
+                    raise CleanupSafetyError("文件夹缺少内容快照，请重新扫描")
                 if candidate.download_evidence is not None and candidate.download_evidence.sha256:
                     if stable_sha256(candidate.path, candidate.fingerprint) != candidate.download_evidence.sha256:
                         raise CleanupSafetyError("重复文件的内容在扫描后发生变化，请重新扫描")
                 message = "已移入系统回收站"
                 if quarantine is not None:
                     move_result = self._quarantine_mover.move(
-                        candidate.path, quarantine
+                        candidate.path, quarantine, expected=candidate.fingerprint,
+                        manifest_hash=candidate.directory_manifest,
                     )
                     destination = move_result.destination
                     action = move_result.action
@@ -1006,6 +974,8 @@ class CleanupService:
                             message, move_result.warning
                         )
                 elif recycle_bin is not None:
+                    if candidate.kind == "directory" and tree_identity(candidate.path)[0]["manifest"] != candidate.directory_manifest:
+                        raise CleanupSafetyError("文件夹内容已变化，请重新扫描")
                     recycle_bin.move(candidate.path)
                 if journal is not None and log_id is not None:
                     journal.finish_move_log(

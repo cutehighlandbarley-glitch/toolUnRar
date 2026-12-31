@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 import stat
 import threading
 import time
@@ -15,7 +14,10 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from .cleanup import CleanupError, CleanupSafetyError, validate_quarantine_directory
 from .download_junk import identity, stable_sha256
+from .guarded_transfer import fingerprint, remove_manifest, transfer_exclusive
 from .junk_library import JunkLibrary, JunkLibraryError
+from .local_tools import directory_snapshot, tree_identity
+from .path_selection import plain_path
 
 
 MAX_QUARANTINE_ITEMS = 2000
@@ -110,15 +112,6 @@ def _path_key(path: Path) -> str:
     return os.path.normcase(str(Path(path).resolve(strict=False)))
 
 
-def _delete_path(path: Path) -> None:
-    """永久删除快照复核后的文件、符号链接或目录。"""
-
-    if path.is_dir() and not path.is_symlink():
-        shutil.rmtree(str(path))
-    else:
-        path.unlink()
-
-
 def _available_restore_path(path: Path, is_directory: bool) -> Path:
     """在原位置被占用时生成不会覆盖现有项目的恢复名称。"""
 
@@ -139,55 +132,26 @@ def _available_restore_path(path: Path, is_directory: bool) -> Path:
     raise QuarantineError("原目录中的同名项目过多，无法生成恢复名称")
 
 
-def _inspect_item(path: Path, warnings: List[str]) -> QuarantineItem:
+def _inspect_item(path: Path) -> QuarantineItem:
     """计算顶层项目的递归大小和用于操作前复核的指纹。"""
 
-    before = path.lstat()
-    mode = stat.S_IFMT(before.st_mode)
-    total_size = 0
-    child_count = 1
-    newest_ns = int(before.st_mtime_ns)
-    if path.is_symlink():
-        kind = "symlink"
-    elif path.is_dir():
+    before = fingerprint(plain_path(path))
+    newest_ns = before[4]
+    signature = 0
+    if before[2] == stat.S_IFDIR:
         kind = "directory"
-        pending = [path]
-        child_count = 0
-        while pending:
-            current = pending.pop()
-            try:
-                with os.scandir(str(current)) as entries:
-                    for entry in entries:
-                        child_count += 1
-                        try:
-                            entry_stat = entry.stat(follow_symlinks=False)
-                            newest_ns = max(newest_ns, int(entry_stat.st_mtime_ns))
-                            if entry.is_symlink():
-                                continue
-                            if entry.is_dir(follow_symlinks=False):
-                                pending.append(Path(entry.path))
-                            elif entry.is_file(follow_symlinks=False):
-                                total_size += max(0, int(entry_stat.st_size))
-                        except OSError as error:
-                            warnings.append(
-                                "无法统计：{0}（{1}）".format(entry.path, error)
-                            )
-            except OSError as error:
-                warnings.append("无法读取：{0}（{1}）".format(current, error))
-    else:
+        summary, newest_ns = tree_identity(path)
+        child_count = int(summary["folders"]) + int(summary["files"]) - 1
+        total_size = int(summary["size"])
+        signature = int(str(summary["manifest"]), 16)
+    elif before[2] == stat.S_IFREG:
         kind = "file"
-        total_size = max(0, int(before.st_size))
-    after = path.lstat()
-    fingerprint = (
-        int(after.st_dev),
-        int(after.st_ino),
-        mode,
-        int(after.st_size),
-        int(after.st_mtime_ns),
-        total_size,
-        child_count,
-        newest_ns,
-    )
+        child_count = 1
+        total_size = before[3]
+    else:
+        raise ValueError("不处理链接或特殊文件")
+    if fingerprint(path) != before:
+        raise ValueError("统计过程中项目已变化，请刷新")
     return QuarantineItem(
         item_id=uuid.uuid4().hex,
         path=path,
@@ -196,7 +160,7 @@ def _inspect_item(path: Path, warnings: List[str]) -> QuarantineItem:
         size=total_size,
         child_count=child_count,
         modified_ns=newest_ns,
-        fingerprint=fingerprint,
+        fingerprint=(*before, total_size, child_count, newest_ns, signature),
     )
 
 
@@ -235,8 +199,8 @@ class QuarantineManager:
                     truncated = True
                     break
                 try:
-                    item = _inspect_item(path, warnings)
-                except OSError as error:
+                    item = _inspect_item(path)
+                except (OSError, ValueError) as error:
                     warnings.append("无法读取：{0}（{1}）".format(path, error))
                     continue
                 record = active_moves.get(_path_key(path))
@@ -298,12 +262,16 @@ class QuarantineManager:
                     raise CleanupSafetyError("不能把项目恢复到垃圾文件夹内部")
                 if original_path.parent == original_path or not original_path.name:
                     raise CleanupSafetyError("原始位置不满足安全要求")
-                original_path.parent.mkdir(parents=True, exist_ok=True)
+                plain_path(original_path.parent).mkdir(parents=True, exist_ok=True)
                 restore_path = _available_restore_path(
                     original_path,
                     item.kind == "directory",
                 )
-                shutil.move(str(item.path), str(restore_path))
+                transfer_exclusive(
+                    item.path, restore_path, expected=item.fingerprint[:5],
+                    manifest_hash=f"{item.fingerprint[-1]:064x}" if item.kind == "directory" else "",
+                )
+                restored = _inspect_item(restore_path)
                 message = "已恢复到 {0}".format(restore_path)
                 try:
                     self._library.mark_quarantine_item_state(
@@ -314,8 +282,11 @@ class QuarantineManager:
                     )
                 except JunkLibraryError as error:
                     try:
-                        shutil.move(str(restore_path), str(item.path))
-                    except (OSError, shutil.Error) as rollback_error:
+                        transfer_exclusive(
+                            restore_path, item.path, expected=restored.fingerprint[:5],
+                            manifest_hash=f"{restored.fingerprint[-1]:064x}" if item.kind == "directory" else "",
+                        )
+                    except (OSError, ValueError) as rollback_error:
                         raise QuarantineError(
                             "恢复状态写入失败，且文件自动回滚失败：{0}".format(
                                 rollback_error
@@ -332,7 +303,7 @@ class QuarantineManager:
                 )
                 succeeded += 1
                 restored_paths.append(str(restore_path))
-            except (CleanupError, OSError, shutil.Error) as error:
+            except (CleanupError, OSError, ValueError) as error:
                 errors.append("{0}：{1}".format(item.name, error))
                 self._record_failure(item, "restore", error)
         return self._result(
@@ -377,7 +348,7 @@ class QuarantineManager:
         for path, (size, _) in expected.items():
             if identity(path)[3] != size or path.resolve(strict=True) != path:
                 raise QuarantineError("清单文件位置或大小已变化")
-            item = _inspect_item(path, [])
+            item = _inspect_item(path)
             if item.kind != "file":
                 raise QuarantineError("清单只允许普通文件")
             move = active.get(path)
@@ -396,8 +367,12 @@ class QuarantineManager:
         for item in selected:
             try:
                 self._verify_item(snapshot, item)
-                if expected is None:
-                    _delete_path(item.path)
+                if item.kind == "directory":
+                    manifest = directory_snapshot(item.path, with_content=False)
+                    self._verify_item(snapshot, item)
+                    remove_manifest(item.path, manifest)
+                elif expected is None:
+                    item.path.unlink()
                 else:
                     if stable_sha256(item.path, item.fingerprint[:5]) != expected[item.path][1]:
                         raise CleanupSafetyError("文件内容与清单不一致，已保留")
@@ -420,7 +395,7 @@ class QuarantineManager:
                 )
                 succeeded += 1
                 deleted_size += item.size
-            except (CleanupError, OSError, shutil.Error, ValueError) as error:
+            except (CleanupError, OSError, ValueError) as error:
                 errors.append("{0}：{1}".format(item.name, error))
                 self._record_failure(item, action, error)
                 message = str(error)
@@ -470,7 +445,7 @@ class QuarantineManager:
             raise CleanupSafetyError("项目不在垃圾文件夹顶层")
         if not item.path.exists() and not item.path.is_symlink():
             raise CleanupSafetyError("项目已经不存在")
-        current = _inspect_item(item.path, [])
+        current = _inspect_item(item.path)
         if current.fingerprint != item.fingerprint:
             raise CleanupSafetyError("项目在刷新后发生变化，请重新加载列表")
 

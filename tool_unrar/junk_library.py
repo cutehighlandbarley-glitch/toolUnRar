@@ -17,7 +17,8 @@ from typing import BinaryIO, Dict, Iterator, Mapping, Optional, Sequence, Tuple
 
 from .settings_file import SettingsFile, SettingsSection
 from .cleanup import CleanupError, LearnedFileMatch, validate_quarantine_directory
-from .path_selection import disabled_paths_from_data
+from .guarded_transfer import fingerprint, transfer_exclusive
+from .path_selection import disabled_paths_from_data, plain_path
 from .progress import report_bytes
 
 
@@ -108,8 +109,11 @@ def _copy_and_hash_stream(
         raise JunkLibraryError("单个垃圾样本不能超过 128 MB")
     digest = hashlib.sha256()
     remaining = expected_size
+    created = None
     try:
         with destination.open("xb") as target:
+            metadata = os.fstat(target.fileno())
+            created = (metadata.st_dev, metadata.st_ino)
             while remaining:
                 chunk = stream.read(min(HASH_CHUNK_BYTES, remaining))
                 if not chunk:
@@ -117,10 +121,20 @@ def _copy_and_hash_stream(
                 target.write(chunk)
                 digest.update(chunk)
                 remaining -= len(chunk)
-    except JunkLibraryError:
+            target.flush()
+            os.fsync(target.fileno())
+        if fingerprint(destination)[:2] != created:
+            raise JunkLibraryError("样本临时文件已被替换，请重试")
+    except Exception as error:
+        if created is not None:
+            try:
+                if fingerprint(plain_path(destination))[:2] == created:
+                    destination.unlink()
+            except (OSError, ValueError):
+                pass
+        if isinstance(error, OSError):
+            raise JunkLibraryError("无法把垃圾样本复制到垃圾文件夹") from error
         raise
-    except OSError as error:
-        raise JunkLibraryError("无法把垃圾样本复制到垃圾文件夹") from error
     return digest.hexdigest()
 
 
@@ -504,6 +518,7 @@ class JunkLibrary:
             uuid.uuid4().hex
         )
         stored_path: Optional[Path] = None
+        temporary_identity = stored_identity = None
         action = "copied"
         try:
             sha256 = _copy_and_hash_stream(
@@ -511,6 +526,7 @@ class JunkLibrary:
                 temporary,
                 file_size,
             )
+            temporary_identity = fingerprint(temporary)
             with self._sample_storage_lock:
                 destination = directory / name
                 if destination.exists() or destination.is_symlink():
@@ -525,16 +541,16 @@ class JunkLibrary:
                     except OSError:
                         identical = False
                     if identical:
-                        temporary.unlink()
                         stored_path = destination
                         action = "existing_identical"
                     else:
                         stored_path = self._available_sample_path(directory, name)
-                        os.replace(str(temporary), str(stored_path))
                         action = "copied_renamed"
                 else:
                     stored_path = destination
-                    os.replace(str(temporary), str(stored_path))
+                if action != "existing_identical":
+                    transfer_exclusive(temporary, stored_path, expected=temporary_identity)
+                    stored_identity = fingerprint(stored_path)
 
             try:
                 signature, created = self._store_signature(
@@ -546,21 +562,21 @@ class JunkLibrary:
             except JunkLibraryError:
                 if action in ("copied", "copied_renamed") and stored_path:
                     try:
-                        stored_path.unlink()
-                    except OSError:
+                        if fingerprint(plain_path(stored_path)) == stored_identity:
+                            stored_path.unlink()
+                    except (OSError, ValueError):
                         pass
                 raise
             return signature, created, stored_path, action
         except JunkLibraryError:
             raise
-        except OSError as error:
+        except (OSError, ValueError) as error:
             raise JunkLibraryError("无法保存浏览器上传的垃圾样本") from error
         finally:
             try:
-                temporary.unlink()
-            except FileNotFoundError:
-                pass
-            except OSError:
+                if temporary_identity and fingerprint(plain_path(temporary)) == temporary_identity:
+                    temporary.unlink()
+            except (OSError, ValueError):
                 pass
 
     def register_local_file(

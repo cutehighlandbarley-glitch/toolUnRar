@@ -19,7 +19,7 @@ from .local_tools import (
     move_exclusive,
     plain_path,
 )
-from .path_selection import PathExclusions, disabled_paths_from_data, absolute_path
+from .path_selection import PathExclusions, absolute_path, disabled_paths_from_data, is_link_or_unreadable
 
 
 MAX_TOOL_TARGETS = 50
@@ -181,16 +181,16 @@ class FolderToolService:
                         continue
                     # 使用遍历已经取得的完整子项，不能把关闭目录或链接过滤掉后再判断唯一子项。
                     directory_children[directory] = tuple(directory / name for name in (*names, *files))
-                    names[:] = [name for name in names if not protected(directory / name)
-                                and not (directory / name).is_symlink()
-                                and not (hasattr(directory / name, "is_junction") and (directory / name).is_junction())]
+                    names[:] = [
+                        name for name in names
+                        if not protected(directory / name) and not is_link_or_unreadable(directory / name)
+                    ]
                     if directory != target:
                         directories_to_check.append(directory)
             else:
                 directories_to_check = [
                     child for child in children_for(target)
-                    if not protected(child) and child.is_dir() and not child.is_symlink()
-                    and not (hasattr(child, "is_junction") and child.is_junction())
+                    if not protected(child) and not is_link_or_unreadable(child) and child.is_dir()
                 ]
             if data.get("include_roots") is True:
                 directories_to_check.append(target)

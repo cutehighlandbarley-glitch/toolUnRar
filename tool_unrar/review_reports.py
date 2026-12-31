@@ -148,8 +148,8 @@ def purge(library, receipts, output=None):
 class _ReceiptMover(LocalQuarantineMover):
     """复用隔离移动策略，留下最终改名或合并后的实际位置。"""
 
-    def move(self, source, directory):
-        self.last = super().move(source, directory)
+    def move(self, source, directory, **checks):
+        self.last = super().move(source, directory, **checks)
         return self.last
 
 
