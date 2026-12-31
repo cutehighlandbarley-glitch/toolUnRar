@@ -1,16 +1,26 @@
 # 图片分析依赖；基础解压、名称规则等在未安装时仍可使用。
 Pillow>=12.0,<13
-zxing-cpp>=3.0,<4
+# 3.10 固定在提供预编译包的版本，避免安装时临时编译 C++。
+zxing-cpp>=3.0,<3.2 ; python_version < "3.11"
+zxing-cpp>=3.0,<4 ; python_version >= "3.11"
 
 # 远端 SSH/SFTP 解压依赖。
 paramiko>=3,<4
 
 # 深度扫描使用本地视频解码与系统文字识别组件。
 av>=16,<20
-winrt-runtime>=4,<5 ; sys_platform == "win32"
-winrt-Windows.Foundation>=4!0,<5!0 ; sys_platform == "win32"
-winrt-Windows.Foundation.Collections>=4!0,<5!0 ; sys_platform == "win32"
-winrt-Windows.Globalization>=4!0,<5!0 ; sys_platform == "win32"
-winrt-Windows.Graphics.Imaging>=4!0,<5!0 ; sys_platform == "win32"
-winrt-Windows.Media.Ocr>=4!0,<5!0 ; sys_platform == "win32"
-winrt-Windows.Storage.Streams>=4!0,<5!0 ; sys_platform == "win32"
+# Python 3.10 使用兼容的 3.x 绑定。4.x 从 Python 3.11 开始提供，组件版本带纪元。
+winrt-runtime>=3.2,<4 ; sys_platform == "win32" and python_version < "3.11"
+winrt-Windows.Foundation>=3.2,<4 ; sys_platform == "win32" and python_version < "3.11"
+winrt-Windows.Foundation.Collections>=3.2,<4 ; sys_platform == "win32" and python_version < "3.11"
+winrt-Windows.Globalization>=3.2,<4 ; sys_platform == "win32" and python_version < "3.11"
+winrt-Windows.Graphics.Imaging>=3.2,<4 ; sys_platform == "win32" and python_version < "3.11"
+winrt-Windows.Media.Ocr>=3.2,<4 ; sys_platform == "win32" and python_version < "3.11"
+winrt-Windows.Storage.Streams>=3.2,<4 ; sys_platform == "win32" and python_version < "3.11"
+winrt-runtime>=4,<5 ; sys_platform == "win32" and python_version >= "3.11"
+winrt-Windows.Foundation>=4!0,<5!0 ; sys_platform == "win32" and python_version >= "3.11"
+winrt-Windows.Foundation.Collections>=4!0,<5!0 ; sys_platform == "win32" and python_version >= "3.11"
+winrt-Windows.Globalization>=4!0,<5!0 ; sys_platform == "win32" and python_version >= "3.11"
+winrt-Windows.Graphics.Imaging>=4!0,<5!0 ; sys_platform == "win32" and python_version >= "3.11"
+winrt-Windows.Media.Ocr>=4!0,<5!0 ; sys_platform == "win32" and python_version >= "3.11"
+winrt-Windows.Storage.Streams>=4!0,<5!0 ; sys_platform == "win32" and python_version >= "3.11"

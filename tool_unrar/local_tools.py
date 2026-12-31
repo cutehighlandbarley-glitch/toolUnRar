@@ -229,7 +229,8 @@ def check_wrapper(source: Path) -> None:
     source = plain_path(source)
     if source.name != outer.name or not source.is_dir() or list(outer.iterdir()) != [source]:
         raise ValueError("同名外层不再只有一个子目录")
-    if source.is_mount() or outer.is_mount():
+    # Python 3.10、3.11 的 WindowsPath 尚未实现 is_mount。
+    if os.path.ismount(source) or os.path.ismount(outer):
         raise ValueError("不收缩挂载点")
     attrs = ("st_mode", "st_dev", "st_uid", "st_gid")
     inner_stat, outer_stat = source.stat(), outer.stat()
